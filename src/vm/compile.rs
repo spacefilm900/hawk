@@ -1,0 +1,1147 @@
+//! Compile a parsed program into bytecode.
+//!
+//! The compiler walks the same tree the walker walks, and it emits
+//! instructions in the walker's evaluation order.  A construct outside
+//! the slice returns a [`Fallback`] reason instead of guessing.
+
+use std::rc::Rc;
+
+use super::{Chunk, Compiled, Fallback, FunctionChunk, Global, GlobalKind, Op, special_index};
+use crate::ast::{AssignOp, BinOp, Expr, Program, Stmt, UnOp};
+use crate::lexer::Builtin;
+
+pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
+    if prog.functions.len() > u16::MAX as usize
+        || prog
+            .functions
+            .iter()
+            .any(|f| f.params.len() > u16::MAX as usize)
+    {
+        return Err(Fallback::Limit);
+    }
+    let mut cx = ProgramCx {
+        functions: prog.functions.iter().map(|f| f.name.clone()).collect(),
+        param_counts: prog.functions.iter().map(|f| f.params.len()).collect(),
+        globals: Vec::new(),
+        strings: Vec::new(),
+        regexes: Vec::new(),
+        uses_calls: false,
+    };
+    let mut begin = Vec::new();
+    for block in &prog.begin {
+        begin.push(compile_block(block, &mut cx, &[])?);
+    }
+    let mut rules = Vec::new();
+    for rule in &prog.rules {
+        if rule.pattern.is_some() || rule.end.is_some() {
+            return Err(Fallback::Pattern);
+        }
+        let body = rule.action.as_ref().ok_or(Fallback::Other)?;
+        rules.push(compile_block(body, &mut cx, &[])?);
+    }
+    let mut end = Vec::new();
+    for block in &prog.end {
+        end.push(compile_block(block, &mut cx, &[])?);
+    }
+    let mut functions = Vec::new();
+    for f in &prog.functions {
+        let chunk = compile_block(&f.body, &mut cx, &f.params)?;
+        let scalar_only = chunk.code.iter().all(scalar_op);
+        functions.push(Rc::new(FunctionChunk {
+            name: f.name.clone(),
+            params: f.params.clone(),
+            chunk,
+            scalar_only,
+        }));
+    }
+    if cx.globals.len() > u16::MAX as usize
+        || cx.strings.len() > u16::MAX as usize
+        || cx.regexes.len() > u16::MAX as usize
+    {
+        return Err(Fallback::Limit);
+    }
+    Ok(Compiled {
+        begin,
+        rules,
+        end,
+        functions,
+        globals: cx.globals,
+        strings: cx.strings,
+        regexes: cx.regexes,
+        uses_calls: cx.uses_calls,
+    })
+}
+
+struct ProgramCx {
+    functions: Vec<String>,
+    param_counts: Vec<usize>,
+    globals: Vec<Global>,
+    strings: Vec<Rc<[u8]>>,
+    regexes: Vec<Vec<u8>>,
+    uses_calls: bool,
+}
+
+fn scalar_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::ConstNum(_)
+            | Op::ConstStr(_)
+            | Op::LoadGlobal(_)
+            | Op::StoreGlobal(_)
+            | Op::StoreGlobalKeep(_)
+            | Op::LoadLocal(_)
+            | Op::StoreLocal(_)
+            | Op::StoreLocalKeep(_)
+            | Op::Field
+            | Op::FieldN(_)
+            | Op::Field0
+            | Op::Arith(_)
+            | Op::Compare(_)
+            | Op::Not
+            | Op::Neg
+            | Op::ToNum
+            | Op::ToStr
+            | Op::Concat
+            | Op::Jump(_)
+            | Op::JumpIfFalse(_)
+            | Op::JumpIfTrue(_)
+            | Op::Pop
+            | Op::Return
+            | Op::ReturnNone
+            | Op::IncGlobal(_)
+            | Op::IncLocal(_)
+            | Op::AddGlobals { .. }
+            | Op::AddGlobalField { .. }
+            | Op::GlobalCmpConst { .. }
+            | Op::LocalCmpConst { .. }
+            | Op::CheckField
+            | Op::StoreField
+    )
+}
+
+fn compile_block(stmts: &[Stmt], cx: &mut ProgramCx, locals: &[String]) -> Result<Chunk, Fallback> {
+    let mut c = Compiler::fresh(cx, locals);
+    for s in stmts {
+        c.stmt(s)?;
+    }
+    c.fuse_return();
+    Ok(Chunk { code: c.code })
+}
+
+struct Compiler<'a> {
+    code: Vec<Op>,
+    cx: &'a mut ProgramCx,
+    locals: Vec<String>,
+    loops: Vec<Loop>,
+    depth: u32,
+}
+
+struct Loop {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    continue_to: u32,
+    for_in: bool,
+}
+
+impl<'a> Compiler<'a> {
+    fn fresh(cx: &'a mut ProgramCx, locals: &[String]) -> Self {
+        Compiler {
+            code: Vec::new(),
+            cx,
+            locals: locals.to_vec(),
+            loops: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn child<'b>(&'b mut self) -> Compiler<'b> {
+        Compiler {
+            code: Vec::new(),
+            cx: self.cx,
+            locals: self.locals.clone(),
+            loops: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<u16> {
+        self.locals.iter().position(|n| n == name).map(|i| i as u16)
+    }
+
+    fn global(&mut self, name: &str) -> u16 {
+        if let Some(i) = self.cx.globals.iter().position(|g| g.name == name) {
+            return i as u16;
+        }
+        let kind = if name == "NF" {
+            GlobalKind::Nf
+        } else if let Some(i) = special_index(name) {
+            GlobalKind::Special(i)
+        } else {
+            GlobalKind::Ordinary
+        };
+        self.cx.globals.push(Global {
+            name: name.to_string(),
+            kind,
+        });
+        (self.cx.globals.len() - 1) as u16
+    }
+
+    fn string(&mut self, s: &[u8]) -> u16 {
+        self.cx.strings.push(Rc::from(s));
+        (self.cx.strings.len() - 1) as u16
+    }
+
+    fn regex(&mut self, src: &[u8]) -> u16 {
+        self.cx.regexes.push(src.to_vec());
+        (self.cx.regexes.len() - 1) as u16
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        self.code.push(op);
+        self.code.len() - 1
+    }
+
+    fn here(&self) -> u32 {
+        self.code.len() as u32
+    }
+
+    fn patch_end(&mut self, at: usize, dest: u32) {
+        match &mut self.code[at] {
+            Op::Jump(d) | Op::JumpIfFalse(d) | Op::JumpIfTrue(d) => *d = dest,
+            Op::ForIn { end, .. } | Op::ForInNext { end, .. } => *end = dest,
+            _ => {}
+        }
+    }
+
+    fn load_var(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::LoadLocal(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::LoadGlobal(i));
+        }
+    }
+
+    fn store_var(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreLocal(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::StoreGlobal(i));
+        }
+    }
+
+    fn store_var_keep(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreLocalKeep(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::StoreGlobalKeep(i));
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> Result<(), Fallback> {
+        self.depth += 1;
+        if self.depth > 400 {
+            self.depth -= 1;
+            return Err(Fallback::Limit);
+        }
+        let result = self.stmt_inner(s);
+        self.depth -= 1;
+        result
+    }
+
+    fn fuse_return(&mut self) {
+        // `y = expr; return y` can return the value already on the stack.
+        let n = self.code.len();
+        if n >= 3
+            && matches!(self.code[n - 1], Op::Return)
+            && let Op::LoadLocal(a) = self.code[n - 2]
+            && let Op::StoreLocal(b) = self.code[n - 3]
+            && a == b
+        {
+            self.code.truncate(n - 3);
+            self.emit(Op::Return);
+        }
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) -> Result<(), Fallback> {
+        match s {
+            Stmt::Block(body) => {
+                for s in body {
+                    self.stmt(s)?;
+                }
+            }
+            Stmt::Expr(e) => {
+                if !self.effect(e)? {
+                    self.expr(e)?;
+                    self.emit(Op::Pop);
+                }
+            }
+            Stmt::Print { args, redirect } => {
+                if redirect.is_some() {
+                    return Err(Fallback::Redirect);
+                }
+                if args.is_empty() {
+                    self.emit(Op::PrintRecord);
+                } else {
+                    let args = flatten_print(args)?;
+                    self.emit(Op::PrintBegin);
+                    for (k, a) in args.iter().enumerate() {
+                        self.expr(a)?;
+                        self.emit(Op::PrintArg { first: k == 0 });
+                    }
+                    self.emit(Op::PrintEnd);
+                }
+            }
+            Stmt::Printf { args, redirect } => {
+                if redirect.is_some() {
+                    return Err(Fallback::Redirect);
+                }
+                if args.is_empty() {
+                    return Err(Fallback::Other);
+                }
+                let args = flatten_print(args)?;
+                let mut parts = Vec::new();
+                for a in args {
+                    let mut sub = self.child();
+                    sub.expr(a)?;
+                    parts.push(sub.code);
+                }
+                self.emit(Op::Printf(parts));
+            }
+            Stmt::If { test, then, orelse } => {
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.stmt(then)?;
+                if let Some(other) = orelse {
+                    let end = self.emit(Op::Jump(0));
+                    self.patch_end(jump, self.here());
+                    self.emit(Op::Pop);
+                    self.stmt(other)?;
+                    self.patch_end(end, self.here());
+                } else {
+                    let end = self.emit(Op::Jump(0));
+                    self.patch_end(jump, self.here());
+                    self.emit(Op::Pop);
+                    self.patch_end(end, self.here());
+                }
+            }
+            Stmt::While { test, body } => {
+                let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: start,
+                    for_in: false,
+                });
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.stmt(body)?;
+                self.emit(Op::Jump(start));
+                self.patch_end(jump, self.here());
+                self.emit(Op::Pop);
+                self.finish_loop();
+            }
+            Stmt::DoWhile { body, test } => {
+                let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: 0,
+                    for_in: false,
+                });
+                self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.emit(Op::Jump(start));
+                self.patch_end(jump, self.here());
+                self.emit(Op::Pop);
+                self.finish_loop();
+            }
+            Stmt::Break => {
+                if self.loops.last().ok_or(Fallback::Other)?.for_in {
+                    self.emit(Op::PopFor);
+                }
+                let at = self.emit(Op::Jump(0));
+                self.loops
+                    .last_mut()
+                    .ok_or(Fallback::Other)?
+                    .breaks
+                    .push(at);
+            }
+            Stmt::Continue => {
+                let at = self.emit(Op::Jump(0));
+                self.loops
+                    .last_mut()
+                    .ok_or(Fallback::Other)?
+                    .continues
+                    .push(at);
+            }
+            Stmt::Return(value) => {
+                if let Some(e) = value {
+                    self.expr(e)?;
+                    self.emit(Op::Return);
+                } else {
+                    self.emit(Op::ReturnNone);
+                }
+            }
+            Stmt::For {
+                init,
+                test,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    self.stmt(i)?;
+                }
+                let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: start,
+                    for_in: false,
+                });
+                let jump = if let Some(t) = test {
+                    self.expr(t)?;
+                    let j = self.emit(Op::JumpIfFalse(0));
+                    self.emit(Op::Pop);
+                    Some(j)
+                } else {
+                    None
+                };
+                self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
+                if let Some(st) = step {
+                    self.stmt(st)?;
+                }
+                self.emit(Op::Jump(start));
+                if let Some(j) = jump {
+                    self.patch_end(j, self.here());
+                    self.emit(Op::Pop);
+                }
+                self.finish_loop();
+            }
+            Stmt::ForIn { var, array, body } => {
+                let (var_i, var_local) = if let Some(v) = self.local(var) {
+                    (v, true)
+                } else {
+                    (self.global(var), false)
+                };
+                let (array_i, array_local) = if let Some(a) = self.local(array) {
+                    (a, true)
+                } else {
+                    (self.global(array), false)
+                };
+                let start = self.emit(Op::ForIn {
+                    var: var_i,
+                    var_local,
+                    array: array_i,
+                    array_local,
+                    end: 0,
+                });
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: 0,
+                    for_in: true,
+                });
+                self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
+                self.emit(Op::ForInNext {
+                    var: var_i,
+                    var_local,
+                    end: 0,
+                });
+                self.emit(Op::Jump(start as u32 + 1));
+                let end = self.here();
+                self.patch_end(start, end);
+                let next = self.code.len() - 2;
+                self.patch_end(next, end);
+                self.finish_loop();
+            }
+            Stmt::Delete { array, subs } => match subs {
+                None => {
+                    if let Some(i) = self.local(array) {
+                        self.emit(Op::DeleteLocal(i));
+                    } else {
+                        let i = self.global(array);
+                        self.emit(Op::DeleteGlobal(i));
+                    }
+                }
+                Some(subs) => {
+                    self.resolve_array(array);
+                    self.index_key(subs)?;
+                    if subs.len() == 1 {
+                        self.emit(Op::ToKey);
+                    }
+                    if let Some(i) = self.local(array) {
+                        self.emit(Op::DeleteElemLocal(i));
+                    } else {
+                        let i = self.global(array);
+                        self.emit(Op::DeleteElemGlobal(i));
+                    }
+                }
+            },
+            Stmt::Next | Stmt::NextFile => return Err(Fallback::Next),
+            Stmt::Exit(_) => return Err(Fallback::Exit),
+        }
+        Ok(())
+    }
+
+    fn finish_loop(&mut self) {
+        let done = self.here();
+        if let Some(lp) = self.loops.pop() {
+            for at in lp.breaks {
+                self.patch_end(at, done);
+            }
+            for at in lp.continues {
+                self.patch_end(at, lp.continue_to);
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> Result<(), Fallback> {
+        self.depth += 1;
+        if self.depth > 400 {
+            self.depth -= 1;
+            return Err(Fallback::Limit);
+        }
+        let result = self.expr_inner(e);
+        self.depth -= 1;
+        result
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Result<(), Fallback> {
+        match e {
+            Expr::Num(n) => {
+                self.emit(Op::ConstNum(*n));
+            }
+            Expr::Str(s) => {
+                let i = self.string(s);
+                self.emit(Op::ConstStr(i));
+            }
+            Expr::Var(name) => self.load_var(name),
+            Expr::Field(index) => {
+                if let Expr::Num(n) = index.as_ref()
+                    && n.is_finite()
+                    && *n >= 0.0
+                    && *n == n.trunc()
+                    && *n <= u32::MAX as f64
+                {
+                    if *n == 0.0 {
+                        self.emit(Op::Field0);
+                    } else {
+                        self.emit(Op::FieldN(*n as u32));
+                    }
+                } else {
+                    self.expr(index)?;
+                    self.emit(Op::Field);
+                }
+            }
+            Expr::Index(name, subs) => {
+                self.resolve_array(name);
+                self.index_key(subs)?;
+                self.load_elem(name);
+            }
+            Expr::Assign(op, target, value) => self.assign(*op, target, value)?,
+            Expr::Compare(op, l, r) => {
+                if let (Expr::Var(name), Expr::Num(n)) = (l.as_ref(), r.as_ref()) {
+                    if let Some(slot) = self.local(name) {
+                        self.emit(Op::LocalCmpConst {
+                            slot,
+                            op: *op,
+                            n: *n,
+                        });
+                    } else {
+                        let slot = self.global(name);
+                        self.emit(Op::GlobalCmpConst {
+                            slot,
+                            op: *op,
+                            n: *n,
+                        });
+                    }
+                } else {
+                    self.expr(l)?;
+                    self.expr(r)?;
+                    self.emit(Op::Compare(*op));
+                }
+            }
+            Expr::Binary(op, l, r) => {
+                self.expr(l)?;
+                self.expr(r)?;
+                self.emit(Op::Arith(*op));
+            }
+            Expr::Unary(UnOp::Neg, x) => {
+                self.expr(x)?;
+                self.emit(Op::Neg);
+            }
+            Expr::Unary(UnOp::Plus, x) => {
+                self.expr(x)?;
+                self.emit(Op::ToNum);
+            }
+            Expr::Unary(UnOp::Not, x) => {
+                self.expr(x)?;
+                self.emit(Op::Not);
+            }
+            Expr::And(l, r) => self.logic(l, r, true)?,
+            Expr::Or(l, r) => self.logic(l, r, false)?,
+            Expr::IncDec {
+                incr,
+                prefix,
+                target,
+            } => self.incdec(*incr, *prefix, target)?,
+            Expr::Call(b, args) => self.call(*b, args)?,
+            Expr::Concat(l, r) => {
+                self.expr(l)?;
+                self.emit(Op::ToStr);
+                self.expr(r)?;
+                self.emit(Op::ToStr);
+                self.emit(Op::Concat);
+            }
+            Expr::Cond(test, yes, no) => {
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.expr(yes)?;
+                let end = self.emit(Op::Jump(0));
+                self.patch_end(jump, self.here());
+                self.emit(Op::Pop);
+                self.expr(no)?;
+                self.patch_end(end, self.here());
+            }
+            Expr::In(subs, name) => {
+                self.key(subs)?;
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::InLocal(i));
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::InGlobal(i));
+                }
+            }
+            Expr::UserCall(name, args) => self.user_call(name, args)?,
+            Expr::Regex(_) => return Err(Fallback::RegexValue),
+            Expr::Match { .. } => return Err(Fallback::Match),
+            Expr::Getline { .. } => return Err(Fallback::Getline),
+            Expr::Group(_) => return Err(Fallback::Other),
+        }
+        Ok(())
+    }
+
+    fn user_call(&mut self, name: &str, args: &[Expr]) -> Result<(), Fallback> {
+        let func = self
+            .cx
+            .functions
+            .iter()
+            .position(|n| n == name)
+            .ok_or(Fallback::Call)? as u16;
+        let nparams = self.cx.param_counts[func as usize];
+        self.cx.uses_calls = true;
+        // A nested call must not overwrite arguments already bound by the caller.
+        self.emit(Op::CallBegin);
+        // Bind each parameter argument before the next argument runs.
+        for (k, a) in args.iter().enumerate() {
+            if k < nparams {
+                if let Expr::Var(v) = a {
+                    if let Some(i) = self.local(v) {
+                        self.emit(Op::BindLocal(i));
+                    } else {
+                        let i = self.global(v);
+                        self.emit(Op::BindGlobal(i));
+                    }
+                } else {
+                    self.expr(a)?;
+                    self.emit(Op::BindValue);
+                }
+            } else if let Expr::Var(v) = a {
+                // Extra bare names are read, so a scalar use is visible.
+                self.load_var(v);
+                self.emit(Op::Pop);
+            } else {
+                self.expr(a)?;
+                self.emit(Op::Pop);
+            }
+        }
+        self.emit(Op::Call(func));
+        Ok(())
+    }
+
+    fn logic(&mut self, l: &Expr, r: &Expr, and: bool) -> Result<(), Fallback> {
+        self.expr(l)?;
+        let jump = if and {
+            self.emit(Op::JumpIfFalse(0))
+        } else {
+            self.emit(Op::JumpIfTrue(0))
+        };
+        self.emit(Op::Pop);
+        self.expr(r)?;
+        let end = self.emit(Op::Jump(0));
+        self.patch_end(jump, self.here());
+        self.emit(Op::Pop);
+        self.emit(Op::ConstNum(if and { 0.0 } else { 1.0 }));
+        self.patch_end(end, self.here());
+        self.emit(Op::Not);
+        self.emit(Op::Not);
+        Ok(())
+    }
+
+    fn index_key(&mut self, subs: &[Expr]) -> Result<(), Fallback> {
+        if subs.len() == 1 {
+            self.expr(&subs[0])
+        } else {
+            self.key(subs)
+        }
+    }
+
+    fn key(&mut self, subs: &[Expr]) -> Result<(), Fallback> {
+        let (first, rest) = subs.split_first().ok_or(Fallback::Other)?;
+        if !rest.is_empty() {
+            self.emit(Op::CaptureSubsep);
+        }
+        self.expr(first)?;
+        self.emit(Op::ToKey);
+        for sub in rest {
+            self.expr(sub)?;
+            self.emit(Op::ToKey);
+            self.emit(Op::ConcatKey);
+        }
+        if !rest.is_empty() {
+            self.emit(Op::ReleaseSubsep);
+        }
+        Ok(())
+    }
+
+    fn resolve_array(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::ResolveLocalArray(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::ResolveGlobalArray(i));
+        }
+    }
+
+    fn load_elem(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::LoadElemLocal(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::LoadElemGlobal(i));
+        }
+    }
+
+    fn effect(&mut self, e: &Expr) -> Result<bool, Fallback> {
+        match e {
+            Expr::Assign(op, target, value) => {
+                self.assign_store(*op, target, value)?;
+                Ok(true)
+            }
+            Expr::IncDec { incr, target, .. } => match target.as_ref() {
+                Expr::Var(name) if self.local(name).is_none() && *incr => {
+                    let i = self.global(name);
+                    self.emit(Op::IncGlobal(i));
+                    Ok(true)
+                }
+                Expr::Var(name) => {
+                    if let Some(i) = self.local(name)
+                        && *incr
+                    {
+                        self.emit(Op::IncLocal(i));
+                        return Ok(true);
+                    }
+                    self.load_var(name);
+                    self.emit(Op::ToNum);
+                    self.emit(Op::ConstNum(1.0));
+                    self.emit(Op::Arith(if *incr { BinOp::Add } else { BinOp::Sub }));
+                    self.store_var(name);
+                    Ok(true)
+                }
+                Expr::Index(name, subs) => {
+                    self.index_key(subs)?;
+                    if let Some(array) = self.local(name) {
+                        self.emit(Op::IncElemLocal {
+                            array,
+                            incr: *incr,
+                            prefix: false,
+                        });
+                    } else {
+                        let array = self.global(name);
+                        self.emit(Op::IncElemGlobal {
+                            array,
+                            incr: *incr,
+                            prefix: false,
+                        });
+                    }
+                    self.emit(Op::Pop);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
+    }
+
+    fn assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Result<(), Fallback> {
+        self.assign_keep(op, target, value)
+    }
+
+    fn assign_keep(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Result<(), Fallback> {
+        match target {
+            Expr::Var(name) => self.assign_value(op, name, value)?,
+            Expr::Index(name, subs) => {
+                self.resolve_array(name);
+                self.index_key(subs)?;
+                if subs.len() == 1 {
+                    self.emit(Op::ToKey);
+                }
+                if let Some(bin) = op.0 {
+                    // Resolve the key first, evaluate the right-hand side,
+                    // then read the current element.
+                    self.expr(value)?;
+                    self.load_elem_under(name);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.store_elem_keep(name);
+            }
+            Expr::Field(index) => {
+                self.expr(index)?;
+                self.emit(Op::CheckField);
+                if let Some(bin) = op.0 {
+                    // Resolve the index, evaluate the right-hand side, then
+                    // read the current field.
+                    self.expr(value)?;
+                    self.emit(Op::LoadFieldUnder);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.emit(Op::StoreFieldKeep);
+            }
+            _ => return Err(Fallback::Other),
+        }
+        Ok(())
+    }
+
+    fn assign_value(&mut self, op: AssignOp, name: &str, value: &Expr) -> Result<(), Fallback> {
+        match op.0 {
+            None => self.expr(value)?,
+            Some(bin) => {
+                self.expr(value)?;
+                self.load_var(name);
+                self.emit(Op::Swap);
+                self.emit(Op::Arith(bin));
+            }
+        }
+        self.store_var_keep(name);
+        Ok(())
+    }
+
+    fn assign_store(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Result<(), Fallback> {
+        match target {
+            Expr::Var(name) => {
+                match op.0 {
+                    None => self.expr(value)?,
+                    Some(BinOp::Add)
+                        if self.local(name).is_none()
+                            && matches!(value, Expr::Field(ix) if matches!(ix.as_ref(), Expr::Num(n) if n.is_finite() && *n >= 0.0 && *n == n.trunc() && *n <= u32::MAX as f64)) =>
+                    {
+                        let Expr::Field(ix) = value else {
+                            unreachable!()
+                        };
+                        let Expr::Num(n) = ix.as_ref() else {
+                            unreachable!()
+                        };
+                        let dst = self.global(name);
+                        self.emit(Op::AddGlobalField {
+                            dst,
+                            field: *n as u32,
+                        });
+                        return Ok(());
+                    }
+                    Some(BinOp::Add)
+                        if self.local(name).is_none()
+                            && matches!(value, Expr::Var(src) if self.local(src).is_none()) =>
+                    {
+                        let Expr::Var(src) = value else {
+                            unreachable!()
+                        };
+                        let dst = self.global(name);
+                        let src = self.global(src);
+                        self.emit(Op::AddGlobals { dst, src });
+                        return Ok(());
+                    }
+                    Some(bin) => {
+                        self.expr(value)?;
+                        self.load_var(name);
+                        self.emit(Op::Swap);
+                        self.emit(Op::Arith(bin));
+                    }
+                }
+                self.store_var(name);
+            }
+            Expr::Index(name, subs) => {
+                self.resolve_array(name);
+                self.index_key(subs)?;
+                if subs.len() == 1 {
+                    self.emit(Op::ToKey);
+                }
+                if let Some(bin) = op.0 {
+                    self.expr(value)?;
+                    self.load_elem_under(name);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.store_elem(name);
+            }
+            Expr::Field(index) => {
+                self.expr(index)?;
+                self.emit(Op::CheckField);
+                if let Some(bin) = op.0 {
+                    self.expr(value)?;
+                    self.emit(Op::LoadFieldUnder);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.emit(Op::StoreField);
+            }
+            _ => return Err(Fallback::Other),
+        }
+        Ok(())
+    }
+
+    fn load_elem_under(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::LoadElemUnderLocal(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::LoadElemUnderGlobal(i));
+        }
+    }
+
+    fn store_elem(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreElemLocal(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::StoreElemGlobal(i));
+        }
+    }
+
+    fn store_elem_keep(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreElemLocalKeep(i));
+        } else {
+            let i = self.global(name);
+            self.emit(Op::StoreElemGlobalKeep(i));
+        }
+    }
+
+    fn incdec(&mut self, incr: bool, prefix: bool, target: &Expr) -> Result<(), Fallback> {
+        match target {
+            Expr::Index(name, subs) => {
+                self.index_key(subs)?;
+                if let Some(array) = self.local(name) {
+                    self.emit(Op::IncElemLocal {
+                        array,
+                        incr,
+                        prefix,
+                    });
+                } else {
+                    let array = self.global(name);
+                    self.emit(Op::IncElemGlobal {
+                        array,
+                        incr,
+                        prefix,
+                    });
+                }
+            }
+            Expr::Var(name) => {
+                if prefix {
+                    self.load_var(name);
+                    self.emit(Op::ConstNum(1.0));
+                    self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
+                    self.store_var(name);
+                    self.load_var(name);
+                } else {
+                    self.load_var(name);
+                    self.emit(Op::ToNum);
+                    self.emit(Op::Dup);
+                    self.emit(Op::ConstNum(1.0));
+                    self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
+                    self.store_var(name);
+                }
+            }
+            Expr::Field(index) => self.field_incdec(incr, prefix, index)?,
+            _ => return Err(Fallback::Other),
+        }
+        Ok(())
+    }
+
+    fn field_incdec(&mut self, incr: bool, prefix: bool, index: &Expr) -> Result<(), Fallback> {
+        self.expr(index)?;
+        self.emit(Op::CheckField);
+        if prefix {
+            // [index] -> read, add, store, leave the new value.
+            self.emit(Op::Dup);
+            self.emit(Op::Field);
+            self.emit(Op::ToNum);
+            self.emit(Op::ConstNum(1.0));
+            self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
+            self.emit(Op::StoreFieldKeep);
+        } else {
+            // Keep the old numeric value under the store.
+            self.emit(Op::Dup);
+            self.emit(Op::Field);
+            self.emit(Op::ToNum); // [index, old]
+            self.emit(Op::Swap); // [old, index]
+            self.emit(Op::Dup); // [old, index, index]
+            self.emit(Op::Field);
+            self.emit(Op::ToNum);
+            self.emit(Op::ConstNum(1.0));
+            self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
+            self.emit(Op::StoreFieldKeep); // [old, new]
+            self.emit(Op::Pop); // [old]
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, b: Builtin, args: &[Expr]) -> Result<(), Fallback> {
+        match b {
+            Builtin::Length => match args {
+                [] => {
+                    self.emit(Op::Field0);
+                    self.emit(Op::Length);
+                }
+                [Expr::Var(name)] => {
+                    if let Some(i) = self.local(name) {
+                        self.emit(Op::LengthLocal(i));
+                    } else {
+                        let i = self.global(name);
+                        self.emit(Op::LengthGlobal(i));
+                    }
+                }
+                [Expr::Field(ix)] if matches!(ix.as_ref(), Expr::Num(n) if *n == 0.0) => {
+                    self.emit(Op::LengthRecord);
+                }
+                [arg] => {
+                    self.expr(arg)?;
+                    self.emit(Op::Length);
+                }
+                _ => return Err(Fallback::Builtin),
+            },
+            Builtin::Tolower | Builtin::Toupper => {
+                let [arg] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(arg)?;
+                self.emit(if b == Builtin::Tolower {
+                    Op::Tolower
+                } else {
+                    Op::Toupper
+                });
+            }
+            Builtin::Split => {
+                let [text, array, pattern] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                let Expr::Var(name) = array else {
+                    return Err(Fallback::Other);
+                };
+                let Expr::Regex(src) = pattern else {
+                    return Err(Fallback::Other);
+                };
+                let regex = self.regex(src);
+                let (array, local) = if let Some(i) = self.local(name) {
+                    (i, true)
+                } else {
+                    (self.global(name), false)
+                };
+                if matches!(text, Expr::Field(ix) if matches!(ix.as_ref(), Expr::Num(n) if *n == 0.0))
+                {
+                    self.emit(Op::SplitRecord {
+                        array,
+                        regex,
+                        local,
+                    });
+                } else {
+                    self.expr(text)?;
+                    self.emit(Op::Split {
+                        array,
+                        regex,
+                        local,
+                    });
+                }
+            }
+            Builtin::Sub => {
+                let (pattern, repl, target) = match args {
+                    [p, r] => (p, r, None),
+                    [p, r, t] => (p, r, Some(t)),
+                    _ => return Err(Fallback::Builtin),
+                };
+                let Expr::Regex(src) = pattern else {
+                    return Err(Fallback::Other);
+                };
+                let regex = self.regex(src);
+                // Pattern is a literal.  Replacement runs next, then the target.
+                self.expr(repl)?;
+                match target {
+                    None => {
+                        self.emit(Op::SubRecord { regex });
+                    }
+                    Some(Expr::Var(name)) => {
+                        if let Some(i) = self.local(name) {
+                            self.emit(Op::SubLocal { regex, var: i });
+                        } else {
+                            let i = self.global(name);
+                            self.emit(Op::SubGlobal { regex, var: i });
+                        }
+                    }
+                    Some(Expr::Index(name, subs)) => {
+                        self.resolve_array(name);
+                        self.key(subs)?;
+                        if let Some(i) = self.local(name) {
+                            self.emit(Op::SubElemLocal { regex, array: i });
+                        } else {
+                            let i = self.global(name);
+                            self.emit(Op::SubElemGlobal { regex, array: i });
+                        }
+                    }
+                    Some(Expr::Field(index)) => {
+                        self.expr(index)?;
+                        self.emit(Op::CheckField);
+                        self.emit(Op::SubField { regex });
+                    }
+                    Some(_) => return Err(Fallback::Other),
+                }
+            }
+            _ => return Err(Fallback::Builtin),
+        }
+        Ok(())
+    }
+}
+
+fn flatten_print(args: &[Expr]) -> Result<Vec<&Expr>, Fallback> {
+    if args.len() == 1
+        && let Expr::Group(g) = &args[0]
+    {
+        return Ok(g.iter().collect());
+    }
+    if args.iter().any(|a| matches!(a, Expr::Group(_))) {
+        return Err(Fallback::Other);
+    }
+    Ok(args.iter().collect())
+}

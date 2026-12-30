@@ -429,9 +429,14 @@ impl<'p> Interp<'p> {
         // The bytecode engine is opt-in.  A program outside the slice
         // compiles to nothing and keeps the tree walker.
         if std::env::var_os("HAWK_VM").is_some() {
-            it.vm = crate::vm::compile(prog);
+            let line = match crate::vm::compile_program(prog) {
+                Ok(compiled) => {
+                    it.vm = Some(compiled);
+                    "vm\n".to_string()
+                }
+                Err(reason) => format!("walk {}\n", reason.as_str()),
+            };
             if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
-                let line = if it.vm.is_some() { "vm\n" } else { "walk\n" };
                 let _ = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
@@ -1494,19 +1499,6 @@ impl<'p> Interp<'p> {
     /// created *there* and shared, so `function f(a) { a[1] = 7 }` fills
     /// the caller's `x` in `f(x)`.
     fn cell_array(&mut self, frame: usize, slot: usize, name: &str) -> R<ArrayRef> {
-        self.cell_array_depth(frame, slot, name, 0)
-    }
-
-    fn cell_array_depth(
-        &mut self,
-        frame: usize,
-        slot: usize,
-        name: &str,
-        depth: usize,
-    ) -> R<ArrayRef> {
-        if depth > 10_000 {
-            return rt("function call nesting too deep (runaway recursion?)");
-        }
         let link = match &self.frames[frame].cells[slot] {
             Cell::Array(a) => return Ok(a.clone()),
             Cell::Scalar(_) => return rt(format!("can't use scalar {name} as array")),
@@ -1515,7 +1507,7 @@ impl<'p> Interp<'p> {
         let arr = match link {
             None => Rc::default(),
             Some(Link::Global(g)) => self.global_array(&g)?,
-            Some(Link::Local(f, s)) => self.cell_array_depth(f, s, name, depth + 1)?,
+            Some(Link::Local(f, s)) => self.cell_array(f, s, name)?,
         };
         self.frames[frame].cells[slot] = Cell::Array(arr.clone());
         Ok(arr)
@@ -2661,13 +2653,6 @@ impl<'p> Interp<'p> {
         self.set_global(name, v)
     }
 
-    pub(crate) fn vm_functions(&self) -> Vec<Rc<crate::vm::FunctionChunk>> {
-        self.vm
-            .as_ref()
-            .map(|c| c.functions.clone())
-            .unwrap_or_default()
-    }
-
     pub(crate) fn vm_set_return(&mut self, v: Value) {
         self.vm_return = Some(v);
     }
@@ -2749,6 +2734,37 @@ impl<'p> Interp<'p> {
         Some(self.slot_of(name))
     }
 
+    /// The number in an ordinary slot, when that slot already holds a
+    /// plain number.  `None` means the caller should use the general load.
+    pub(crate) fn vm_slot_num(&self, slot: usize) -> Option<f64> {
+        match &self.slots[slot] {
+            Some(Var::Scalar(Value::Num(n))) => Some(*n),
+            Some(Var::Scalar(Value::Uninit)) | None => Some(0.0),
+            _ => None,
+        }
+    }
+
+    /// Store a plain number in an ordinary slot.  Returns false when the
+    /// slot is an array and the caller must raise the usual error.
+    pub(crate) fn vm_set_slot_num(&mut self, slot: usize, n: f64) -> bool {
+        match &self.slots[slot] {
+            Some(Var::Array(_)) => false,
+            Some(Var::Scalar(_)) | None => {
+                self.slots[slot] = Some(Var::Scalar(Value::Num(n)));
+                true
+            }
+        }
+    }
+
+    /// Bind an ordinary global by slot, without hashing its name.
+    pub(crate) fn vm_bind_slot(&mut self, slot: usize, name: &str) -> Cell {
+        match self.slots.get(slot).and_then(|v| v.as_ref()) {
+            Some(Var::Array(a)) => Cell::Array(a.clone()),
+            Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
+            None => Cell::Untyped(Some(Link::Global(name.to_string()))),
+        }
+    }
+
     /// Read an ordinary global by slot.  The slot was resolved once, so
     /// this does not hash the name.
     pub(crate) fn vm_get_slot(&mut self, slot: usize, name: &str) -> R<Value> {
@@ -2774,6 +2790,22 @@ impl<'p> Interp<'p> {
 
     pub(crate) fn vm_field(&mut self, i: usize) -> R<Value> {
         self.get_field(i)
+    }
+
+    pub(crate) fn vm_field_num(&mut self, i: usize) -> R<f64> {
+        self.field_num(i)
+    }
+
+    /// True when `slot` is an ordinary global that compares as a number
+    /// without a string conversion.
+    pub(crate) fn vm_slot_is_plain_num(&self, slot: Option<usize>) -> bool {
+        let Some(slot) = slot else {
+            return false;
+        };
+        matches!(
+            &self.slots[slot],
+            Some(Var::Scalar(Value::Num(_))) | Some(Var::Scalar(Value::Uninit)) | None
+        )
     }
 
     pub(crate) fn vm_set_field(&mut self, i: usize, v: Value) -> R<()> {
@@ -2835,27 +2867,122 @@ impl<'p> Interp<'p> {
     }
 
     pub(crate) fn vm_length_var(&mut self, name: &str) -> R<f64> {
-        if let Some(slot) = self.local_index(name) {
-            let frame = self.frames.len() - 1;
-            match &self.frames[frame].cells[slot] {
-                Cell::Array(arr) => return Ok(arr.borrow().len() as f64),
-                // Length does not decide an untyped parameter.
-                Cell::Untyped(_) => return Ok(0.0),
-                Cell::Scalar(_) => {}
-            }
-            let v = self.get_local_slot(slot)?;
-            let s = self.to_str(&v);
-            return Ok(self.length(&s));
-        }
+        // `length(name)` must not decide an untyped name's kind.
         match self.array_if_array(name) {
             Some(Some(arr)) => Ok(arr.borrow().len() as f64),
             Some(None) => Ok(0.0),
             None => {
-                let v = self.get_global(name)?;
+                let v = self.vm_get(name)?;
                 let s = self.to_str(&v);
                 Ok(self.length(&s))
             }
         }
+    }
+
+    pub(crate) fn vm_get_nf(&mut self) -> R<f64> {
+        self.get_nf()
+    }
+
+    pub(crate) fn vm_set_nf(&mut self, v: &Value) -> R<()> {
+        self.set_nf(v)
+    }
+
+    pub(crate) fn vm_get_special(&self, which: u8) -> Value {
+        match which {
+            0 => self.fs.clone(),
+            1 => self.rs.clone(),
+            2 => self.ofs.clone(),
+            3 => self.ors.clone(),
+            4 => self.ofmt.clone(),
+            5 => self.convfmt_v.clone(),
+            6 => self.subsep.clone(),
+            7 => self.nr.clone(),
+            _ => self.fnr.clone(),
+        }
+    }
+
+    pub(crate) fn vm_set_special(&mut self, which: u8, v: Value) {
+        match which {
+            0 => self.fs = v,
+            1 => self.rs = v,
+            2 => self.ofs = v,
+            3 => self.ors = v,
+            4 => self.ofmt = v,
+            5 => self.convfmt_v = v,
+            6 => self.subsep = v,
+            7 => self.nr = v,
+            _ => self.fnr = v,
+        }
+    }
+
+    pub(crate) fn vm_local_array(&mut self, slot: usize) -> R<ArrayRef> {
+        let frame = self.frames.len() - 1;
+        let name = self.frames[frame].params[slot].clone();
+        self.cell_array(frame, slot, &name)
+    }
+
+    pub(crate) fn vm_bind_local(&mut self, slot: usize) -> R<Cell> {
+        let frame = self.frames.len() - 1;
+        Ok(match &self.frames[frame].cells[slot] {
+            Cell::Array(a) => Cell::Array(a.clone()),
+            Cell::Scalar(v) => Cell::Scalar(v.clone()),
+            Cell::Untyped(_) => Cell::Untyped(Some(Link::Local(frame, slot))),
+        })
+    }
+
+    pub(crate) fn vm_length_local(&mut self, slot: usize) -> R<f64> {
+        let frame = self.frames.len() - 1;
+        let name = self.frames[frame].params[slot].clone();
+        match self.array_if_array(&name) {
+            Some(Some(arr)) => Ok(arr.borrow().len() as f64),
+            Some(None) => Ok(0.0),
+            None => {
+                let v = self.get_local_slot(slot)?;
+                let s = self.to_str(&v);
+                Ok(self.length(&s))
+            }
+        }
+    }
+
+    pub(crate) fn vm_sub_local(
+        &mut self,
+        slot: usize,
+        re: &crate::regex::Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let old = self.get_local_slot(slot)?;
+        let text = self.to_str(&old);
+        Ok(
+            match crate::subst::substitute_if_changed(re, repl, &text, false) {
+                Some((out, n)) => {
+                    self.set_local_slot(slot, Value::Str(Rc::from(out)))?;
+                    n as f64
+                }
+                None => 0.0,
+            },
+        )
+    }
+
+    pub(crate) fn vm_sub_local_elem(
+        &mut self,
+        slot: usize,
+        key: &[u8],
+        re: &crate::regex::Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let arr = self.vm_local_array(slot)?;
+        let old = arr.borrow_mut().get_or_create(key).clone();
+        let text = self.to_str(&old);
+        Ok(
+            match crate::subst::substitute_if_changed(re, repl, &text, false) {
+                Some((out, n)) => {
+                    arr.borrow_mut()
+                        .set(&Rc::from(key), Value::Str(Rc::from(out)));
+                    n as f64
+                }
+                None => 0.0,
+            },
+        )
     }
 
     pub(crate) fn vm_case(&self, s: &[u8], upper: bool) -> Vec<u8> {
@@ -2895,6 +3022,25 @@ impl<'p> Interp<'p> {
             }
         };
         Ok(n as f64)
+    }
+
+    /// `sub` on an ordinary global whose slot is already known.
+    pub(crate) fn vm_sub_slot(
+        &mut self,
+        slot: usize,
+        name: &str,
+        re: &Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let old = self.vm_get_slot(slot, name)?;
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                self.vm_set_slot(slot, name, Value::Str(Rc::from(out)))?;
+                n as f64
+            }
+            None => 0.0,
+        })
     }
 
     pub(crate) fn vm_sub_var(&mut self, name: &str, re: &Regex, repl: &[u8]) -> R<f64> {
@@ -2978,25 +3124,6 @@ impl<'p> Interp<'p> {
         }
     }
 
-    pub(crate) fn vm_print(&mut self, args: &[Value]) -> R<()> {
-        let ofs = self.var_str("OFS");
-        let ors = self.var_str("ORS");
-        let ofmt = self.var_str("OFMT");
-        let mut line = Vec::new();
-        for (k, v) in args.iter().enumerate() {
-            if k > 0 {
-                line.extend_from_slice(&ofs);
-            }
-            match v {
-                Value::Num(n) => line.extend_from_slice(&num_to_str(*n, &ofmt)),
-                other => line.extend_from_slice(&other.to_str(b"")),
-            }
-        }
-        line.extend_from_slice(&ors);
-        self.io.write_stdout(&line)?;
-        Ok(())
-    }
-
     /// Run the compiled program.  The record loop is the same as the tree
     /// walker's; only the actions are bytecode.
     fn run_vm(&mut self) -> R<()> {
@@ -3004,11 +3131,11 @@ impl<'p> Interp<'p> {
         let mut runners: Vec<crate::vm::Runner> = compiled
             .rules
             .iter()
-            .map(|chunk| crate::vm::Runner::new(self, chunk))
+            .map(|_| crate::vm::Runner::new(self, &compiled))
             .collect();
         let body = (|| -> R<()> {
             for chunk in &compiled.begin {
-                crate::vm::run_chunk(self, chunk)?;
+                crate::vm::run_chunk(self, &compiled, chunk)?;
             }
             if !compiled.rules.is_empty() || !compiled.end.is_empty() {
                 while self.next_main_record()? {
@@ -3016,7 +3143,7 @@ impl<'p> Interp<'p> {
                     self.bump("FNR");
                     self.note_record();
                     for (chunk, runner) in compiled.rules.iter().zip(runners.iter_mut()) {
-                        runner.run(self, chunk)?;
+                        runner.run(self, &compiled, chunk)?;
                     }
                 }
             }
@@ -3027,7 +3154,7 @@ impl<'p> Interp<'p> {
             Err(e) => return Err(e),
         }
         for chunk in &compiled.end {
-            crate::vm::run_chunk(self, chunk)?;
+            crate::vm::run_chunk(self, &compiled, chunk)?;
         }
         Ok(())
     }
