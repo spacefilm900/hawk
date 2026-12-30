@@ -37,7 +37,7 @@ enum Inst {
     Match,
 }
 
-struct Prog {
+pub struct Prog {
     insts: Vec<Inst>,
     start: usize,
     nmin: usize,
@@ -64,13 +64,8 @@ pub fn has_minimal(node: &Node) -> bool {
     }
 }
 
-/// End of the chosen match that starts exactly at `start`, if any.
-pub fn end_at(node: &Node, text: &[u8], start: usize) -> Option<usize> {
-    let prog = compile(node);
-    match_end(&prog, text, start)
-}
-
-fn compile(node: &Node) -> Prog {
+/// Compile a pattern once. The matcher reuses this program for every search.
+pub fn compile(node: &Node) -> Prog {
     let mut b = Builder {
         insts: Vec::new(),
         nmin: 0,
@@ -160,6 +155,11 @@ impl Builder {
     }
 }
 
+/// End of the chosen match that starts exactly at `start`, if any.
+pub fn end_at(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
+    match_end(prog, text, start)
+}
+
 fn match_end(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
     let mut threads = closure(
         prog,
@@ -206,6 +206,18 @@ fn match_end(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
             }
         }
         if pos == text.len() || threads.is_empty() {
+            break;
+        }
+        // Once a shortest repetition has fixed the bound, a thread that is
+        // still inside one can only lengthen it. Those later accepts are
+        // rejected, so the walk can stop. A thread outside every shortest
+        // repetition may still grow the match, as in `a+?(a|aa)`.
+        if best_end.is_some()
+            && best_score > 0
+            && threads.iter().all(|(pc, ts)| {
+                matches!(prog.insts[*pc], Inst::Match) || ts.iter().all(|t| !t.enters.is_empty())
+            })
+        {
             break;
         }
         let ch = text[pos];

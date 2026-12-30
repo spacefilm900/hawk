@@ -577,7 +577,11 @@ impl Parser<'_> {
                     self.i += 1;
                     (1, None)
                 }
-                Some(b'?') if repeats == 1 && !self.repeat_follows(self.i + 1) => {
+                Some(b'?')
+                    if repeats == 1
+                        && matches!(node, Node::Repeat(..))
+                        && !self.repeat_follows(self.i + 1) =>
+                {
                     // Leave this `?` for the shortest-match check below.
                     break;
                 }
@@ -991,6 +995,10 @@ mod tests {
         assert_eq!(p("^*a"), lit("a"));
         assert_eq!(p("^+a"), Node::Cat(vec![Node::Bol, lit("a")]));
         assert_eq!(p("a$?"), Node::Cat(vec![lit("a"), Node::Empty]));
+        // A repeated anchor or empty group is simplified away, so the
+        // following `?` is an ordinary optional, not a shortest modifier.
+        assert_eq!(p("$*?"), Node::Empty);
+        assert_eq!(p("()*?"), Node::Empty);
     }
 
     #[test]

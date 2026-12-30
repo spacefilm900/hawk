@@ -75,8 +75,8 @@ pub struct Regex {
     /// The pattern contains a shortest repetition, so the match end
     /// comes from [`minimal::end_at`] rather than from the longest DFA.
     minimal: bool,
-    /// The syntax tree, kept only for a shortest-repetition pattern.
-    tree: Option<Node>,
+    /// The compiled shortest-match program, kept only when the pattern needs it.
+    minimal_prog: Option<minimal::Prog>,
     /// UTF-8 mode: can match an invalid byte (see [`Transcoded`]).
     raw: bool,
 }
@@ -93,7 +93,7 @@ impl Regex {
         let parsed = parse_mode(src, utf8)?;
         let tree = parsed.node;
         let minimal = minimal::has_minimal(&tree);
-        let kept = minimal.then(|| tree.clone());
+        let kept = minimal.then(|| minimal::compile(&tree));
         let size = nfa::size(&tree);
         let limit = nfa::limit(utf8);
         if size > limit {
@@ -118,7 +118,7 @@ impl Regex {
             utf8,
             raw: parsed.raw,
             minimal,
-            tree: kept,
+            minimal_prog: kept,
         })
     }
 
@@ -238,9 +238,9 @@ impl Regex {
     fn match_end(&self, text: &[u8], start: usize) -> Option<usize> {
         if self.minimal {
             return self
-                .tree
+                .minimal_prog
                 .as_ref()
-                .and_then(|tree| minimal::end_at(tree, text, start));
+                .and_then(|prog| minimal::end_at(prog, text, start));
         }
         self.longest(text, start)
     }
