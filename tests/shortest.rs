@@ -143,6 +143,18 @@ fn empty_alternative_inside_a_repeat_terminates() {
 }
 
 #[test]
+fn many_shortest_repetitions_stay_bounded() {
+    // Each copy of `a??` is its own shortest repetition. The walk must
+    // finish without copying a huge counter vector into every state.
+    let out = hawk(
+        "C",
+        r#"BEGIN { print match("a", /(a??){2000}/), RLENGTH }"#,
+        "",
+    );
+    assert_eq!(out, "1 0\n");
+}
+
+#[test]
 fn stacked_repeat_keeps_the_older_reading() {
     // `a+??` is undefined. hawk still reads it as ((a+)? )?.
     let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");

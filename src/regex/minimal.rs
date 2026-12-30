@@ -19,6 +19,9 @@
 //! stay proportional to the text length times the pattern size. There
 //! is no backtracking blow-up.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use super::parse::{ByteSet, Node};
 
 /// One step of the automaton used only by this matcher.
@@ -46,7 +49,9 @@ pub struct Prog {
 /// One path through the automaton at the current text position.
 #[derive(Clone)]
 struct Thread {
-    counts: Vec<u32>,
+    /// Shared so a pattern with many shortest repetitions does not copy a
+    /// dense counter vector into every thread.
+    counts: Rc<Vec<u32>>,
     /// For each open shortest repetition: its id and the position where it started.
     enters: Vec<(usize, usize)>,
     /// True once this path has finished at least one shortest repetition.
@@ -166,7 +171,7 @@ fn match_end(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
         text,
         start,
         vec![Thread {
-            counts: vec![0; prog.nmin],
+            counts: Rc::new(vec![0; prog.nmin]),
             enters: Vec::new(),
             minvalid: false,
             pri: 0,
@@ -262,13 +267,14 @@ fn closure_many(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<(usize, Thread)
     // so it cannot be part of the visit key. Remember the best priority
     // seen for each (position, counts, minvalid) and expand a state again
     // only when a better priority arrives.
-    let mut seen: Vec<(usize, Vec<u32>, bool, u32)> = Vec::new();
+    let mut seen: Vec<(usize, Rc<Vec<u32>>, bool, u32)> = Vec::new();
+    let mut pool: HashMap<Vec<u32>, Rc<Vec<u32>>> = HashMap::new();
     // The bucket keeps the best path at each byte instruction, and every
     // path that reaches Match.
     while let Some((pc, thread)) = stack.pop() {
         if let Some(prev) = seen
             .iter_mut()
-            .find(|s| s.0 == pc && s.1 == thread.counts && s.2 == thread.minvalid)
+            .find(|s| s.0 == pc && *s.1 == *thread.counts && s.2 == thread.minvalid)
         {
             if thread.pri >= prev.3 {
                 continue;
@@ -295,7 +301,8 @@ fn closure_many(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<(usize, Thread)
                 let mut next_thread = thread;
                 if let Some((open, began)) = next_thread.enters.pop() {
                     debug_assert_eq!(open, *id);
-                    next_thread.counts[*id] += (pos - began) as u32;
+                    Rc::make_mut(&mut next_thread.counts)[*id] += (pos - began) as u32;
+                    next_thread.counts = intern(&mut pool, next_thread.counts);
                     next_thread.minvalid = true;
                     stack.push((*next, next_thread));
                 }
@@ -324,6 +331,16 @@ fn closure_many(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<(usize, Thread)
         .enumerate()
         .filter(|(_, ts)| !ts.is_empty())
         .collect()
+}
+
+/// Reuse an existing counter vector when the contents match, so `seen`
+/// and the live threads share one allocation per distinct count set.
+fn intern(pool: &mut HashMap<Vec<u32>, Rc<Vec<u32>>>, counts: Rc<Vec<u32>>) -> Rc<Vec<u32>> {
+    if let Some(found) = pool.get(counts.as_ref()) {
+        return found.clone();
+    }
+    pool.insert(counts.as_ref().clone(), counts.clone());
+    counts
 }
 
 fn rank(t: &Thread) -> (u32, bool, u32) {
