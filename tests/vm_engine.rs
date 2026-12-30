@@ -475,6 +475,35 @@ fn regression_printf_snapshots_convfmt_before_format() {
 }
 
 #[test]
+fn manual_review_control_and_aliasing_match() {
+    // Cases the generator reaches only rarely: next and exit inside a
+    // function, a range rule, concatenation that snapshots CONVFMT, and
+    // an untyped name compared with a constant.
+    same(
+        &["function f() { next } { f(); print \"no\" } END { print \"end\", NR }"],
+        "a\nb\n",
+    );
+    same(
+        &["function f() { exit 3 } BEGIN { f(); print \"no\" } END { print \"end\" }"],
+        "",
+    );
+    same(&["NR==1, NR==2 { print NR }"], "a\nb\nc\n");
+    same(
+        &["BEGIN { CONVFMT=\"%.3g\"; print 1.25 (CONVFMT=\"%.1g\") }"],
+        "",
+    );
+    same(&["BEGIN { print (x < 1); x[1]=7 }"], "");
+    same(
+        &["function f(a) { g(a) } function g(b) { b[1]=4 } BEGIN { f(z); print z[1] }"],
+        "",
+    );
+    same(
+        &["BEGIN { i=0; for (i=0; i<4; i++) { if (i==1) continue; s=s i } print s }"],
+        "",
+    );
+}
+
+#[test]
 fn regression_printf_inside_printf_argument() {
     same(
         &["function f() { printf \"%s\\n\", 4 } BEGIN { printf \"%s\\n\", f() }"],
