@@ -386,3 +386,164 @@ fn generated_side_effect_programs_match() {
     }
     assert_eq!(n, 35);
 }
+
+#[test]
+fn latest_evaluation_order_cases_match() {
+    same(
+        &["function positive(x) { return x > 0 } BEGIN { x=0; print positive(2) }"],
+        "",
+    );
+    same(
+        &["function f(a) { return 1 } BEGIN { x[1]=9; print f(x) }"],
+        "",
+    );
+    same(&["BEGIN { a[1] += (1 in a); print a[1] }"], "");
+    same(&["BEGIN { $0=\"1\"; $1 += ($1=5); print $1 }"], "");
+    same(
+        &[
+            "function first(a,k) { for (k in a) return 1 } BEGIN { a[\"x\"]=1; b[\"y\"]=1; b[\"z\"]=1; n=0; for (i in b) { first(a); n++ } print n }",
+        ],
+        "",
+    );
+    same(
+        &[
+            "BEGIN { SUBSEP=\":\"; b[\"u;v\"]=\"q\"; a[(SUBSEP=\";\"), b[\"u\",\"v\"]]=1; print (\";:q\" in a), (\";;q\" in a) }",
+        ],
+        "",
+    );
+    same(
+        &["function f(a) { print length(a); a[1]=9 } BEGIN { f(x); print x[1] }"],
+        "",
+    );
+    same(
+        &["function side() { print \"side\"; return 1 } BEGIN { $(-1)=side() }"],
+        "",
+    );
+}
+
+#[test]
+fn generated_differential_programs_match() {
+    // A few thousand small programs.  Each one asserts that the VM ran.
+    let mut n = 0usize;
+    for i in 0..40 {
+        for j in 0..20 {
+            let prog = format!(
+                "function f(a, b) {{ a = a + b; return a }} \
+                 BEGIN {{ CONVFMT=\"%.{p}g\"; OFMT=\"%.{q}g\"; OFS=\":\"; ORS=\"|\"; SUBSEP=\",\"; \
+                 i={i}; print (arr[i, j]=(i={j})), i; \
+                 s = i (CONVFMT=\"%.1f\"); print s; \
+                 print f(i, i++), i; \
+                 arr[i] += (i in arr); print arr[1]+0, arr[2]+0; \
+                 NF=2; $1=i; $2=j; $1 += ($1=3); print $1, NF }}",
+                p = 3 + (i % 4),
+                q = 2 + (j % 3),
+            );
+            same(&[&prog], "");
+            n += 1;
+        }
+    }
+    for nrec in 1..30 {
+        for depth in 1..8 {
+            let prog = format!(
+                "function rec(n) {{ return n <= 1 ? 1 : n + rec(n-1) }} \
+                 function touch(a, k) {{ a[k] = a[k] + 1; return a[k] }} \
+                 function pass(x) {{ return x }} \
+                 function become(a) {{ a[1] = {n} }} \
+                 BEGIN {{ print rec({d}); u; print pass(u), length(u); \
+                 touch(g, {k}); print g[{k}]; \
+                 become(z); print z[1]; \
+                 print rec({n}) }}",
+                d = depth,
+                k = nrec,
+                n = nrec,
+            );
+            same(&[&prog], "");
+            n += 1;
+        }
+    }
+    for i in 0..50 {
+        for j in 0..12 {
+            let prog = format!(
+                "BEGIN {{ i={i}; j={j}; \
+                 print (i < j), (i <= j), (i == j), (i != j), (i > j), (i >= j); \
+                 s = \"x\"; s = s i; s = s j; print s; \
+                 a[i \"-\" j] = i + j; print a[i \"-\" j]; \
+                 print ((i) in a), ((j) in a); \
+                 x = i; print x++, ++x, x--; \
+                 CONVFMT=\"%.{p}g\"; print i / 3 \"\" }}",
+                p = 1 + (j % 6),
+            );
+            same(&[&prog], "");
+            n += 1;
+        }
+    }
+    for i in 1..40 {
+        let prog = format!(
+            "function f(a, b, c) {{ print a, b, c; return a + b }} \
+             BEGIN {{ x={i}; print f(x, x=x+1, x), x; \
+             print f({i}); \
+             g[1]=1; print f(g) }}"
+        );
+        // `f(g)` passes an array; the VM must match the walker's error.
+        same(&[&prog], "");
+        n += 1;
+    }
+    for i in 0..25 {
+        let prog = format!(
+            "BEGIN {{ SUBSEP=\":\"; a[\"k\", (SUBSEP=\";\")] = {i}; \
+             print a[\"k:;\"], a[\"k;;\"]; \
+             OFS=\"-\"; print 1, (OFS=\":\"), 2; \
+             ORS=\"#\"; print \"z\" }}"
+        );
+        same(&[&prog], "");
+        n += 1;
+    }
+    for i in 0..20 {
+        let prog = format!(
+            "BEGIN {{ $0=\"a b c\"; NF={nf}; print NF, $0; \
+             NF=1.9; print NF; \
+             $2 = {i}; print $0, NF }}",
+            nf = 1 + (i % 4),
+        );
+        same(&[&prog], "");
+        n += 1;
+    }
+    for i in 0..30 {
+        let prog = format!(
+            "function outer(a) {{ return inner(a) }} \
+             function inner(b) {{ b = b + {i}; return b }} \
+             BEGIN {{ x=1; print outer(x), x; \
+             print outer(x, x=9), x }}"
+        );
+        same(&[&prog], "");
+        n += 1;
+    }
+    for i in 0..40 {
+        for j in 0..8 {
+            let prog = format!(
+                "function f(p) {{ p = p + {j}; return p }} \
+                 BEGIN {{ CONVFMT=\"%.{p}g\"; x={i}; \
+                 print f(x), x; \
+                 a[x] = (x = x + 1); print a[{i}], x; \
+                 print (x ? \"y\" : \"n\"), (0 || x), (1 && x) }}",
+                p = 2 + (j % 5),
+            );
+            same(&[&prog], "");
+            n += 1;
+        }
+    }
+    // Error cases: division by zero, scalar as array, bad field index.
+    for i in 0..15 {
+        same(&[&format!("BEGIN {{ print {i} / 0 }}")], "");
+        same(&[&format!("BEGIN {{ x={i}; print x[1] }}")], "");
+        same(
+            &[&format!(
+                "function side() {{ print \"side\"; return 1 }} BEGIN {{ $({neg})=side() }}",
+                neg = -i - 1
+            )],
+            "",
+        );
+        n += 3;
+    }
+    assert!(n >= 2000, "generated {n} programs");
+}
