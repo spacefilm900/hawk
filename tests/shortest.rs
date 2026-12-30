@@ -5,8 +5,10 @@
 //! gsub, split and FS, in the C locale and in UTF-8. RS is checked
 //! separately: a multi-character RS is unspecified in POSIX, and hawk
 //! keeps its existing rule that an empty match does not separate records.
-//! gawk 5.4.1 disagrees with its own `match()` on `RS = "a*?"`, so those
-//! RS lines are not copied from gawk.
+//! Without `--posix`, gawk 5.4.1 treats RS as a regular expression and
+//! agrees with that rule on `RS = "a*?"`. With `--posix`, gawk does not
+//! compile a multi-character RS as a regex, so those RS lines are not
+//! copied from `gawk --posix`.
 
 use std::process::{Command, Stdio};
 
@@ -181,8 +183,24 @@ fn posix_gawk_rs_uses_the_first_character() {
 }
 
 #[test]
+fn utf8_shortest_match_stays_on_character_boundaries() {
+    // A shortest match must not begin or end inside `é`.
+    let out = hawk(
+        "en_US.UTF-8",
+        r#"BEGIN {
+            print match("xé", /x*?/), RSTART, RLENGTH
+            print match("éx", /(é|x)*?/), RSTART, RLENGTH
+            print match("aé", /a??|é/), RSTART, RLENGTH
+            print match("éa", /a??|é/), RSTART, RLENGTH
+        }"#,
+        "",
+    );
+    assert_eq!(out, "1 1 0\n1 1 0\n1 1 0\n1 1 1\n");
+}
+
+#[test]
 fn stacked_repeat_keeps_the_older_reading() {
-    // `a+??` is undefined. hawk still reads it as ((a+)? )?.
+    // `a+??` is undefined. hawk still reads it as ((a+)?)?.
     let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");
     assert_eq!(out, "1 3\n");
 }

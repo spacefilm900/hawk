@@ -188,6 +188,8 @@ These come from the owner (Keith Haviland) and apply to every change:
 
 * The interpreter is MIT, copyright (c) 2026 Keith Haviland; see
   [LICENSE](LICENSE).
+* The shortest-match code adapts MinRX under BSD-2-Clause; see
+  [MINRX-LICENSE](MINRX-LICENSE).
 * `tests/corpus/gawk/` is GNU Awk 5.4.1 test data, GPL v3 or later; see
   [tests/corpus/gawk/NOTICE.md](tests/corpus/gawk/NOTICE.md) and
   [tests/corpus/gawk/LICENSE-GPL-3.0.txt](tests/corpus/gawk/LICENSE-GPL-3.0.txt).

@@ -42,12 +42,19 @@ def run(cmd):
 
 gawk = run([os.environ.get("GAWK", "gawk"), "--posix"])
 other = run(sys.argv[1].split())
-if gawk.returncode or other.returncode:
-    print(gawk.stderr[:400])
-    print(other.stderr[:400])
 gl = gawk.stdout.splitlines()
 ol = other.stdout.splitlines()
 bad = [(case, g, o) for case, g, o in zip(cases, gl, ol) if g != o]
-print(len(gl), len(ol), len(bad))
+failed = gawk.returncode != 0 or other.returncode != 0
+short = len(gl) != len(cases) or len(ol) != len(cases)
+print(
+    f"{len(cases)} cases, gawk {len(gl)} lines, other {len(ol)} lines, "
+    f"{len(bad)} disagreements"
+)
+if failed:
+    print(gawk.stderr[:400])
+    print(other.stderr[:400])
 for item in bad[:20]:
     print(item)
+if failed or short or bad:
+    sys.exit(1)

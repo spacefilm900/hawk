@@ -72,8 +72,8 @@ pub struct Regex {
     size: u64,
     /// Compiled in UTF-8 mode (callers step by characters).
     utf8: bool,
-    /// The pattern contains a shortest repetition, so the match end
-    /// comes from [`minimal::end_at`] rather than from the longest DFA.
+    /// The pattern contains a shortest repetition, so the match comes
+    /// from the shortest-match program rather than from the longest DFA.
     minimal: bool,
     /// The compiled shortest-match program, kept only when the pattern needs it.
     minimal_prog: Option<minimal::Prog>,
@@ -90,30 +90,14 @@ impl Regex {
 
     /// Compile an ERE, over characters if `utf8`.
     pub fn with_mode(src: &[u8], utf8: bool) -> Result<Regex, Error> {
-        // Deep patterns recurse once per nesting level. Parse on a larger
-        // stack so the existing depth limit is reached before the stack ends.
-        let parsed = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(32 << 20)
-                .spawn_scoped(scope, || parse_mode(src, utf8))
-                .expect("parser thread")
-                .join()
-                .expect("parser thread")
-        })?;
+        let parsed = parse_mode(src, utf8)?;
         let tree = parsed.node;
         // A repeated anchor can lose its shortest marker in the ordinary
         // tree, so those patterns are parsed again with the groups kept.
         let grouped = if minimal::has_minimal(&tree)
             || (minimal::source_has_minimal(src) && src.iter().any(|b| matches!(b, b'^' | b'$')))
         {
-            Some(std::thread::scope(|scope| {
-                std::thread::Builder::new()
-                    .stack_size(32 << 20)
-                    .spawn_scoped(scope, || parse::parse_grouped(src, utf8))
-                    .expect("parser thread")
-                    .join()
-                    .expect("parser thread")
-            })?)
+            Some(parse::parse_grouped(src, utf8)?)
         } else {
             None
         };
@@ -227,6 +211,14 @@ impl Regex {
     /// `is_match` on the text to search (already transcoded if need be):
     /// one forward pass of the DFA, stopping at the first accepting state.
     fn scan_for_match(&self, text: &[u8]) -> bool {
+        if self.minimal {
+            // `~` and `match()` must agree, including when a repeated
+            // anchor dropped its shortest marker from the ordinary tree.
+            return self
+                .minimal_prog
+                .as_ref()
+                .is_some_and(|prog| minimal::search(prog, text, 0, 0, self.utf8).is_some());
+        }
         if let Some(lit) = &self.literal {
             return find_bytes(text, lit, 0).is_some();
         }
@@ -275,17 +267,10 @@ impl Regex {
         Finder::new(self, text).find(pos)
     }
 
-    /// End of the match starting exactly at `start`, if any
-    /// (`text` is already transcoded if need be). A pattern with a
-    /// shortest repetition uses that rule; every other pattern keeps
-    /// the longest match.
+    /// End of the longest match starting exactly at `start`, if any
+    /// (`text` is already transcoded if need be). Shortest patterns do
+    /// not use this path: [`Finder::find_in`] searches them directly.
     fn match_end(&self, text: &[u8], start: usize) -> Option<usize> {
-        if self.minimal {
-            return self.minimal_prog.as_ref().and_then(|prog| {
-                minimal::search(prog, text, start, self.utf8)
-                    .and_then(|(beg, end)| (beg == start).then_some(end))
-            });
-        }
         self.longest(text, start)
     }
 
@@ -326,6 +311,10 @@ pub struct Finder<'r, 't> {
     budget: usize,
     /// `marks[p]`: a match starts at p (computed when the budget runs out).
     marks: Option<Vec<bool>>,
+    /// UTF-8: byte offset and character index of the last search start.
+    /// Kept so a later search does not rescan the text from the beginning.
+    char_byte: usize,
+    char_index: usize,
 }
 
 impl<'r, 't> Finder<'r, 't> {
@@ -355,6 +344,8 @@ impl<'r, 't> Finder<'r, 't> {
             trans,
             budget: 2 * n + 64,
             marks: None,
+            char_byte: 0,
+            char_index: 0,
         }
     }
 
@@ -378,11 +369,12 @@ impl<'r, 't> Finder<'r, 't> {
     /// the budget, and past it the precomputed start marks.
     fn find_in(&mut self, text: &[u8], pos: usize) -> Option<(usize, usize)> {
         if self.re.minimal {
+            let char_pos = self.char_index_at(text, pos);
             return self
                 .re
                 .minimal_prog
                 .as_ref()
-                .and_then(|prog| minimal::search(prog, text, pos, self.re.utf8));
+                .and_then(|prog| minimal::search(prog, text, pos, char_pos, self.re.utf8));
         }
         if let Some(lit) = &self.re.literal {
             return find_bytes(text, lit, pos).map(|s| (s, s + lit.len()));
@@ -397,6 +389,24 @@ impl<'r, 't> Finder<'r, 't> {
         let start = (pos..=text.len()).find(|&p| marks[p])?;
         let end = self.re.match_end(text, start)?;
         Some((start, end))
+    }
+
+    /// Character index of byte `pos` in `text`. In the C locale this is `pos`.
+    /// Searches usually move forward, so the count continues from the last
+    /// start instead of rescanning from byte 0.
+    fn char_index_at(&mut self, text: &[u8], pos: usize) -> usize {
+        if !self.re.utf8 {
+            return pos;
+        }
+        if pos < self.char_byte {
+            self.char_byte = 0;
+            self.char_index = 0;
+        }
+        while self.char_byte < pos && self.char_byte < text.len() {
+            self.char_byte += crate::charset::char_len(text, self.char_byte).max(1);
+            self.char_index += 1;
+        }
+        self.char_index
     }
 
     /// Try candidate starts left to right with the anchored DFA.
@@ -446,13 +456,6 @@ impl<'r, 't> Finder<'r, 't> {
             let cost = j - c + 1;
             self.budget = self.budget.saturating_sub(cost);
             if let Some(end) = last {
-                // The DFA's longest end is right for an ordinary pattern.
-                // A shortest repetition recomputes the end from this start.
-                let end = if self.re.minimal {
-                    self.re.match_end(text, c).unwrap_or(end)
-                } else {
-                    end
-                };
                 return Probe::Found(Some((c, end)));
             }
             if c >= n {

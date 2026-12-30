@@ -826,7 +826,7 @@ day it was written into the notes.
   `*?`, `+?`, `??` and `{m,n}?` are shortest repetitions. A `?` after one
   repeat is no longer read as "the repeat, made optional". Two repeat
   operators in a row stay undefined and keep the older reading, so `a+??`
-  is still `((a+)? )?`. Mixed patterns and alternatives follow gawk 5.4.1
+  is still `((a+)?)?`. Mixed patterns and alternatives follow gawk 5.4.1
   `--posix`. The matcher keeps one path per automaton node. Each iteration
   of a shortest repetition is wrapped separately, one counter is kept per
   nesting level, and competing paths are merged by the same ordering gawk
@@ -837,7 +837,11 @@ day it was written into the notes.
   gawk 5.4.1 counts bytes here: `match("aé", /.*.+?/)` gives RLENGTH 1,
   while the same pattern on the ASCII string `ae` gives 2, and hawk gives 2
   for `aé`. An empty match still does not separate records when RS is a
-  regex. POSIX leaves a multi-character RS unspecified. With `--posix`,
+  regex. POSIX leaves a multi-character RS unspecified. Without `--posix`,
+  gawk 5.4.1 does treat RS as a regular expression, and hawk agrees with
+  it on the cases checked: `RS = "a*?"` on `abcabc` is one record,
+  `RS = "b+?"` on `abcabc` is `a`, `ca`, `c`, `RS = "bc"` on `xabcx` is
+  `xa`, `x`, and `RS = "a??"` on `aaa` is one record. With `--posix`,
   gawk 5.4.1 does not compile a multi-character RS as a regular expression:
   `set_RS` in `io.c` builds the RS regex only when `--posix` is off. Under
   `--posix`, `RS = "a*?"` therefore separates on the first character `a`.

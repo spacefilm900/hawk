@@ -206,8 +206,9 @@ The workflow uses no third-party crates and no secrets.
 
 MIT, copyright (c) 2026 Keith Haviland; see [LICENSE](LICENSE).
 
-The interpreter code is MIT. The imported test suites under
-`tests/corpus/` have their own licences:
+The interpreter code is MIT. The shortest-match code adapts MinRX
+under BSD-2-Clause; see [MINRX-LICENSE](MINRX-LICENSE). The imported
+test suites under `tests/corpus/` have their own licences:
 
 - `tests/corpus/gawk/` — GNU Awk (gawk) 5.4.1 tests, GPL v3 or later;
   see [tests/corpus/gawk/NOTICE.md](tests/corpus/gawk/NOTICE.md) and
