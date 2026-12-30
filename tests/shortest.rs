@@ -13,6 +13,14 @@
 use std::process::{Command, Stdio};
 
 fn hawk(locale: &str, program: &str, input: &str) -> String {
+    String::from_utf8_lossy(&hawk_stdout_input(locale, program, input)).into_owned()
+}
+
+fn hawk_stdout(locale: &str, program: &str) -> Vec<u8> {
+    hawk_stdout_input(locale, program, "")
+}
+
+fn hawk_stdout_input(locale: &str, program: &str, input: &str) -> Vec<u8> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
         .env("LC_ALL", locale)
         .arg(program)
@@ -34,7 +42,7 @@ fn hawk(locale: &str, program: &str, input: &str) -> String {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    out.stdout
 }
 
 fn hawk_env(locale: &str, pattern: &str, text: &str, program: &str, input: &str) -> String {
@@ -196,6 +204,61 @@ fn utf8_shortest_match_stays_on_character_boundaries() {
         "",
     );
     assert_eq!(out, "1 1 0\n1 1 0\n1 1 0\n1 1 1\n");
+}
+
+#[test]
+fn invalid_utf8_bytes_are_characters_for_shortest_matches() {
+    // Each invalid byte is a character of its own. A shortest match may
+    // start on that byte, and the minimized counts advance past it.
+    let dir = std::env::temp_dir();
+    let run = |name: &str, bytes: &[u8], program: &str| {
+        let path = dir.join(format!("hawk-short-{name}-{}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let program = program.replace("FILE", path.to_str().unwrap());
+        let out = hawk_stdout("C.UTF-8", &program);
+        let _ = std::fs::remove_file(&path);
+        out
+    };
+    assert_eq!(
+        run(
+            "xstar",
+            &[0x80, 0x61],
+            r#"BEGIN { getline s < "FILE"; print match(s, /x*?/), RSTART, RLENGTH }"#,
+        ),
+        b"1 1 0\n"
+    );
+    assert_eq!(
+        run(
+            "gsub",
+            &[0x61, 0x80, 0x80, 0x62],
+            r#"BEGIN { getline s < "FILE"; print gsub(/x*?/, "-", s); print s }"#,
+        ),
+        b"5\n-a-\x80-\x80-b-\n"
+    );
+    assert_eq!(
+        run(
+            "aplus",
+            &[0x61, 0x61, 0x80, 0x61],
+            r#"BEGIN { getline s < "FILE"; print match(s, /a+?/), RSTART, RLENGTH }"#,
+        ),
+        b"1 1 1\n"
+    );
+    assert_eq!(
+        run(
+            "astar",
+            &[0x61, 0x61, 0x80, 0x61],
+            r#"BEGIN { getline s < "FILE"; print match(s, /a*a*?/), RSTART, RLENGTH }"#,
+        ),
+        b"1 1 2\n"
+    );
+    assert_eq!(
+        run(
+            "trunc",
+            &[0xc3, 0x61],
+            r#"BEGIN { getline s < "FILE"; print match(s, /a*?/), RSTART, RLENGTH; print match(s, /.+/), RSTART, RLENGTH }"#,
+        ),
+        b"1 1 0\n2 2 1\n"
+    );
 }
 
 #[test]

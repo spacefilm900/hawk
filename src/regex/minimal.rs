@@ -509,25 +509,43 @@ pub fn search(
     prog: &Prog,
     text: &[u8],
     pos: usize,
-    mut char_pos: usize,
+    char_pos: usize,
     utf8: bool,
 ) -> Option<(usize, usize)> {
+    scan(prog, text, pos, char_pos, utf8, false).map(|(beg, end, _)| (beg, end))
+}
+
+/// True if the pattern matches at or after `pos`. Stops at the first
+/// accept: existence does not depend on the chosen end.
+pub fn found(prog: &Prog, text: &[u8], pos: usize, char_pos: usize, utf8: bool) -> bool {
+    scan(prog, text, pos, char_pos, utf8, true).is_some()
+}
+
+fn scan(
+    prog: &Prog,
+    text: &[u8],
+    pos: usize,
+    mut char_pos: usize,
+    utf8: bool,
+    stop_early: bool,
+) -> Option<(usize, usize, u64)> {
     let mut exec = Exec::new(prog);
     let mut at = pos;
-    // A match starts on a character. Skip a continuation byte if the
-    // caller handed one in.
+    // A match starts on a character. An invalid byte is a character of
+    // its own, so only a byte inside a valid sequence is skipped.
     if utf8 {
-        while at < text.len() && !char_start(text[at]) {
-            at += 1;
-        }
+        at = crate::charset::round_up(text, at);
     }
     if at <= text.len() {
         exec.inject(at);
         exec.closure(at, char_pos, text.len());
     }
+    if stop_early && exec.best.is_some() {
+        return exec.best;
+    }
     while at < text.len() {
         let next = at + 1;
-        if !utf8 || next == text.len() || char_start(text[next]) {
+        if !utf8 || next == text.len() || char_boundary(text, next) {
             char_pos += 1;
         }
         exec.advance(text, at, next);
@@ -538,7 +556,7 @@ pub fn search(
             // the next byte some node can consume.
             if exec.idle() && !prog.nullable {
                 while at < text.len() {
-                    if utf8 && !char_start(text[at]) {
+                    if utf8 && !char_boundary(text, at) {
                         at += 1;
                         continue;
                     }
@@ -554,20 +572,22 @@ pub fn search(
                     char_pos += 1;
                 }
             }
-            if at <= text.len() && (!utf8 || at == text.len() || char_start(text[at])) {
+            if at <= text.len() && (!utf8 || char_boundary(text, at)) {
                 exec.inject(at);
             }
         }
         exec.closure(at, char_pos, text.len());
-        if exec.idle() && exec.best.is_some() {
+        if exec.best.is_some() && (stop_early || exec.idle()) {
             break;
         }
     }
-    exec.best.map(|(beg, end, _)| (beg, end))
+    exec.best
 }
 
-fn char_start(b: u8) -> bool {
-    b & 0xc0 != 0x80
+/// True at a character boundary. In UTF-8 mode an invalid byte is its
+/// own character, which is the same rule `charset::round_up` uses.
+fn char_boundary(text: &[u8], at: usize) -> bool {
+    at >= text.len() || crate::charset::round_up(text, at) == at
 }
 
 struct Exec<'a> {

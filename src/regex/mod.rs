@@ -217,7 +217,7 @@ impl Regex {
             return self
                 .minimal_prog
                 .as_ref()
-                .is_some_and(|prog| minimal::search(prog, text, 0, 0, self.utf8).is_some());
+                .is_some_and(|prog| minimal::found(prog, text, 0, 0, self.utf8));
         }
         if let Some(lit) = &self.literal {
             return find_bytes(text, lit, 0).is_some();
