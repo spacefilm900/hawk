@@ -143,8 +143,8 @@ fn node_size(node: &Node) -> u64 {
         Node::Cat(items) => items.iter().map(node_size).fold(0, u64::saturating_add),
         Node::Alt(branches) => {
             let body = branches.iter().map(node_size).fold(0, u64::saturating_add);
-            // Fork, one Goto per branch, and Join.
-            body.saturating_add(branches.len() as u64 + 2)
+            // Fork, one Goto for each branch but the last, and Join.
+            body.saturating_add(branches.len() as u64 + 1)
         }
         Node::Repeat(inner, lo, hi, minimal) => {
             let mut body = node_size(inner);
@@ -360,6 +360,16 @@ impl Compiler {
         minimal: bool,
         nstk: u32,
     ) -> Vec<Inst> {
+        // `{0}` emits nothing. Build the body only after that check:
+        // `((a{32767}){32767}){0}` would otherwise allocate about a
+        // billion instructions that the repeat then discards.
+        if hi == Some(0) {
+            return if minimal {
+                vec![plain(Kind::MinB, nstk)]
+            } else {
+                Vec::new()
+            };
+        }
         let mut body = self.build(inner, nstk);
         if body
             .iter()
@@ -511,14 +521,22 @@ pub fn search(
     pos: usize,
     char_pos: usize,
     utf8: bool,
+    escaped: bool,
 ) -> Option<(usize, usize)> {
-    scan(prog, text, pos, char_pos, utf8, false).map(|(beg, end, _)| (beg, end))
+    scan(prog, text, pos, char_pos, utf8, escaped, false).map(|(beg, end, _)| (beg, end))
 }
 
 /// True if the pattern matches at or after `pos`. Stops at the first
 /// accept: existence does not depend on the chosen end.
-pub fn found(prog: &Prog, text: &[u8], pos: usize, char_pos: usize, utf8: bool) -> bool {
-    scan(prog, text, pos, char_pos, utf8, true).is_some()
+pub fn found(
+    prog: &Prog,
+    text: &[u8],
+    pos: usize,
+    char_pos: usize,
+    utf8: bool,
+    escaped: bool,
+) -> bool {
+    scan(prog, text, pos, char_pos, utf8, escaped, true).is_some()
 }
 
 fn scan(
@@ -527,6 +545,7 @@ fn scan(
     pos: usize,
     mut char_pos: usize,
     utf8: bool,
+    escaped: bool,
     stop_early: bool,
 ) -> Option<(usize, usize, u64)> {
     let mut exec = Exec::new(prog);
@@ -534,7 +553,7 @@ fn scan(
     // A match starts on a character. An invalid byte is a character of
     // its own, so only a byte inside a valid sequence is skipped.
     if utf8 {
-        at = crate::charset::round_up(text, at);
+        at = next_boundary(text, at, escaped);
     }
     if at <= text.len() {
         exec.inject(at);
@@ -545,7 +564,7 @@ fn scan(
     }
     while at < text.len() {
         let next = at + 1;
-        if !utf8 || next == text.len() || char_boundary(text, next) {
+        if !utf8 || next == text.len() || char_boundary(text, next, escaped) {
             char_pos += 1;
         }
         exec.advance(text, at, next);
@@ -556,7 +575,7 @@ fn scan(
             // the next byte some node can consume.
             if exec.idle() && !prog.nullable {
                 while at < text.len() {
-                    if utf8 && !char_boundary(text, at) {
+                    if utf8 && !char_boundary(text, at, escaped) {
                         at += 1;
                         continue;
                     }
@@ -564,7 +583,7 @@ fn scan(
                         break;
                     }
                     let step = if utf8 {
-                        crate::charset::char_len(text, at).max(1)
+                        char_width(text, at, escaped).max(1)
                     } else {
                         1
                     };
@@ -572,7 +591,7 @@ fn scan(
                     char_pos += 1;
                 }
             }
-            if at <= text.len() && (!utf8 || char_boundary(text, at)) {
+            if at <= text.len() && (!utf8 || char_boundary(text, at, escaped)) {
                 exec.inject(at);
             }
         }
@@ -586,8 +605,43 @@ fn scan(
 
 /// True at a character boundary. In UTF-8 mode an invalid byte is its
 /// own character, which is the same rule `charset::round_up` uses.
-fn char_boundary(text: &[u8], at: usize) -> bool {
-    at >= text.len() || crate::charset::round_up(text, at) == at
+/// Transcoded text also stores each invalid byte as `ED B2/B3 xx`, and
+/// that three-byte form is still one character.
+fn char_boundary(text: &[u8], at: usize, escaped: bool) -> bool {
+    if at >= text.len() {
+        return true;
+    }
+    if escaped && inside_escape(text, at) {
+        return false;
+    }
+    crate::charset::round_up(text, at) == at
+}
+
+fn next_boundary(text: &[u8], at: usize, escaped: bool) -> usize {
+    let mut i = at.min(text.len());
+    while i < text.len() && !char_boundary(text, i, escaped) {
+        i += 1;
+    }
+    i
+}
+
+fn char_width(text: &[u8], at: usize, escaped: bool) -> usize {
+    if escaped && escape_at(text, at) {
+        3
+    } else {
+        crate::charset::char_len(text, at)
+    }
+}
+
+/// `ED B2/B3 xx`: the transcoding of one invalid byte.
+fn escape_at(text: &[u8], at: usize) -> bool {
+    text.get(at) == Some(&0xED)
+        && matches!(text.get(at + 1), Some(0xB2 | 0xB3))
+        && text.get(at + 2).is_some_and(|b| b & 0xC0 == 0x80)
+}
+
+fn inside_escape(text: &[u8], at: usize) -> bool {
+    (at >= 1 && escape_at(text, at - 1)) || (at >= 2 && escape_at(text, at - 2))
 }
 
 struct Exec<'a> {

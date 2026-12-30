@@ -857,13 +857,14 @@ impl<'p> Interp<'p> {
             return Ok(re.clone());
         }
         let re = Rc::new(Regex::with_mode(src, self.utf8)?);
+        let charge = re.cache_size();
         if self.regexes.len() >= REGEX_CACHE_ENTRIES
-            || self.regex_states + re.size() > nfa_limit(self.utf8)
+            || self.regex_states + charge > nfa_limit(self.utf8)
         {
             self.regexes.clear();
             self.regex_states = 0;
         }
-        self.regex_states += re.size();
+        self.regex_states += charge;
         self.regexes.insert(src.to_vec(), re.clone());
         Ok(re)
     }

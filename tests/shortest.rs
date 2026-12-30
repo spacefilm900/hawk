@@ -262,6 +262,46 @@ fn invalid_utf8_bytes_are_characters_for_shortest_matches() {
 }
 
 #[test]
+fn zero_count_repeat_does_not_expand_its_body() {
+    // `{0}` discards the body. Building `((a{32767}){32767})` first would
+    // allocate about a billion instructions.
+    let out = hawk(
+        "C",
+        r#"BEGIN { print match("b", /((a{32767}){32767}){0}b+?/), RLENGTH }"#,
+        "",
+    );
+    assert_eq!(out, "1 1\n");
+}
+
+#[test]
+fn counted_alternatives_use_the_emitted_program_size() {
+    // Three counted alternatives fit in the program-size limit once the
+    // estimate counts only the Fork, Goto and Join instructions.
+    let out = hawk(
+        "C",
+        r#"BEGIN { print match("", /(a|bc){32767}?(a|bc){32767}?(a|bc){32767}?/) }"#,
+        "",
+    );
+    assert_eq!(out, "0\n");
+}
+
+#[test]
+fn raw_shortest_match_counts_a_transcoded_byte_once() {
+    // The raw pattern runs on a copy where 0x80 is ED B2 80. That encoding
+    // is still one character, so the shortest `+?` can extend past the first `a`.
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("hawk-short-raw-{}", std::process::id()));
+    std::fs::write(&path, b"a\x80").unwrap();
+    let program = format!(
+        r#"BEGIN {{ getline s < "{}"; print match(s, /[a\200]*[a\200]+?/), RSTART, RLENGTH }}"#,
+        path.display()
+    );
+    let out = hawk_stdout("C.UTF-8", &program);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(out, b"1 1 2\n");
+}
+
+#[test]
 fn stacked_repeat_keeps_the_older_reading() {
     // `a+??` is undefined. hawk still reads it as ((a+)?)?.
     let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");

@@ -200,24 +200,36 @@ impl Regex {
         self.size
     }
 
+    /// States charged to the regex cache: the NFA, plus the shortest-match
+    /// program when the pattern has one. An empty body can make the NFA
+    /// tiny and the program large.
+    pub fn cache_size(&self) -> u64 {
+        self.size
+            + self
+                .minimal_prog
+                .as_ref()
+                .map(minimal::Prog::len)
+                .unwrap_or(0)
+    }
+
     /// Does the regex match anywhere in `text`?
     pub fn is_match(&self, text: &[u8]) -> bool {
         match self.transcode(text) {
-            Some(t) => self.scan_for_match(&t.text),
-            None => self.scan_for_match(text),
+            Some(t) => self.scan_for_match(&t.text, true),
+            None => self.scan_for_match(text, false),
         }
     }
 
     /// `is_match` on the text to search (already transcoded if need be):
     /// one forward pass of the DFA, stopping at the first accepting state.
-    fn scan_for_match(&self, text: &[u8]) -> bool {
+    fn scan_for_match(&self, text: &[u8], escaped: bool) -> bool {
         if self.minimal {
             // `~` and `match()` must agree, including when a repeated
             // anchor dropped its shortest marker from the ordinary tree.
             return self
                 .minimal_prog
                 .as_ref()
-                .is_some_and(|prog| minimal::found(prog, text, 0, 0, self.utf8));
+                .is_some_and(|prog| minimal::found(prog, text, 0, 0, self.utf8, escaped));
         }
         if let Some(lit) = &self.literal {
             return find_bytes(text, lit, 0).is_some();
@@ -370,11 +382,16 @@ impl<'r, 't> Finder<'r, 't> {
     fn find_in(&mut self, text: &[u8], pos: usize) -> Option<(usize, usize)> {
         if self.re.minimal {
             let char_pos = self.char_index_at(text, pos);
-            return self
-                .re
-                .minimal_prog
-                .as_ref()
-                .and_then(|prog| minimal::search(prog, text, pos, char_pos, self.re.utf8));
+            return self.re.minimal_prog.as_ref().and_then(|prog| {
+                minimal::search(
+                    prog,
+                    text,
+                    pos,
+                    char_pos,
+                    self.re.utf8,
+                    self.trans.is_some(),
+                )
+            });
         }
         if let Some(lit) = &self.re.literal {
             return find_bytes(text, lit, pos).map(|s| (s, s + lit.len()));
@@ -403,7 +420,12 @@ impl<'r, 't> Finder<'r, 't> {
             self.char_index = 0;
         }
         while self.char_byte < pos && self.char_byte < text.len() {
-            self.char_byte += crate::charset::char_len(text, self.char_byte).max(1);
+            let width = if self.trans.is_some() {
+                transcoded_width(text, self.char_byte)
+            } else {
+                crate::charset::char_len(text, self.char_byte)
+            };
+            self.char_byte += width.max(1);
             self.char_index += 1;
         }
         self.char_index
@@ -508,6 +530,19 @@ impl Transcoding {
         self.copy
             .get_or_insert_with(|| Transcoded::new(text).map(Rc::new))
             .clone()
+    }
+}
+
+/// Width of one character in transcoded text. An invalid byte is stored
+/// as `ED B2/B3 xx`, and that form is still one character.
+fn transcoded_width(text: &[u8], at: usize) -> usize {
+    if text.get(at) == Some(&0xED)
+        && matches!(text.get(at + 1), Some(0xB2 | 0xB3))
+        && text.get(at + 2).is_some_and(|b| b & 0xC0 == 0x80)
+    {
+        3
+    } else {
+        crate::charset::char_len(text, at)
     }
 }
 
