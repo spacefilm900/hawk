@@ -446,8 +446,8 @@ These are rejected while parsing, so even code that never runs (`if (0)
   with exit status 2 (since stage 3 with pyawk's message, "program is
   nested too deeply"); a repeat count above 32767, or a regex
   needing more than `NFA_LIMIT` automaton states, is a bad regex; `[z-a]`
-  is invalid, `[a-c-e]` reads as mawk does (`a-c`, `-`, `e`) and `a+?` is
-  `(a+)?`.
+  is invalid, and `[a-c-e]` reads as mawk does (`a-c`, `-`, `e`).
+  `a+?` is a shortest `+` (see "Shortest matching" below).
 
 ### `nextfile` (stage 2)
 
@@ -822,9 +822,17 @@ day it was written into the notes.
   UTF-8 mode. It does not expand to glibc's class (`e`, `E`, `É`, ...).
   The same rule is in pyawk's "Locales and UTF-8".
 
-* **`a+?` is `(a+)?`; POSIX 2024 shortest match is not implemented**
-  (recorded with the regex decisions). A `?` after a repeat is read as
-  "the repeat, made optional", as in mawk and onetrue-awk, not as POSIX
-  2024's leftmost-shortest match. gawk (without `--posix`) does implement
-  shortest match. This is unchanged on purpose.
+* **Shortest matching follows POSIX.1-2024** (decision of 30 December 2026).
+  `*?`, `+?`, `??` and `{m,n}?` are shortest repetitions. A `?` after one
+  repeat is no longer read as "the repeat, made optional". Two repeat
+  operators in a row stay undefined and keep the older reading, so `a+??`
+  is still `((a+)? )?`. Mixed patterns and alternatives follow gawk 5.4.1
+  `--posix`, whose default matcher implements these operators both with
+  and without `--posix`. The earlier note that gawk did this only without
+  `--posix` was wrong. Ordinary patterns stay on the longest-match path.
+  An empty match still does not separate records when RS is a regex.
+  POSIX leaves a multi-character RS unspecified. gawk 5.4.1's `match()`
+  says `a*?` matches the empty string, but `RS = "a*?"` still splits
+  records in gawk; hawk keeps the empty-match rule and does not copy that
+  RS result. The shared table is `tests/corpus/shortest_match.json`.
 

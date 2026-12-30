@@ -34,7 +34,8 @@ passes through unchanged. In a UTF-8 locale, string functions, `printf`
 and regexes count characters, as in pyawk. The interpreter walks the
 syntax tree directly (pyawk compiles the tree to closures).
 
-The target is POSIX AWK (including POSIX 2024 `nextfile`), matching
+The target is POSIX.1-2024 AWK (IEEE Std 1003.1-2024), including
+`nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`), matching
 pyawk's scope. Gawk-only extensions such as `gensub()`,
 `BEGINFILE`/`ENDFILE`, `IGNORECASE` and the time functions are out of
 scope unless the owner asks for them as opt-in additions.
@@ -50,7 +51,7 @@ The current version on the `enhancements` branch is 1.2.1.
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, recursive-descent parser, syntax tree |
 | `src/interp.rs` | Tree-walking interpreter |
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
-| `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, leftmost-longest search |
+| `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
 | `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs` | End-to-end tests of the `hawk` binary |
 | `tests/corpus/golden/` | Golden corpus copied from pyawk (154 cases; see below) |
