@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Time hawk against gawk 5.3.2 and the other awks on this machine.
+
+usage:
+  tools/speed.py [--runs N] [--hawk PATH] [--baseline PATH]
+
+The Shakespeare text is not in this repository. The harness looks for the
+awk-volume-tests checkout in HAWK_VOLUME_TESTS, then ../awk-volume-tests,
+then /tmp/awk-volume-tests. That checkout's fetch.sh downloads the text
+and checks the pinned SHA-256. If the checkout or the text is missing,
+the harness says so and does not invent a time.
+
+Every command runs with LC_ALL=C. Times are wall-clock seconds. The
+report prints every run, then the median, so a single slow run is visible.
+Ratios are median(hawk) / median(gawk 5.3.2). gawk 5.3.2 is run with its
+default matcher, not --posix.
+"""
+import argparse
+import os
+import statistics
+import subprocess
+import sys
+import time
+
+# The arithmetic loop used for the stage 1 checkpoint.  It is 5,000,000
+# additions of a loop index into a scalar, then one print.
+ARITH = "BEGIN { s = 0; for (i = 1; i <= 5000000; i++) s += i; print s }"
+
+# Other workloads from the redesign plan.  The file programs use a
+# generated 500,000-line input, the same shape as tools/bench.py.
+FILE_PROGRAMS = [
+    ("field sum", "{ s += $2 } END { print s }"),
+    ("regex filter", "/[a-c]+[0-9]+x/ { n++ } END { print n }"),
+    ("gsub", '{ gsub(/a/, "A"); n += length($0) } END { print n }'),
+    ("whitespace NF", "{ n += NF } END { print n }"),
+    # Quadratic concatenation.  20,000 lines is enough to time it without
+    # making the harness take many minutes.
+    ("string building", '{ s = s $1 } END { print length(s) }'),
+]
+CALLS = "function f(x) { return x + 1 } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
+
+
+def volume_root():
+    candidates = [
+        os.environ.get("HAWK_VOLUME_TESTS"),
+        os.path.join(os.path.dirname(__file__), "..", "..", "awk-volume-tests"),
+        "/tmp/awk-volume-tests",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(os.path.join(path, "volume.awk")):
+            return os.path.abspath(path)
+    return None
+
+
+def ensure_shakespeare(root):
+    body = os.path.join(root, "data", "shakespeare_body.txt")
+    rev = os.path.join(root, "data", "shakespeare_reversed.txt")
+    if os.path.isfile(body) and os.path.isfile(rev):
+        return body, rev
+    fetch = os.path.join(root, "fetch.sh")
+    if not os.path.isfile(fetch):
+        return None
+    subprocess.run(["bash", fetch], cwd=root, check=False)
+    if os.path.isfile(body) and os.path.isfile(rev):
+        return body, rev
+    return None
+
+
+def version(cmd):
+    try:
+        p = subprocess.run(cmd + ["--version"], capture_output=True, text=True)
+    except OSError:
+        return "missing"
+    text = (p.stdout or p.stderr).splitlines()
+    return text[0] if text else "unknown"
+
+
+def run_once(cmd, env):
+    t = time.perf_counter()
+    p = subprocess.run(cmd, capture_output=True, env=env)
+    dt = time.perf_counter() - t
+    return dt, p.returncode, p.stdout, p.stderr
+
+
+def measure(label, cmd, env, runs, expect=None):
+    times = []
+    out = None
+    for _ in range(runs):
+        dt, rc, stdout, stderr = run_once(cmd, env)
+        if rc != 0:
+            err = stderr.decode("utf-8", "replace").strip()[:200]
+            raise SystemExit(f"{label}: exit {rc}: {err}")
+        if expect is not None and stdout != expect:
+            raise SystemExit(f"{label}: output differed from the reference")
+        if out is None:
+            out = stdout
+        elif stdout != out:
+            raise SystemExit(f"{label}: output changed between runs")
+        times.append(dt)
+    return times, out
+
+
+def fmt_times(times):
+    return " ".join(f"{t:.3f}" for t in times)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--hawk", default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"))
+    ap.add_argument("--baseline", default="/tmp/hawk-stage1/hawk-08ccc6e")
+    opts = ap.parse_args()
+    env = dict(os.environ, LC_ALL="C")
+
+    awks = []
+    gawk532 = "/tmp/gawk-5.3.2/bin/gawk"
+    if not os.path.isfile(gawk532):
+        print("speed.py: gawk 5.3.2 is not at /tmp/gawk-5.3.2/bin/gawk", file=sys.stderr)
+        return 2
+    awks.append(("gawk 5.3.2", [gawk532]))
+    if os.path.isfile(opts.baseline):
+        awks.append(("hawk 08ccc6e", [opts.baseline]))
+    awks.append(("hawk", [os.path.abspath(opts.hawk)]))
+    gawk541 = "/tmp/src/gawk-5.4.1/gawk"
+    if os.path.isfile(gawk541):
+        awks.append(("gawk 5.4.1", [gawk541]))
+    if os.path.isfile("/usr/bin/mawk"):
+        awks.append(("mawk", ["/usr/bin/mawk"]))
+
+    print("versions:", flush=True)
+    for name, cmd in awks:
+        print(f"  {name}: {version(cmd)}")
+    print("gawk matcher: default (not --posix)")
+    print(f"runs: {opts.runs}; LC_ALL=C; times are seconds")
+    print(f"arithmetic loop: {ARITH}")
+
+    root = volume_root()
+    if root is None:
+        print("speed.py: awk-volume-tests checkout not found; Shakespeare times omitted")
+        inputs = None
+    else:
+        inputs = ensure_shakespeare(root)
+        if inputs is None:
+            print("speed.py: Shakespeare text missing and fetch.sh did not produce it; times omitted")
+
+    rows = []
+    if inputs is not None:
+        body, rev = inputs
+        prog = os.path.join(root, "volume.awk")
+        rows.append(("shakespeare body", lambda cmd: cmd + ["-f", prog, body]))
+        rows.append(("shakespeare reversed", lambda cmd: cmd + ["-f", prog, rev]))
+    rows.append(("arithmetic", lambda cmd: cmd + [ARITH]))
+    rows.append(("function calls", lambda cmd: cmd + [CALLS]))
+
+    data = "/tmp/hawk-stage1/bench-lines.txt"
+    os.makedirs("/tmp/hawk-stage1", exist_ok=True)
+    if not os.path.isfile(data):
+        import random
+        rng = random.Random(1)
+        words = ["alpha", "beta", "gamma", "delta", "abc123x", "foo", "bar", "zeta99"]
+        with open(data, "w") as f:
+            for _ in range(500_000):
+                f.write(f"{rng.choice(words)} {rng.randint(1, 1000)} {rng.random() * 100:.4f} {rng.choice(words)}\n")
+    small = "/tmp/hawk-stage1/bench-lines-20k.txt"
+    if not os.path.isfile(small):
+        with open(data) as src, open(small, "w") as dst:
+            for i, line in enumerate(src):
+                if i >= 20_000:
+                    break
+                dst.write(line)
+    for name, program in FILE_PROGRAMS:
+        path = small if name == "string building" else data
+        rows.append((name, lambda cmd, program=program, path=path: cmd + [program, path]))
+
+    print()
+    print(f"{'workload':22} {'awk':14} {'median':>8} {'ratio':>8}  runs")
+    medians = {}
+    for name, build in rows:
+        expect = None
+        for awk_name, cmd in awks:
+            times, out = measure(f"{awk_name} {name}", build(cmd), env, opts.runs, expect)
+            if awk_name == "gawk 5.3.2":
+                expect = out
+                base = statistics.median(times)
+            ratio = statistics.median(times) / base
+            medians[(name, awk_name)] = statistics.median(times)
+            print(
+                f"{name:22} {awk_name:14} {statistics.median(times):8.3f} {ratio:8.2f}  {fmt_times(times)}",
+                flush=True,
+            )
+        print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
