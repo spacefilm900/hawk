@@ -54,7 +54,7 @@ pub fn size(node: &Node) -> u64 {
             .iter()
             .map(size)
             .fold(bs.len() as u64 - 1, u64::saturating_add),
-        Node::Repeat(x, lo, hi) => {
+        Node::Repeat(x, lo, hi, _) => {
             let x = size(x);
             let opt = match hi {
                 None => 1u64.saturating_add(x),
@@ -125,7 +125,7 @@ impl Builder {
                 }
                 cur
             }
-            Node::Repeat(x, lo, hi) => {
+            Node::Repeat(x, lo, hi, _) => {
                 // The optional part first (it comes last in the text).
                 let mut cur = match hi {
                     None => {

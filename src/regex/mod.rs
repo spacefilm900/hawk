@@ -38,6 +38,7 @@
 //! writer at a time" check from compile time to run time.
 
 mod dfa;
+mod minimal;
 mod nfa;
 mod parse;
 
@@ -71,6 +72,11 @@ pub struct Regex {
     size: u64,
     /// Compiled in UTF-8 mode (callers step by characters).
     utf8: bool,
+    /// The pattern contains a shortest repetition, so the match end
+    /// comes from [`minimal::end_at`] rather than from the longest DFA.
+    minimal: bool,
+    /// The syntax tree, kept only for a shortest-repetition pattern.
+    tree: Option<Node>,
     /// UTF-8 mode: can match an invalid byte (see [`Transcoded`]).
     raw: bool,
 }
@@ -86,6 +92,8 @@ impl Regex {
     pub fn with_mode(src: &[u8], utf8: bool) -> Result<Regex, Error> {
         let parsed = parse_mode(src, utf8)?;
         let tree = parsed.node;
+        let minimal = minimal::has_minimal(&tree);
+        let kept = minimal.then(|| tree.clone());
         let size = nfa::size(&tree);
         let limit = nfa::limit(utf8);
         if size > limit {
@@ -109,6 +117,8 @@ impl Regex {
             size,
             utf8,
             raw: parsed.raw,
+            minimal,
+            tree: kept,
         })
     }
 
@@ -221,6 +231,20 @@ impl Regex {
         Finder::new(self, text).find(pos)
     }
 
+    /// End of the match starting exactly at `start`, if any
+    /// (`text` is already transcoded if need be). A pattern with a
+    /// shortest repetition uses that rule; every other pattern keeps
+    /// the longest match.
+    fn match_end(&self, text: &[u8], start: usize) -> Option<usize> {
+        if self.minimal {
+            return self
+                .tree
+                .as_ref()
+                .and_then(|tree| minimal::end_at(tree, text, start));
+        }
+        self.longest(text, start)
+    }
+
     /// End of the longest match starting exactly at `start`, if any
     /// (`text` is already transcoded if need be).
     fn longest(&self, text: &[u8], start: usize) -> Option<usize> {
@@ -320,7 +344,7 @@ impl<'r, 't> Finder<'r, 't> {
         }
         let marks = self.marks.as_ref().unwrap();
         let start = (pos..=text.len()).find(|&p| marks[p])?;
-        let end = self.re.longest(text, start)?;
+        let end = self.re.match_end(text, start)?;
         Some((start, end))
     }
 
@@ -371,6 +395,13 @@ impl<'r, 't> Finder<'r, 't> {
             let cost = j - c + 1;
             self.budget = self.budget.saturating_sub(cost);
             if let Some(end) = last {
+                // The DFA's longest end is right for an ordinary pattern.
+                // A shortest repetition recomputes the end from this start.
+                let end = if self.re.minimal {
+                    self.re.match_end(text, c).unwrap_or(end)
+                } else {
+                    end
+                };
                 return Probe::Found(Some((c, end)));
             }
             if c >= n {
@@ -491,7 +522,10 @@ const MAX_LITERAL: usize = 32;
 /// `set{min,}` (no upper bound), if the whole pattern is that.
 fn repeated_set(tree: &Node) -> Option<(parse::ByteSet, u32)> {
     match tree {
-        Node::Repeat(inner, min, None) => match inner.as_ref() {
+        // A shortest repeat is not a simple run: `a+?` separates on each
+        // `a`, and `a*?` does not separate at all, because its shortest
+        // match is empty. The general splitter handles both.
+        Node::Repeat(inner, min, None, false) => match inner.as_ref() {
             Node::Set(set) => Some((*set, *min)),
             _ => None,
         },

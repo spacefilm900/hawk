@@ -8,8 +8,11 @@
 //!   of the text, and `.` / negated brackets also match a newline.
 //! * `{n}`, `{n,}`, `{n,m}` are intervals (counts up to 32767); a `{` not
 //!   followed by a digit is a literal `{`.
-//! * Each postfix operator applies to everything before it: `a+?` is
-//!   `(a+)?`.  An operator with nothing to repeat is an error, except
+//! * Each postfix operator applies to everything before it.  A single
+//!   repeat followed by `?` is a POSIX.1-2024 shortest repetition:
+//!   `a+?` matches as few `a`s as it can.  Two repeat operators in a
+//!   row stay undefined and keep the older reading, so `a+??` is still
+//!   `((a+)? )?`.  An operator with nothing to repeat is an error, except
 //!   right after `^`, where `^*` and `^?` vanish and `^+` is just `^`.
 //! * An empty alternative (`a||b`, `|a`) is an error, but `()` is allowed.
 //!   An unmatched `)` is a literal; an unmatched `(` is an error.
@@ -110,7 +113,9 @@ pub enum Node {
     /// Any one of the branches.
     Alt(Vec<Node>),
     /// `node` repeated `min` to `max` times (`None`: no upper bound).
-    Repeat(Box<Node>, u32, Option<u32>),
+    /// The last field is true for a POSIX.1-2024 shortest repetition:
+    /// `*?`, `+?`, `??`, or `{m,n}?`.
+    Repeat(Box<Node>, u32, Option<u32>, bool),
     /// `^`: start of the text.
     Bol,
     /// `$`: end of the text.
@@ -555,7 +560,13 @@ impl Parser<'_> {
     }
 
     /// Apply any postfix operators after an atom.
+    ///
+    /// A single repeat followed by `?` is a shortest repetition:
+    /// `a*?`, `a+?`, `a??`, `a{1,3}?`. Two repeat operators in a row
+    /// stay undefined, and keep the older reading: `a+??` is still
+    /// `((a+)? )?`, not a shortest `a+` followed by another `?`.
     fn postfix(&mut self, (mut node, mut height): Tree) -> P<Tree> {
+        let mut repeats = 0;
         loop {
             let (lo, hi) = match self.peek() {
                 Some(b'*') => {
@@ -566,6 +577,10 @@ impl Parser<'_> {
                     self.i += 1;
                     (1, None)
                 }
+                Some(b'?') if repeats == 1 && !self.repeat_follows(self.i + 1) => {
+                    // Leave this `?` for the shortest-match check below.
+                    break;
+                }
                 Some(b'?') => {
                     self.i += 1;
                     (0, Some(1))
@@ -575,14 +590,35 @@ impl Parser<'_> {
                         self.i = end;
                         (lo, hi)
                     }
-                    None => return Ok((node, height)),
+                    None => break,
                 },
-                _ => return Ok((node, height)),
+                _ => break,
             };
             node = repeat(node, lo, hi);
+            repeats += 1;
             if matches!(node, Node::Repeat(..)) {
                 height = above(height)?;
             }
+        }
+        // The `?` is a shortest-match modifier only when it follows one
+        // repeat and is not itself followed by another repeat operator.
+        if repeats == 1
+            && self.peek() == Some(b'?')
+            && !self.repeat_follows(self.i + 1)
+            && let Node::Repeat(inner, lo, hi, _) = node
+        {
+            self.i += 1;
+            node = Node::Repeat(inner, lo, hi, true);
+        }
+        Ok((node, height))
+    }
+
+    /// True when a repeat operator starts at `at`.
+    fn repeat_follows(&self, at: usize) -> bool {
+        match self.s.get(at) {
+            Some(b'*' | b'+' | b'?') => true,
+            Some(b'{') => self.interval_at(at).ok().flatten().is_some(),
+            _ => false,
         }
     }
 
@@ -895,7 +931,7 @@ fn repeat(node: Node, lo: u32, hi: Option<u32>) -> Node {
                 Node::Empty
             }
         }
-        _ => Node::Repeat(Box::new(node), lo, hi),
+        _ => Node::Repeat(Box::new(node), lo, hi, false),
     }
 }
 
@@ -928,7 +964,7 @@ mod tests {
         }
     }
     fn rep(n: Node, lo: u32, hi: Option<u32>) -> Node {
-        Node::Repeat(Box::new(n), lo, hi)
+        Node::Repeat(Box::new(n), lo, hi, false)
     }
 
     #[test]
