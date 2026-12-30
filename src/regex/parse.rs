@@ -971,7 +971,7 @@ mod tests {
     fn literals_and_operators() {
         assert_eq!(p("abc"), lit("abc"));
         assert_eq!(p("a*"), rep(lit("a"), 0, None));
-        assert_eq!(p("a+?"), rep(rep(lit("a"), 1, None), 0, Some(1)));
+        assert_eq!(p("a+?"), Node::Repeat(Box::new(lit("a")), 1, None, true));
         assert_eq!(p("a{2,3}"), rep(lit("a"), 2, Some(3)));
         assert_eq!(p("a{2,}"), rep(lit("a"), 2, None));
         assert_eq!(p("a{02}"), rep(lit("a"), 2, Some(2)));

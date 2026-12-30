@@ -759,9 +759,11 @@ mod tests {
         assert_eq!(find("[a-c-e]", "d"), None);
         assert_eq!(find("[a-c-e]", "-"), Some((0, 1)));
         assert_eq!(find("[a-c-e]", "e"), Some((0, 1)));
-        // a+? is (a+)?, not a lazy a+.
-        assert_eq!(find("^a+?$", ""), Some((0, 0)));
+        // a+? is a shortest +, so ^a+?$ still needs every a, and a+? alone
+        // takes one a. The older reading, (a+)?, is no longer used.
+        assert_eq!(find("^a+?$", ""), None);
         assert_eq!(find("^a+?$", "aa"), Some((0, 2)));
+        assert_eq!(find("a+?", "aa"), Some((0, 1)));
         assert!(Regex::new(b"[z-a]").is_err());
     }
 
