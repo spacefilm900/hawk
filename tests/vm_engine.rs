@@ -451,6 +451,30 @@ fn regression_sub_field_inside_subscript() {
 }
 
 #[test]
+fn regression_untyped_numeric_read_becomes_scalar() {
+    same(&["BEGIN { print x == 0; x[1]=7; print x[1] }"], "");
+    same(&["BEGIN { x += y; y[1]=1; print y[1] }"], "");
+}
+
+#[test]
+fn regression_sub_converts_replacement_before_target() {
+    same(
+        &[
+            "BEGIN { CONVFMT=\"%.3f\"; a[\"%.1f\"]=\"a\"; sub(/a/, 1.234, a[CONVFMT=\"%.1f\"]); print a[\"%.1f\"] }",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn regression_printf_snapshots_convfmt_before_format() {
+    same(
+        &["BEGIN { CONVFMT=\"%.3f\"; printf ((CONVFMT=\"%.1f\") ? \"%s\\n\" : \"\"), 1.234 }"],
+        "",
+    );
+}
+
+#[test]
 fn regression_recursion_depth_matches_walker() {
     // Both engines must stop at the same depth, or stdout lengths differ.
     same(&["function f() { print 1; f() } BEGIN { f() }"], "");

@@ -1171,6 +1171,7 @@ impl<'a> Compiler<'a> {
                     };
                     let regex = self.regex(src);
                     self.expr(&args[1])?;
+                    self.emit(Op::ToStr);
                     self.emit(Op::GsubRecord { regex });
                 } else {
                     self.sub_or_gsub(args, true)?;
@@ -1388,6 +1389,7 @@ impl<'a> Compiler<'a> {
         };
         let regex = self.regex(src);
         self.expr(repl)?;
+        self.emit(Op::ToStr);
         match target {
             None => {
                 self.emit(Op::SubRecord { regex });
@@ -1429,6 +1431,8 @@ impl<'a> Compiler<'a> {
         // Pattern, then replacement, then the target.
         self.regex_operand(pattern)?;
         self.expr(repl)?;
+        // The walker converts the replacement before it resolves the target.
+        self.emit(Op::ToStr);
         match target {
             None => {
                 self.emit(Op::Field0);

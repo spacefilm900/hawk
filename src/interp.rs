@@ -2766,7 +2766,11 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_slot_num(&self, slot: usize) -> Option<f64> {
         match &self.slots[slot] {
             Some(Var::Scalar(Value::Num(n))) => Some(*n),
-            Some(Var::Scalar(Value::Uninit)) | None => Some(0.0),
+            // An existing uninitialized scalar is already a scalar and
+            // reads as 0.  An absent slot is still untyped: the general
+            // load must mark it scalar, or a later `x[1]` would succeed.
+            Some(Var::Scalar(Value::Uninit)) => Some(0.0),
+            None => None,
             _ => None,
         }
     }
@@ -3218,16 +3222,15 @@ impl<'p> Interp<'p> {
         Ok(n as f64)
     }
 
-    pub(crate) fn vm_sprintf_values(&self, args: &[Value]) -> R<Vec<u8>> {
+    pub(crate) fn vm_sprintf_values(&self, args: &[Value], convfmt: &[u8]) -> R<Vec<u8>> {
         let Some(fmt) = args.first() else {
             return rt("sprintf: no format");
         };
         let fmt = self.to_str(fmt);
         let compiled = crate::format::compile_format(&fmt);
-        let convfmt = self.convfmt();
         let mut out = Vec::new();
         let mut i = 1usize;
-        crate::format::format_compiled(&mut out, &compiled, &convfmt, self.utf8, |_kind| {
+        crate::format::format_compiled(&mut out, &compiled, convfmt, self.utf8, |_kind| {
             let v = args.get(i).cloned().unwrap_or(Value::Str(empty()));
             i += 1;
             Ok::<Value, Unwind>(v)
@@ -3372,16 +3375,10 @@ impl<'p> Interp<'p> {
     /// walker's; only the actions are bytecode.
     fn run_vm(&mut self) -> R<()> {
         let compiled = self.vm.clone().expect("vm");
-        let mut runners: Vec<crate::vm::Runner> = compiled
-            .rules
-            .iter()
-            .map(|_| crate::vm::Runner::new(self, &compiled))
-            .collect();
-        let mut pattern_runners: Vec<crate::vm::Runner> = compiled
-            .rules
-            .iter()
-            .map(|_| crate::vm::Runner::new(self, &compiled))
-            .collect();
+        // One runner for actions and one for patterns.  A runner per rule
+        // would copy every global once per rule before BEGIN ran.
+        let mut runner = crate::vm::Runner::new(self, &compiled);
+        let mut pattern_runner = crate::vm::Runner::new(self, &compiled);
         let body = (|| -> R<()> {
             for chunk in &compiled.begin {
                 match crate::vm::run_chunk(self, &compiled, chunk) {
@@ -3396,7 +3393,7 @@ impl<'p> Interp<'p> {
                     self.bump("NR");
                     self.bump("FNR");
                     self.note_record();
-                    match self.run_vm_rules(&compiled, &mut runners, &mut pattern_runners) {
+                    match self.run_vm_rules(&compiled, &mut runner, &mut pattern_runner) {
                         Ok(()) | Err(Unwind::Next) => {}
                         Err(e) => return Err(e),
                     }
@@ -3420,20 +3417,20 @@ impl<'p> Interp<'p> {
     fn run_vm_rules(
         &mut self,
         compiled: &crate::vm::Compiled,
-        runners: &mut [crate::vm::Runner],
-        pattern_runners: &mut [crate::vm::Runner],
+        runner: &mut crate::vm::Runner,
+        pattern_runner: &mut crate::vm::Runner,
     ) -> R<()> {
         for (i, rule) in compiled.rules.iter().enumerate() {
             let selected = match (&rule.pattern, &rule.end) {
                 (Some(start), Some(end)) => {
-                    if !self.range_open[i] && !pattern_runners[i].run_cond(self, compiled, start)? {
+                    if !self.range_open[i] && !pattern_runner.run_cond(self, compiled, start)? {
                         false
                     } else {
-                        self.range_open[i] = !pattern_runners[i].run_cond(self, compiled, end)?;
+                        self.range_open[i] = !pattern_runner.run_cond(self, compiled, end)?;
                         true
                     }
                 }
-                (Some(p), None) => pattern_runners[i].run_cond(self, compiled, p)?,
+                (Some(p), None) => pattern_runner.run_cond(self, compiled, p)?,
                 (None, _) => true,
             };
             if !selected {
@@ -3445,7 +3442,7 @@ impl<'p> Interp<'p> {
                     line.extend_from_slice(&self.var_str("ORS"));
                     self.io.write_stdout(&line)?;
                 }
-                Some(chunk) => match runners[i].run(self, compiled, chunk) {
+                Some(chunk) => match runner.run(self, compiled, chunk) {
                     Ok(()) => {}
                     Err(Unwind::Next) => return Err(Unwind::Next),
                     Err(Unwind::NextFile) => {

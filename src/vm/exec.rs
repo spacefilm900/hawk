@@ -764,11 +764,12 @@ impl Vm {
                 Op::Sprintf(parts) => {
                     let mut args = Vec::new();
                     let depth = self.frames.len();
+                    let convfmt = interp.vm_convfmt();
                     for part in parts {
                         self.run_depth(interp, compiled, part, depth)?;
                         args.push(self.stack.pop().expect("sprintf arg"));
                     }
-                    let out = interp.vm_sprintf_values(&args)?;
+                    let out = interp.vm_sprintf_values(&args, &convfmt)?;
                     self.stack.push(Value::Str(Rc::from(out)));
                 }
                 Op::Math1(which) => {
@@ -1195,11 +1196,12 @@ impl Vm {
 
     fn printf(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, parts: &[Vec<Op>]) -> R<()> {
         let depth = self.frames.len();
+        // The walker snapshots CONVFMT before the format expression runs.
+        let convfmt = interp.vm_convfmt();
         self.run_depth(interp, compiled, &parts[0], depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
         let compiled_fmt = crate::format::compile_format(&fmt);
-        let convfmt = interp.vm_convfmt();
         let mut out = Vec::new();
         let mut next = 1usize;
         let utf8 = interp.vm_utf8();
