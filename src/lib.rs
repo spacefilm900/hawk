@@ -33,3 +33,4 @@ pub mod regex;
 pub mod subst;
 mod unicode_tables;
 pub mod value;
+pub mod vm;

@@ -113,6 +113,14 @@ pub enum Unwind {
     Err(Error),
 }
 
+pub(crate) fn vm_array_scalar<T>(name: &str) -> R<T> {
+    rt(format!("can't use array {name} in scalar context"))
+}
+
+pub(crate) fn vm_assign_array<T>(name: &str) -> R<T> {
+    rt(format!("can't assign to {name}; it's an array name"))
+}
+
 /// `From` lets `?` turn an `Error` into an `Unwind` automatically.
 impl From<Error> for Unwind {
     fn from(e: Error) -> Unwind {
@@ -121,7 +129,7 @@ impl From<Error> for Unwind {
 }
 
 /// Our `Result`: success with a `T`, or an `Unwind`.
-type R<T> = Result<T, Unwind>;
+pub(crate) type R<T> = Result<T, Unwind>;
 
 /// A runtime error as an `Unwind`.
 fn rt<T>(msg: impl Into<String>) -> R<T> {
@@ -296,6 +304,9 @@ pub struct Interp<'p> {
     slots: Vec<Option<Var>>,
     name_slot: FxMap<String, usize>,
     ptr_slot: FxMap<usize, usize>,
+    /// Compiled bytecode when `HAWK_VM` is set and the program is in the
+    /// slice.  `None` means this run uses the tree walker.
+    vm: Option<crate::vm::Compiled>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -407,10 +418,24 @@ impl<'p> Interp<'p> {
             slots: Vec::new(),
             name_slot: FxMap::default(),
             ptr_slot: FxMap::default(),
+            vm: None,
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
         it.intern_program_names();
+        // The bytecode engine is opt-in.  A program outside the slice
+        // compiles to nothing and keeps the tree walker.
+        if std::env::var_os("HAWK_VM").is_some() {
+            it.vm = crate::vm::compile(prog);
+            if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
+                let line = if it.vm.is_some() { "vm\n" } else { "walk\n" };
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+            }
+        }
         let s = |t: &str| Var::Scalar(Value::str(t.as_bytes()));
         let n = |x: f64| Var::Scalar(Value::Num(x));
         for (name, v) in [
@@ -471,6 +496,9 @@ impl<'p> Interp<'p> {
     /// BEGIN, the main loop and END, with `exit` handled as POSIX says:
     /// `exit` in BEGIN or a rule still runs END; `exit` in END stops.
     fn run_inner(&mut self) -> R<()> {
+        if self.vm.is_some() {
+            return self.run_vm();
+        }
         let prog = self.prog;
         let body = (|| -> R<()> {
             for block in &prog.begin {
@@ -2556,6 +2584,291 @@ impl<'p> Interp<'p> {
             }
         }
     }
+
+    // ============================================================ bytecode
+    //
+    // The methods below are the tree walker's operations, opened up so the
+    // bytecode engine in `vm.rs` can call them with values it has already
+    // computed.  They do not change the rules; they only skip the tree walk.
+
+    pub(crate) fn vm_get(&mut self, name: &str) -> R<Value> {
+        self.get_global(name)
+    }
+
+    pub(crate) fn vm_set(&mut self, name: &str, v: Value) -> R<()> {
+        self.set_global(name, v)
+    }
+
+    /// Slot number for an ordinary global, or `None` for NF and the
+    /// built-in variables that do not live in `slots`.
+    pub(crate) fn vm_slot(&mut self, name: &str) -> Option<usize> {
+        if name == "NF" || self.special_slot(name).is_some() {
+            return None;
+        }
+        Some(self.slot_of(name))
+    }
+
+    /// Read an ordinary global by slot.  The slot was resolved once, so
+    /// this does not hash the name.
+    pub(crate) fn vm_get_slot(&mut self, slot: usize, name: &str) -> R<Value> {
+        match &self.slots[slot] {
+            Some(Var::Scalar(v)) => Ok(v.clone()),
+            Some(Var::Array(_)) => crate::interp::vm_array_scalar(name),
+            None => {
+                self.slots[slot] = Some(Var::Scalar(Value::Uninit));
+                Ok(Value::Uninit)
+            }
+        }
+    }
+
+    pub(crate) fn vm_set_slot(&mut self, slot: usize, name: &str, v: Value) -> R<()> {
+        match &self.slots[slot] {
+            Some(Var::Array(_)) => crate::interp::vm_assign_array(name),
+            Some(Var::Scalar(_)) | None => {
+                self.slots[slot] = Some(Var::Scalar(v));
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn vm_field(&mut self, i: usize) -> R<Value> {
+        self.get_field(i)
+    }
+
+    pub(crate) fn vm_set_field(&mut self, i: usize, v: Value) -> R<()> {
+        self.set_field(i, v)
+    }
+
+    pub(crate) fn vm_field_number(&self, v: &Value) -> R<usize> {
+        self.field_number(v)
+    }
+
+    pub(crate) fn vm_to_str(&self, v: &Value) -> Rc<[u8]> {
+        self.to_str(v)
+    }
+
+    pub(crate) fn vm_convfmt(&self) -> Rc<[u8]> {
+        self.convfmt()
+    }
+
+    pub(crate) fn vm_subsep(&self) -> Rc<[u8]> {
+        self.var_str("SUBSEP")
+    }
+
+    pub(crate) fn vm_array(&mut self, name: &str) -> R<ArrayRef> {
+        self.array(name)
+    }
+
+    /// `array[n]` for a non-negative integer subscript, using the reused
+    /// key buffer instead of allocating the digits.
+    pub(crate) fn vm_elem_index(&mut self, name: &str, n: u64) -> R<Value> {
+        self.key_buf.clear();
+        push_u64(&mut self.key_buf, n);
+        let arr = self.array(name)?;
+        Ok(arr.borrow_mut().get_or_create(&self.key_buf).clone())
+    }
+
+    pub(crate) fn vm_elem(&mut self, name: &str, key: &[u8]) -> R<Value> {
+        let arr = self.array(name)?;
+        Ok(arr.borrow_mut().get_or_create(key).clone())
+    }
+
+    pub(crate) fn vm_set_elem(&mut self, name: &str, key: &[u8], v: Value) -> R<()> {
+        let arr = self.array(name)?;
+        arr.borrow_mut().set(&Rc::from(key), v);
+        Ok(())
+    }
+
+    pub(crate) fn vm_add_elem(&mut self, name: &str, key: &[u8], delta: f64) -> R<f64> {
+        let arr = self.array(name)?;
+        Ok(arr.borrow_mut().add_number(key, delta))
+    }
+
+    pub(crate) fn vm_arith(&self, op: BinOp, a: f64, b: f64) -> R<f64> {
+        arith(op, a, b)
+    }
+
+    pub(crate) fn vm_length(&self, s: &[u8]) -> f64 {
+        self.length(s)
+    }
+
+    pub(crate) fn vm_record_len(&self) -> f64 {
+        self.length(&self.record)
+    }
+
+    pub(crate) fn vm_length_var(&mut self, name: &str) -> R<f64> {
+        match self.array_if_array(name) {
+            Some(Some(arr)) => Ok(arr.borrow().len() as f64),
+            Some(None) => Ok(0.0),
+            None => {
+                let v = self.get_global(name)?;
+                let s = self.to_str(&v);
+                Ok(self.length(&s))
+            }
+        }
+    }
+
+    pub(crate) fn vm_case(&self, s: &[u8], upper: bool) -> Vec<u8> {
+        charset::change_case(s, upper, self.utf8)
+    }
+
+    pub(crate) fn vm_regex(&mut self, src: &[u8]) -> R<Rc<Regex>> {
+        self.regex(src)
+    }
+
+    pub(crate) fn vm_split_record(&mut self, name: &str, re: &Regex) -> R<f64> {
+        let arr = self.array(name)?;
+        let pieces = split_regex(re, &self.record);
+        arr.borrow_mut().replace_numbered(&pieces);
+        Ok(pieces.len() as f64)
+    }
+
+    pub(crate) fn vm_split(&mut self, name: &str, text: &Value, re: &Regex) -> R<f64> {
+        let arr = self.array(name)?;
+        let text = self.to_str(text);
+        let pieces = split_regex(re, &text);
+        arr.borrow_mut().replace_numbered(&pieces);
+        Ok(pieces.len() as f64)
+    }
+
+    pub(crate) fn vm_sub_record(&mut self, re: &Regex, repl: &[u8]) -> R<f64> {
+        let n = match self.replace_record_inplace(re, repl, false) {
+            Some(n) => n,
+            None => {
+                let text = self.record.clone();
+                match substitute_if_changed(re, repl, &text, false) {
+                    Some((out, n)) => {
+                        self.set_field(0, Value::Str(Rc::from(out)))?;
+                        n
+                    }
+                    None => 0,
+                }
+            }
+        };
+        Ok(n as f64)
+    }
+
+    pub(crate) fn vm_sub_var(&mut self, name: &str, re: &Regex, repl: &[u8]) -> R<f64> {
+        // A string slot is shared by cloning its `Rc`, which does not copy
+        // the bytes.  A miss then leaves the original value in place.
+        let slot = self.slot_of(name);
+        let text = match &self.slots[slot] {
+            Some(Var::Scalar(Value::Str(s) | Value::StrNum(s, _))) => s.clone(),
+            _ => {
+                let old = self.get_global(name)?;
+                self.to_str(&old)
+            }
+        };
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                self.set_global(name, Value::Str(Rc::from(out)))?;
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_sub_elem(
+        &mut self,
+        name: &str,
+        key: &[u8],
+        re: &Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let arr = self.array(name)?;
+        let old = arr.borrow_mut().get_or_create(key).clone();
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                arr.borrow_mut()
+                    .set(&Rc::from(key), Value::Str(Rc::from(out)));
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_sub_field(&mut self, i: usize, re: &Regex, repl: &[u8]) -> R<f64> {
+        let old = self.get_field(i)?;
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                self.set_field(i, Value::Str(Rc::from(out)))?;
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_print_record(&mut self) -> R<()> {
+        let mut line = self.record.clone();
+        line.extend_from_slice(&self.var_str("ORS"));
+        self.io.write_stdout(&line)?;
+        Ok(())
+    }
+
+    pub(crate) fn vm_utf8(&self) -> bool {
+        self.utf8
+    }
+
+    pub(crate) fn vm_write(&mut self, data: &[u8]) -> R<()> {
+        self.io.write_stdout(data)?;
+        Ok(())
+    }
+
+    pub(crate) fn vm_print(&mut self, args: &[Value]) -> R<()> {
+        let ofs = self.var_str("OFS");
+        let ors = self.var_str("ORS");
+        let ofmt = self.var_str("OFMT");
+        let mut line = Vec::new();
+        for (k, v) in args.iter().enumerate() {
+            if k > 0 {
+                line.extend_from_slice(&ofs);
+            }
+            match v {
+                Value::Num(n) => line.extend_from_slice(&num_to_str(*n, &ofmt)),
+                other => line.extend_from_slice(&other.to_str(b"")),
+            }
+        }
+        line.extend_from_slice(&ors);
+        self.io.write_stdout(&line)?;
+        Ok(())
+    }
+
+    /// Run the compiled program.  The record loop is the same as the tree
+    /// walker's; only the actions are bytecode.
+    fn run_vm(&mut self) -> R<()> {
+        let compiled = self.vm.clone().expect("vm");
+        let mut runners: Vec<crate::vm::Runner> = compiled
+            .rules
+            .iter()
+            .map(|chunk| crate::vm::Runner::new(self, chunk))
+            .collect();
+        let body = (|| -> R<()> {
+            for chunk in &compiled.begin {
+                crate::vm::run_chunk(self, chunk)?;
+            }
+            if !compiled.rules.is_empty() || !compiled.end.is_empty() {
+                while self.next_main_record()? {
+                    self.bump("NR");
+                    self.bump("FNR");
+                    self.note_record();
+                    for (chunk, runner) in compiled.rules.iter().zip(runners.iter_mut()) {
+                        runner.run(self, chunk)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        match body {
+            Ok(()) | Err(Unwind::Exit) => {}
+            Err(e) => return Err(e),
+        }
+        for chunk in &compiled.end {
+            crate::vm::run_chunk(self, chunk)?;
+        }
+        Ok(())
+    }
 }
 
 /// Overwrite non-overlapping occurrences of `lit` with `repl` (same
@@ -2615,6 +2928,21 @@ fn append_i128(out: &mut Vec<u8>, n: i128) {
     }
     if neg {
         out.push(b'-');
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+fn push_u64(out: &mut Vec<u8>, mut n: u64) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
     }
     out.extend_from_slice(&buf[i..]);
 }
