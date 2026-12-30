@@ -136,12 +136,22 @@ fn command_line_assignments_and_specials_stay_visible() {
         "11 1 awk\n"
     );
     assert_eq!(out(&["BEGIN { print NR, NF, FS == \" \" }"], ""), "0 0 1\n");
-    assert_eq!(
-        out(&["{ print FILENAME, ENVIRON[\"HAWK_SLOT_TEST\"] }"], "x\n"),
-        // FILENAME is "-" for stdin; the env value is checked below if set.
-        // This case only checks that the names resolve.
-        "- \n"
-    );
+    // Set the variable in the child so a value in the developer's shell
+    // cannot change the expected output.
+    let output = Command::new(env!("CARGO_BIN_EXE_hawk"))
+        .env("LC_ALL", "C")
+        .env("HAWK_SLOT_TEST", "slot-ok")
+        .args(["{ print FILENAME, ENVIRON[\"HAWK_SLOT_TEST\"] }"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("hawk runs");
+    let mut output = output;
+    output.stdin.take().unwrap().write_all(b"x\n").unwrap();
+    let output = output.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "- slot-ok\n");
 }
 
 #[test]
