@@ -24,6 +24,26 @@ with `ENVIRON`, and UTF-8 locales. Their decisions are pyawk v1.1's, in
 DESIGN.md at tag `v1.1`); "Porting pyawk v1.1" near the end of this file
 records how hawk implements them and any question pyawk left open.
 
+## Bytecode engine (stage 1)
+
+The tree walker remains the default. Setting the environment variable
+`HAWK_VM` asks hawk to compile the parsed program into a list of
+instructions and run that list. If the program uses anything outside the
+stage 1 slice, compilation stops and the tree walker runs the program, so
+the result stays the same.
+
+The slice is what the arithmetic loop and `volume.awk` need: BEGIN and END,
+rules with no pattern, assignment, `for`, `for in`, `if`, `while`, fields,
+arrays, comparisons, `&&`, `||`, `print`, `printf`, and the builtins
+`length`, `split`, `tolower`, `toupper` and `sub`. Literal regular
+expressions are compiled once. Builtins receive values the new engine has
+already computed; they do not walk the tree again.
+
+Ordinary globals are resolved to slot numbers once per block. When both
+sides of arithmetic or a comparison are numbers, the engine uses the
+numbers directly. The record loop itself is still ordinary code: it reads
+a record, then runs the compiled action.
+
 ## Pipeline
 
 ```text
