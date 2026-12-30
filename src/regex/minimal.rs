@@ -1,348 +1,754 @@
-//! Match end for a pattern that contains a shortest repetition.
+//! Shortest-match selection for a pattern that contains `*?`, `+?`, `??`,
+//! or `{m,n}?`.
 //!
-//! Ordinary patterns keep the lazy DFA and the longest-match step.
-//! This module runs only when the pattern contains `*?`, `+?`, `??`,
-//! or `{m,n}?`. It walks the automaton from an already chosen start
-//! and returns the end that gawk 5.4.1's matcher chooses.
+//! The selection follows the structured automaton in gawk 5.4.1's
+//! `support/minrx.c` (Mike Haertel, BSD-2-Clause). Each iteration of a
+//! shortest repetition is wrapped in `MinL`/`MinR`, a `MinB` marks the
+//! repetition, and one counter is kept per nesting level. Competing paths
+//! that reach the same node are merged by MinRX's ordering: newer
+//! generation, then earlier start, then the POSIX stack, then the
+//! minimized counters. A later match at the same start is kept only when
+//! it does not lengthen the minimized repetitions, measured by the
+//! counter MinRX stores in slot 0.
 //!
-//! The rule, which POSIX.1-2024 states only in part:
+//! The scan is the unanchored one. A match that starts later can be found
+//! before the leftmost match has finished, and the minimized count of that
+//! earlier find stays in force. That is why some ends differ from a search
+//! that looks only at the leftmost start.
 //!
-//! * The start is still the leftmost place a match can begin.
-//! * A shortest repetition prefers fewer characters, but a later part
-//!   of the pattern may still force it to take more (`a+?b` on `aaab`).
-//! * Alternatives are not "first branch wins". The leftmost branch
-//!   decides whether the match used a shortest repetition. A longer
-//!   match is then accepted when it does not lengthen those repetitions.
-//!   That is why `a|ab*?` matches `ab` on `abc`, while `ab*?|a` matches `a`.
+//! Ordinary patterns keep the lazy DFA. This module runs only when the
+//! pattern contains a shortest repetition. One path is kept per automaton
+//! node, so the work stays proportional to the text length times the
+//! pattern size.
 //!
-//! The walk keeps one path per automaton position, so time and memory
-//! stay proportional to the text length times the pattern size. There
-//! is no backtracking blow-up.
+//! Portions adapted from MinRX:
+//! Copyright (C) 2023, 2024, 2025, 2026 Michael J. Haertel.
+//! Redistribution and use in source and binary forms, with or without
+//! modification, are permitted provided that the BSD-2-Clause conditions
+//! in `MINRX-LICENSE` are met.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::rc::Rc;
 
 use super::parse::{ByteSet, Node};
 
-/// One step of the automaton used only by this matcher.
-enum Inst {
-    /// Consume one byte from the set, then go to `next`.
-    Byte(ByteSet, usize),
-    /// Try `left` and `right`. `alt` is true for `|`, whose left branch
-    /// has priority when the first match is chosen.
-    Split(usize, usize, bool),
-    /// Start of shortest repetition `id`.
-    Enter(usize, usize),
-    /// End of shortest repetition `id`.
-    Exit(usize, usize),
-    Bol(usize),
-    Eol(usize),
-    Match,
+const NONE: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Byte,
+    Fork,
+    Goto,
+    Join,
+    Loop,
+    Next,
+    Skip,
+    MinB,
+    MinL,
+    MinR,
+    SubL,
+    SubR,
+    Bol,
+    Eol,
+    Exit,
 }
 
+#[derive(Clone)]
+struct Inst {
+    kind: Kind,
+    a0: u32,
+    a1: u32,
+    nstk: u32,
+    set: ByteSet,
+}
+
+/// A compiled shortest-match program.
 pub struct Prog {
     insts: Vec<Inst>,
-    start: usize,
-    nmin: usize,
+    nmin: u32,
+    maxstk: u32,
 }
 
-/// One path through the automaton at the current text position.
+impl Prog {
+    /// Number of automaton nodes, used for the pattern size limit.
+    pub fn len(&self) -> u64 {
+        self.insts.len() as u64
+    }
+}
+
 #[derive(Clone)]
-struct Thread {
-    /// Shared so a pattern with many shortest repetitions does not copy a
-    /// dense counter vector into every thread.
-    counts: Rc<Vec<u32>>,
-    /// For each open shortest repetition: its id and the position where it started.
-    enters: Vec<(usize, usize)>,
-    /// True once this path has finished at least one shortest repetition.
-    minvalid: bool,
-    /// Lower means a more left-hand alternative.
-    pri: u32,
+struct State {
+    beg: usize,
+    stack: Rc<Vec<u64>>,
 }
 
-/// True when `node` contains a shortest repetition.
+/// True if the pattern text contains a shortest-repetition marker.
+/// The ordinary tree drops some of those markers when it simplifies a
+/// repeated anchor, so the source is checked as well as the tree.
+pub fn source_has_minimal(src: &[u8]) -> bool {
+    src.windows(2)
+        .any(|w| matches!(w, [b'*' | b'+' | b'?', b'?'] | [b'}', b'?']))
+}
+
+/// True if `node` contains a shortest repetition.
 pub fn has_minimal(node: &Node) -> bool {
     match node {
         Node::Repeat(inner, _, _, minimal) => *minimal || has_minimal(inner),
         Node::Cat(items) | Node::Alt(items) => items.iter().any(has_minimal),
+        Node::Group(inner) => has_minimal(inner),
         _ => false,
     }
 }
 
-/// Compile a pattern once. The matcher reuses this program for every search.
-pub fn compile(node: &Node) -> Prog {
-    let mut b = Builder {
-        insts: Vec::new(),
-        nmin: 0,
-    };
-    let m = b.emit(Inst::Match);
-    let start = b.build(node, m);
+/// Compile a grouped syntax tree into the MinRX automaton.
+pub fn compile(tree: &Node) -> Prog {
+    let mut c = Compiler { nmin: 0 };
+    let mut seq = c.build(tree, 0);
+    seq.push(Inst {
+        kind: Kind::Exit,
+        a0: 0,
+        a1: 0,
+        nstk: 0,
+        set: ByteSet([0; 4]),
+    });
+    if c.nmin > 0 {
+        for inst in &mut seq {
+            inst.nstk += c.nmin;
+        }
+    }
+    let maxstk = seq.iter().map(|i| i.nstk).max().unwrap_or(0);
     Prog {
-        insts: b.insts,
-        start,
-        nmin: b.nmin,
+        insts: seq,
+        nmin: c.nmin,
+        maxstk,
     }
 }
 
-struct Builder {
-    insts: Vec<Inst>,
-    nmin: usize,
+struct Compiler {
+    nmin: u32,
 }
 
-impl Builder {
-    fn emit(&mut self, inst: Inst) -> usize {
-        self.insts.push(inst);
-        self.insts.len() - 1
-    }
-
-    fn build(&mut self, node: &Node, next: usize) -> usize {
+impl Compiler {
+    fn build(&mut self, node: &Node, nstk: u32) -> Vec<Inst> {
         match node {
-            Node::Set(set) => self.emit(Inst::Byte(*set, next)),
-            Node::Empty => next,
-            Node::Bol => self.emit(Inst::Bol(next)),
-            Node::Eol => self.emit(Inst::Eol(next)),
+            Node::Set(set) => vec![Inst {
+                kind: Kind::Byte,
+                a0: 0,
+                a1: 0,
+                nstk,
+                set: *set,
+            }],
+            Node::Bol => vec![plain(Kind::Bol, nstk)],
+            Node::Eol => vec![plain(Kind::Eol, nstk)],
+            Node::Empty => Vec::new(),
+            Node::Group(inner) => {
+                let mut seq = vec![plain(Kind::SubL, nstk + 1)];
+                seq.extend(self.build(inner, nstk + 1));
+                seq.push(plain(Kind::SubR, nstk));
+                seq
+            }
             Node::Cat(items) => {
-                let mut cur = next;
-                for item in items.iter().rev() {
-                    cur = self.build(item, cur);
+                let mut seq = Vec::new();
+                for item in items {
+                    seq.extend(self.build(item, nstk));
                 }
-                cur
+                seq
             }
-            Node::Alt(branches) => {
-                let mut cur = next;
-                for (i, branch) in branches.iter().enumerate().rev() {
-                    let start = self.build(branch, next);
-                    if i + 1 == branches.len() {
-                        cur = start;
-                    } else {
-                        cur = self.emit(Inst::Split(start, cur, true));
-                    }
-                }
-                cur
-            }
-            Node::Repeat(inner, lo, hi, minimal) => {
-                let id = if *minimal {
-                    let id = self.nmin;
-                    self.nmin += 1;
-                    Some(id)
-                } else {
-                    None
-                };
-                let after = match id {
-                    Some(id) => self.emit(Inst::Exit(id, next)),
-                    None => next,
-                };
-                let mut cur = match hi {
-                    None => {
-                        let split = self.emit(Inst::Split(0, 0, false));
-                        let body = self.build(inner, split);
-                        self.insts[split] = Inst::Split(body, after, false);
-                        split
-                    }
-                    Some(h) => {
-                        let mut cur = after;
-                        for _ in 0..(h - lo) {
-                            let body = self.build(inner, cur);
-                            cur = self.emit(Inst::Split(body, after, false));
-                        }
-                        cur
-                    }
-                };
-                for _ in 0..*lo {
-                    cur = self.build(inner, cur);
-                }
-                match id {
-                    Some(id) => self.emit(Inst::Enter(id, cur)),
-                    None => cur,
-                }
-            }
+            Node::Alt(branches) => self.alt(branches, nstk),
+            Node::Repeat(inner, lo, hi, minimal) => self.repeat(inner, *lo, *hi, *minimal, nstk),
         }
     }
-}
 
-/// End of the chosen match that starts exactly at `start`, if any.
-pub fn end_at(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
-    match_end(prog, text, start)
-}
+    fn alt(&mut self, branches: &[Node], nstk: u32) -> Vec<Inst> {
+        let mut built: Vec<Vec<Inst>> = branches.iter().map(|b| self.build(b, nstk + 1)).collect();
+        let mut left = built.remove(0);
+        for inst in &mut left {
+            inst.nstk += 1;
+        }
+        let mut right = built.pop().unwrap_or_default();
+        let last = right.len() as u32;
+        right.insert(0, ctrl(Kind::Goto, last, last + 1, nstk + 1));
+        while let Some(mut mid) = built.pop() {
+            let mid_len = mid.len() as u32;
+            let combined = mid_len + right.len() as u32;
+            mid.insert(0, ctrl(Kind::Goto, mid_len, combined + 1, nstk + 1));
+            mid.extend(right);
+            right = mid;
+        }
+        let mut seq = vec![ctrl(Kind::Fork, left.len() as u32, 0, nstk + 1)];
+        seq.extend(left);
+        seq.extend(right);
+        seq.push(plain(Kind::Join, nstk + 1));
+        seq
+    }
 
-fn match_end(prog: &Prog, text: &[u8], start: usize) -> Option<usize> {
-    let mut threads = closure(
-        prog,
-        text,
-        start,
-        vec![Thread {
-            counts: Rc::new(vec![0; prog.nmin]),
-            enters: Vec::new(),
-            minvalid: false,
-            pri: 0,
-        }],
-        prog.start,
-    );
-    let mut best_end = None;
-    let mut best_score = 0u32;
-    let mut pos = start;
-    loop {
-        let mut accepts: Vec<Thread> = threads
+    fn repeat(
+        &mut self,
+        inner: &Node,
+        lo: u32,
+        hi: Option<u32>,
+        minimal: bool,
+        nstk: u32,
+    ) -> Vec<Inst> {
+        let mut body = self.build(inner, nstk);
+        if body
             .iter()
-            .filter(|(pc, _)| matches!(prog.insts[*pc], Inst::Match))
-            .flat_map(|(_, ts)| ts.iter().cloned())
-            .collect();
-        // Left alternative first, then a path that finished a shortest
-        // repetition. Only this first accept sets the bound.
-        accepts.sort_by_key(|t| (t.pri, !t.minvalid, t.counts.iter().sum::<u32>()));
-        if let Some(t) = accepts.first() {
-            let score = score_of(t);
-            if best_end.is_none() {
-                best_end = Some(pos);
-                best_score = if t.minvalid { score } else { 0 };
-            }
-        }
-        // A later, longer accept is allowed when it did not finish a
-        // shortest repetition, or when it did not lengthen those repetitions.
-        if best_end.is_some() {
-            for t in &accepts {
-                let score = score_of(t);
-                if pos > best_end.unwrap() && (!t.minvalid || score >= best_score) {
-                    best_end = Some(pos);
-                    if t.minvalid {
-                        best_score = best_score.max(score);
-                    }
-                }
-            }
-        }
-        if pos == text.len() || threads.is_empty() {
-            break;
-        }
-        // Once a shortest repetition has fixed the bound, a thread that is
-        // still inside one can only lengthen it. Those later accepts are
-        // rejected, so the walk can stop. A thread outside every shortest
-        // repetition may still grow the match, as in `a+?(a|aa)`.
-        if best_end.is_some()
-            && best_score > 0
-            && threads.iter().all(|(pc, ts)| {
-                matches!(prog.insts[*pc], Inst::Match) || ts.iter().all(|t| !t.enters.is_empty())
-            })
+            .any(|i| matches!(i.kind, Kind::MinB | Kind::MinL | Kind::MinR))
         {
-            break;
+            self.raise(&mut body);
         }
-        let ch = text[pos];
-        let mut stepped = Vec::new();
-        for (pc, ts) in &threads {
-            if let Inst::Byte(set, next) = &prog.insts[*pc]
-                && set.contains(ch)
-            {
-                for t in ts {
-                    stepped.push((*next, t.clone()));
+        if minimal {
+            body = self.minimize(body, nstk);
+        }
+        let mut seq = match (lo, hi) {
+            (0, None) => mkrep(body, true, true, nstk),
+            (1, None) => mkrep(body, false, true, nstk),
+            (0, Some(1)) => mkrep(body, true, false, nstk),
+            (1, Some(1)) => body,
+            _ => mkrep_braces(body, lo, hi, nstk),
+        };
+        if minimal {
+            seq.insert(0, plain(Kind::MinB, nstk));
+        }
+        seq
+    }
+
+    fn minimize(&mut self, mut body: Vec<Inst>, nstk: u32) -> Vec<Inst> {
+        for inst in &mut body {
+            inst.nstk += 1;
+        }
+        let mut seq = vec![plain(Kind::MinL, nstk + 1)];
+        seq.append(&mut body);
+        seq.push(plain(Kind::MinR, nstk));
+        self.nmin = self.nmin.max(1);
+        seq
+    }
+
+    fn raise(&mut self, body: &mut [Inst]) {
+        // MinRX writes `maxlevel = MAX(maxlevel, ++level)`. The MAX macro
+        // evaluates the incremented level twice when it is the larger
+        // argument, so the first raised node is incremented twice.
+        let mut level = 0u32;
+        for inst in body.iter_mut() {
+            if matches!(inst.kind, Kind::MinB | Kind::MinL | Kind::MinR) {
+                inst.a0 += 1;
+                if level < inst.a0 {
+                    inst.a0 += 1;
+                    level = inst.a0;
                 }
             }
         }
-        pos += 1;
-        threads = closure_many(prog, text, pos, stepped);
+        self.nmin = self.nmin.max(level + 1);
     }
-    best_end
 }
 
-fn score_of(t: &Thread) -> u32 {
-    if t.minvalid {
-        u32::MAX - t.counts.iter().sum::<u32>()
+fn plain(kind: Kind, nstk: u32) -> Inst {
+    ctrl(kind, 0, 0, nstk)
+}
+
+fn ctrl(kind: Kind, a0: u32, a1: u32, nstk: u32) -> Inst {
+    Inst {
+        kind,
+        a0,
+        a1,
+        nstk,
+        set: ByteSet([0; 4]),
+    }
+}
+
+fn clone_seq(seq: &[Inst]) -> Vec<Inst> {
+    seq.to_vec()
+}
+
+fn mkrep(mut body: Vec<Inst>, optional: bool, infinite: bool, nstk: u32) -> Vec<Inst> {
+    if optional && !infinite {
+        for inst in &mut body {
+            inst.nstk += 2;
+        }
+        let mut seq = vec![ctrl(Kind::Skip, body.len() as u32, 0, nstk + 2)];
+        seq.append(&mut body);
+        return seq;
+    }
+    for inst in &mut body {
+        inst.nstk += 3;
+    }
+    let len = body.len() as u32;
+    let mut seq = vec![ctrl(Kind::Loop, len, u32::from(optional), nstk + 3)];
+    seq.append(&mut body);
+    seq.push(ctrl(Kind::Next, len, u32::from(infinite), nstk));
+    seq
+}
+
+fn mkrep_braces(body: Vec<Inst>, m: u32, n: Option<u32>, nstk: u32) -> Vec<Inst> {
+    if n == Some(0) {
+        return Vec::new();
+    }
+    if m == 0 && n == Some(1) {
+        return mkrep(body, true, false, nstk);
+    }
+    if m == 0 && n.is_none() {
+        return mkrep(body, true, true, nstk);
+    }
+    if m == 1 && n == Some(1) {
+        return body;
+    }
+    if m == 1 && n.is_none() {
+        return mkrep(body, false, true, nstk);
+    }
+    let mut copies = clone_seq(&body);
+    let mut k = 1u32;
+    while k < m {
+        copies.extend(clone_seq(&body));
+        k += 1;
+    }
+    if let Some(limit) = n {
+        if k < limit {
+            let mut raised = clone_seq(&body);
+            for inst in &mut raised {
+                inst.nstk += 2;
+            }
+            let mut rest = vec![ctrl(Kind::Skip, body.len() as u32, 1, nstk + 2)];
+            rest.extend(raised);
+            while k < limit {
+                copies.extend(clone_seq(&rest));
+                k += 1;
+            }
+        }
     } else {
-        0
+        let mut raised = clone_seq(&body);
+        for inst in &mut raised {
+            inst.nstk += 3;
+        }
+        let len = body.len() as u32;
+        copies.push(ctrl(Kind::Loop, len, 1, nstk + 3));
+        copies.extend(raised);
+        copies.push(ctrl(Kind::Next, len, 1, nstk));
+    }
+    if m == 0 {
+        mkrep(copies, true, false, nstk)
+    } else {
+        copies
     }
 }
 
-/// Threads grouped by instruction index.
-type Bucket = Vec<(usize, Vec<Thread>)>;
-
-fn closure(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<Thread>, start: usize) -> Bucket {
-    let stepped: Vec<(usize, Thread)> = seeds.into_iter().map(|t| (start, t)).collect();
-    closure_many(prog, text, pos, stepped)
+/// Leftmost shortest-rule match at or after `pos`, as byte offsets.
+pub fn search(prog: &Prog, text: &[u8], pos: usize, utf8: bool) -> Option<(usize, usize)> {
+    let mut char_pos = char_index(text, pos, utf8);
+    let mut exec = Exec::new(prog, utf8);
+    exec.inject(pos, char_pos);
+    exec.closure(pos, char_pos, text.len());
+    let mut at = pos;
+    while at < text.len() {
+        let next = at + 1;
+        if !utf8 || next == text.len() || char_start(text[next]) {
+            char_pos += 1;
+        }
+        exec.advance(text, at, next);
+        at = next;
+        if exec.best.is_none() {
+            exec.inject(at, char_pos);
+        }
+        exec.closure(at, char_pos, text.len());
+        if exec.idle() && exec.best.is_some() {
+            break;
+        }
+    }
+    exec.best.map(|(beg, end, _)| (beg, end))
 }
 
-fn closure_many(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<(usize, Thread)>) -> Bucket {
-    let mut best: Vec<Vec<Thread>> = vec![Vec::new(); prog.insts.len()];
-    let mut stack = seeds;
-    // A `*` loop is an epsilon cycle. Remember the paths already expanded
-    // so the closure cannot run forever.
-    // Priority grows when an alternative is re-entered inside a `*` loop,
-    // so it cannot be part of the visit key. Remember the best priority
-    // seen for each (position, counts, minvalid) and expand a state again
-    // only when a better priority arrives.
-    let mut seen: Vec<(usize, Rc<Vec<u32>>, bool, u32)> = Vec::new();
-    let mut pool: HashMap<Vec<u32>, Rc<Vec<u32>>> = HashMap::new();
-    // The bucket keeps the best path at each byte instruction, and every
-    // path that reaches Match.
-    while let Some((pc, thread)) = stack.pop() {
-        if let Some(prev) = seen
-            .iter_mut()
-            .find(|s| s.0 == pc && *s.1 == *thread.counts && s.2 == thread.minvalid)
+/// Character offset of byte `pos`. In the C locale this is `pos`.
+fn char_index(text: &[u8], pos: usize, utf8: bool) -> usize {
+    if !utf8 {
+        return pos;
+    }
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < pos {
+        i += crate::charset::char_len(text, i).max(1);
+        n += 1;
+    }
+    n
+}
+
+fn char_start(b: u8) -> bool {
+    b & 0xc0 != 0x80
+}
+
+struct Exec<'a> {
+    prog: &'a Prog,
+    text_utf8: bool,
+    chars: Vec<Option<State>>,
+    eps: Vec<Option<State>>,
+    pending: BinaryHeap<Reverse<usize>>,
+    queued: Vec<bool>,
+    best: Option<(usize, usize, u64)>,
+    bestmin: u64,
+    minvoff: usize,
+    nestoff: usize,
+    slen: usize,
+}
+
+impl<'a> Exec<'a> {
+    fn new(prog: &'a Prog, utf8: bool) -> Self {
+        let n = prog.insts.len();
+        let minvoff = prog.maxstk as usize + 2;
+        let nestoff = minvoff + 1;
+        let slen = nestoff + prog.nmin as usize + 2;
+        Self {
+            prog,
+            text_utf8: utf8,
+            chars: vec![None; n],
+            eps: vec![None; n],
+            pending: BinaryHeap::new(),
+            queued: vec![false; n],
+            best: None,
+            bestmin: 0,
+            minvoff,
+            nestoff,
+            slen,
+        }
+    }
+
+    fn fresh(&self) -> Vec<u64> {
+        let mut stack = vec![NONE; self.slen];
+        for i in 0..self.prog.nmin as usize {
+            stack[self.nestoff + i] = 0;
+        }
+        stack
+    }
+
+    fn inject(&mut self, byte_pos: usize, char_pos: usize) {
+        let state = State {
+            beg: byte_pos,
+            stack: Rc::new(self.fresh()),
+        };
+        self.add(0, state, self.prog.insts[0].nstk, None, char_pos);
+    }
+
+    fn idle(&self) -> bool {
+        self.chars.iter().all(Option::is_none) && self.pending.is_empty()
+    }
+
+    fn advance(&mut self, text: &[u8], from: usize, to: usize) {
+        let mut next = vec![None; self.prog.insts.len()];
+        self.eps.fill(None);
+        self.pending.clear();
+        self.queued.fill(false);
+        let piece = &text[from..to];
+        let mut moves = Vec::new();
+        for (k, slot) in self.chars.iter().enumerate() {
+            let Some(state) = slot else { continue };
+            let inst = &self.prog.insts[k];
+            if matches!(inst.kind, Kind::Byte) && consumes(inst.set, piece, self.text_utf8) {
+                moves.push((k + 1, state.clone(), inst.nstk));
+            }
+        }
+        for (dest, state, nstk) in moves {
+            if matches!(self.prog.insts[dest].kind, Kind::Byte) {
+                self.place(&mut next, dest, state, nstk, None);
+            } else {
+                self.place_eps(dest, state, nstk);
+            }
+        }
+        self.chars = next;
+    }
+
+    fn closure(&mut self, byte_pos: usize, char_pos: usize, text_len: usize) {
+        // Node 0 may be an epsilon node. Seed it if inject placed it there.
+        if !matches!(self.prog.insts[0].kind, Kind::Byte)
+            && let Some(state) = self.chars[0].take()
         {
-            if thread.pri >= prev.3 {
+            self.eps[0] = Some(state);
+            self.pending.push(Reverse(0));
+            self.queued[0] = true;
+        }
+        while let Some(k) = self.take_pending() {
+            let Some(state) = self.eps[k].clone() else {
+                continue;
+            };
+            if let Some((beg, _, _)) = self.best
+                && state.beg > beg
+            {
                 continue;
             }
-            prev.3 = thread.pri;
+            let inst = self.prog.insts[k].clone();
+            let nstk = inst.nstk;
+            match inst.kind {
+                Kind::Exit => self.accept(&state, byte_pos),
+                Kind::Fork => {
+                    let mut priority = NONE;
+                    let mut at = k;
+                    loop {
+                        self.add(at + 1, state.clone(), nstk, Some(vec![priority]), char_pos);
+                        at = at + 1 + self.prog.insts[at].a0 as usize;
+                        priority = priority.wrapping_sub(1);
+                        if matches!(self.prog.insts[at].kind, Kind::Join) {
+                            break;
+                        }
+                    }
+                }
+                Kind::Goto => {
+                    let dest = k + 1 + inst.a1 as usize;
+                    self.add(dest, state, nstk, None, char_pos);
+                }
+                Kind::Join | Kind::SubR => self.add(k + 1, state, nstk, None, char_pos),
+                Kind::Loop => {
+                    self.add(
+                        k + 1,
+                        state.clone(),
+                        nstk,
+                        Some(vec![char_pos as u64, NONE, char_pos as u64]),
+                        char_pos,
+                    );
+                    if inst.a1 != 0 {
+                        self.add(
+                            k + 1 + inst.a0 as usize,
+                            state,
+                            nstk,
+                            Some(vec![char_pos as u64, 0, char_pos as u64]),
+                            char_pos,
+                        );
+                    }
+                }
+                Kind::MinB => {
+                    let mut stack = (*state.stack).clone();
+                    clear_min_bits(&mut stack, self.minvoff, inst.a0);
+                    self.add(
+                        k + 1,
+                        State {
+                            beg: state.beg,
+                            stack: Rc::new(stack),
+                        },
+                        nstk,
+                        None,
+                        char_pos,
+                    );
+                }
+                Kind::MinL => self.add(k + 1, state, nstk, Some(vec![char_pos as u64]), char_pos),
+                Kind::MinR => {
+                    let mut stack = (*state.stack).clone();
+                    let level = inst.a0 as usize;
+                    let mut mininc = (char_pos as u64).wrapping_sub(stack[nstk as usize]);
+                    let mut oldlen = NONE.wrapping_sub(stack[level]);
+                    mininc = mininc.wrapping_sub(stack[self.nestoff + level]);
+                    stack[self.nestoff + level] = 0;
+                    stack[level] = NONE.wrapping_sub(oldlen.wrapping_add(mininc));
+                    let mut i = level;
+                    while i > 0 {
+                        i -= 1;
+                        oldlen = NONE.wrapping_sub(stack[i]);
+                        stack[i] = NONE.wrapping_sub(oldlen.wrapping_add(mininc));
+                        stack[self.nestoff + i] = stack[self.nestoff + i].wrapping_add(mininc);
+                    }
+                    self.add(
+                        k + 1,
+                        State {
+                            beg: state.beg,
+                            stack: Rc::new(stack),
+                        },
+                        nstk,
+                        None,
+                        char_pos,
+                    );
+                }
+                Kind::Next => {
+                    self.add(k + 1, state.clone(), nstk, None, char_pos);
+                    if inst.a1 != 0 && (char_pos as u64) > state.stack[nstk as usize + 2] {
+                        let saved = state.stack[nstk as usize];
+                        let count = state.stack[nstk as usize + 1].wrapping_sub(1);
+                        self.add(
+                            k - inst.a0 as usize,
+                            state,
+                            nstk + 3,
+                            Some(vec![saved, count, char_pos as u64]),
+                            char_pos,
+                        );
+                    }
+                }
+                Kind::Skip => {
+                    self.add(
+                        k + 1,
+                        state.clone(),
+                        nstk,
+                        Some(vec![char_pos as u64, 1 ^ u64::from(inst.a1)]),
+                        char_pos,
+                    );
+                    self.add(
+                        k + 1 + inst.a0 as usize,
+                        state,
+                        nstk,
+                        Some(vec![char_pos as u64, u64::from(inst.a1)]),
+                        char_pos,
+                    );
+                }
+                Kind::SubL => {
+                    let mut stack = (*state.stack).clone();
+                    if nstk > 0 {
+                        stack[nstk as usize - 1] = char_pos as u64;
+                    }
+                    self.add(
+                        k + 1,
+                        State {
+                            beg: state.beg,
+                            stack: Rc::new(stack),
+                        },
+                        nstk,
+                        None,
+                        char_pos,
+                    );
+                }
+                Kind::Bol => {
+                    if byte_pos == 0 {
+                        self.add(k + 1, state, nstk, None, char_pos);
+                    }
+                }
+                Kind::Eol => {
+                    if byte_pos == text_len {
+                        self.add(k + 1, state, nstk, None, char_pos);
+                    }
+                }
+                Kind::Byte => {}
+            }
+        }
+    }
+
+    fn accept(&mut self, state: &State, byte_pos: usize) {
+        let mincount = if self.prog.nmin > 0 {
+            state.stack[0]
         } else {
-            seen.push((pc, thread.counts.clone(), thread.minvalid, thread.pri));
-        }
-        match &prog.insts[pc] {
-            Inst::Split(left, right, alt) => {
-                let mut right_thread = thread.clone();
-                if *alt {
-                    right_thread.pri += 1;
-                }
-                stack.push((*right, right_thread));
-                stack.push((*left, thread));
+            NONE
+        };
+        let minvalid = self.prog.nmin > 0 && state.stack[self.minvoff] < (1u64 << 63);
+        let take = match self.best {
+            None => true,
+            Some((beg, end, _)) => {
+                state.beg < beg
+                    || (state.beg == beg
+                        && byte_pos > end
+                        && (!minvalid || mincount >= self.bestmin))
             }
-            Inst::Enter(id, next) => {
-                let mut next_thread = thread;
-                next_thread.enters.push((*id, pos));
-                stack.push((*next, next_thread));
-            }
-            Inst::Exit(id, next) => {
-                let mut next_thread = thread;
-                if let Some((open, began)) = next_thread.enters.pop() {
-                    debug_assert_eq!(open, *id);
-                    Rc::make_mut(&mut next_thread.counts)[*id] += (pos - began) as u32;
-                    next_thread.counts = intern(&mut pool, next_thread.counts);
-                    next_thread.minvalid = true;
-                    stack.push((*next, next_thread));
-                }
-            }
-            Inst::Bol(next) => {
-                if pos == 0 {
-                    stack.push((*next, thread));
-                }
-            }
-            Inst::Eol(next) => {
-                if pos == text.len() {
-                    stack.push((*next, thread));
-                }
-            }
-            Inst::Match => best[pc].push(thread),
-            Inst::Byte(_, _) => {
-                let slot = &mut best[pc];
-                if slot.is_empty() || rank(&thread) < rank(&slot[0]) {
-                    slot.clear();
-                    slot.push(thread);
-                }
+        };
+        if take {
+            self.best = Some((state.beg, byte_pos, mincount));
+            if minvalid {
+                self.bestmin = self.bestmin.max(mincount);
             }
         }
     }
-    best.into_iter()
-        .enumerate()
-        .filter(|(_, ts)| !ts.is_empty())
-        .collect()
-}
 
-/// Reuse an existing counter vector when the contents match, so `seen`
-/// and the live threads share one allocation per distinct count set.
-fn intern(pool: &mut HashMap<Vec<u32>, Rc<Vec<u32>>>, counts: Rc<Vec<u32>>) -> Rc<Vec<u32>> {
-    if let Some(found) = pool.get(counts.as_ref()) {
-        return found.clone();
+    fn take_pending(&mut self) -> Option<usize> {
+        let Reverse(k) = self.pending.pop()?;
+        self.queued[k] = false;
+        Some(k)
     }
-    pool.insert(counts.as_ref().clone(), counts.clone());
-    counts
+
+    fn add(
+        &mut self,
+        k: usize,
+        state: State,
+        nstk: u32,
+        pending: Option<Vec<u64>>,
+        _char_pos: usize,
+    ) {
+        let mut stack = state.stack;
+        if let Some(vals) = pending {
+            let base = nstk as usize - vals.len();
+            let slot = Rc::make_mut(&mut stack);
+            for (j, v) in vals.into_iter().enumerate() {
+                slot[base + j] = v;
+            }
+        }
+        let state = State {
+            beg: state.beg,
+            stack,
+        };
+        if matches!(self.prog.insts[k].kind, Kind::Byte) {
+            self.place_chars(k, state, nstk);
+        } else {
+            self.place_eps(k, state, nstk);
+        }
+    }
+
+    fn place_chars(&mut self, k: usize, state: State, nstk: u32) {
+        if better(&state, self.chars[k].as_ref(), nstk, self) {
+            self.chars[k] = Some(state);
+        }
+    }
+
+    fn place_eps(&mut self, k: usize, state: State, nstk: u32) {
+        if better(&state, self.eps[k].as_ref(), nstk, self) {
+            self.eps[k] = Some(state);
+            if !self.queued[k] {
+                self.queued[k] = true;
+                self.pending.push(Reverse(k));
+            }
+        }
+    }
+
+    fn place(
+        &self,
+        dst: &mut [Option<State>],
+        k: usize,
+        state: State,
+        nstk: u32,
+        pending: Option<Vec<u64>>,
+    ) {
+        let mut stack = (*state.stack).clone();
+        if let Some(vals) = pending {
+            let base = nstk as usize - vals.len();
+            for (j, v) in vals.into_iter().enumerate() {
+                stack[base + j] = v;
+            }
+        }
+        let state = State {
+            beg: state.beg,
+            stack: Rc::new(stack),
+        };
+        let wins = match &dst[k] {
+            None => true,
+            Some(old) => stack_better(&state, old, nstk, self.minvoff, self.prog.nmin),
+        };
+        if wins {
+            dst[k] = Some(state);
+        }
+    }
 }
 
-fn rank(t: &Thread) -> (u32, bool, u32) {
-    (t.pri, t.minvalid, t.counts.iter().sum())
+fn better(new: &State, old: Option<&State>, nstk: u32, exec: &Exec) -> bool {
+    match old {
+        None => true,
+        Some(old) => stack_better(new, old, nstk, exec.minvoff, exec.prog.nmin),
+    }
+}
+
+fn stack_better(new: &State, old: &State, nstk: u32, minvoff: usize, nmin: u32) -> bool {
+    if new.beg != old.beg {
+        return new.beg < old.beg;
+    }
+    let n = nstk as usize;
+    for i in 0..n {
+        if new.stack[i] != old.stack[i] {
+            return new.stack[i] > old.stack[i];
+        }
+    }
+    nmin > 0 && new.stack[minvoff] > old.stack[minvoff]
+}
+
+fn clear_min_bits(stack: &mut [u64], minvoff: usize, level: u32) {
+    let mut w = (level / 64) as usize;
+    let mut bit = 1u64 << (63 - (level % 64));
+    bit |= bit.wrapping_neg();
+    loop {
+        stack[minvoff + w] &= !bit;
+        bit = NONE;
+        if w == 0 {
+            break;
+        }
+        w -= 1;
+    }
+}
+
+fn consumes(set: ByteSet, piece: &[u8], _utf8: bool) -> bool {
+    piece.len() == 1 && set.contains(piece[0])
 }

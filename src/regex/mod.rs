@@ -90,9 +90,34 @@ impl Regex {
 
     /// Compile an ERE, over characters if `utf8`.
     pub fn with_mode(src: &[u8], utf8: bool) -> Result<Regex, Error> {
-        let parsed = parse_mode(src, utf8)?;
+        // Deep patterns recurse once per nesting level. Parse on a larger
+        // stack so the existing depth limit is reached before the stack ends.
+        let parsed = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(32 << 20)
+                .spawn_scoped(scope, || parse_mode(src, utf8))
+                .expect("parser thread")
+                .join()
+                .expect("parser thread")
+        })?;
         let tree = parsed.node;
-        let minimal = minimal::has_minimal(&tree);
+        // A repeated anchor can lose its shortest marker in the ordinary
+        // tree, so those patterns are parsed again with the groups kept.
+        let grouped = if minimal::has_minimal(&tree)
+            || (minimal::source_has_minimal(src) && src.iter().any(|b| matches!(b, b'^' | b'$')))
+        {
+            Some(std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(32 << 20)
+                    .spawn_scoped(scope, || parse::parse_grouped(src, utf8))
+                    .expect("parser thread")
+                    .join()
+                    .expect("parser thread")
+            })?)
+        } else {
+            None
+        };
+        let minimal = grouped.as_ref().is_some_and(minimal::has_minimal);
         let size = nfa::size(&tree);
         let limit = nfa::limit(utf8);
         if size > limit {
@@ -103,7 +128,18 @@ impl Regex {
         }
         // Compile the shortest-match program only after the size check, so a
         // pattern that is already too big is rejected before this allocation.
-        let kept = minimal.then(|| minimal::compile(&tree));
+        let kept = if let Some(grouped) = grouped.as_ref().filter(|_| minimal) {
+            let prog = minimal::compile(grouped);
+            if prog.len() > limit {
+                return Err(Error::Runtime(format!(
+                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    String::from_utf8_lossy(src)
+                )));
+            }
+            Some(prog)
+        } else {
+            None
+        };
         let literal = literal_of(&tree);
         let repeat_set = repeated_set(&tree);
         let mut fwd = Dfa::new(nfa::Nfa::new(&tree, false), false);
@@ -239,10 +275,10 @@ impl Regex {
     /// the longest match.
     fn match_end(&self, text: &[u8], start: usize) -> Option<usize> {
         if self.minimal {
-            return self
-                .minimal_prog
-                .as_ref()
-                .and_then(|prog| minimal::end_at(prog, text, start));
+            return self.minimal_prog.as_ref().and_then(|prog| {
+                minimal::search(prog, text, start, self.utf8)
+                    .and_then(|(beg, end)| (beg == start).then_some(end))
+            });
         }
         self.longest(text, start)
     }
@@ -335,6 +371,13 @@ impl<'r, 't> Finder<'r, 't> {
     /// direct search for a literal, then probes from each start within
     /// the budget, and past it the precomputed start marks.
     fn find_in(&mut self, text: &[u8], pos: usize) -> Option<(usize, usize)> {
+        if self.re.minimal {
+            return self
+                .re
+                .minimal_prog
+                .as_ref()
+                .and_then(|prog| minimal::search(prog, text, pos, self.re.utf8));
+        }
         if let Some(lit) = &self.re.literal {
             return find_bytes(text, lit, pos).map(|s| (s, s + lit.len()));
         }

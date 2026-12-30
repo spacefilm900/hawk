@@ -827,12 +827,21 @@ day it was written into the notes.
   repeat is no longer read as "the repeat, made optional". Two repeat
   operators in a row stay undefined and keep the older reading, so `a+??`
   is still `((a+)? )?`. Mixed patterns and alternatives follow gawk 5.4.1
-  `--posix`, whose default matcher implements these operators both with
-  and without `--posix`. The earlier note that gawk did this only without
-  `--posix` was wrong. Ordinary patterns stay on the longest-match path.
-  An empty match still does not separate records when RS is a regex.
-  POSIX leaves a multi-character RS unspecified. gawk 5.4.1's `match()`
-  says `a*?` matches the empty string, but `RS = "a*?"` still splits
-  records in gawk; hawk keeps the empty-match rule and does not copy that
-  RS result. The shared table is `tests/corpus/shortest_match.json`.
+  `--posix`. The matcher keeps one path per automaton node. Each iteration
+  of a shortest repetition is wrapped separately, one counter is kept per
+  nesting level, and competing paths are merged by the same ordering gawk
+  5.4.1 uses. The scan is unanchored: a match that starts later can be
+  found before the leftmost match has finished, and that earlier minimized
+  count stays in force. Ordinary patterns stay on the longest-match path.
+  In UTF-8 mode, match lengths and the minimized counts are in characters.
+  gawk 5.4.1 counts bytes here: `match("aé", /.*.+?/)` gives RLENGTH 1,
+  while the same pattern on the ASCII string `ae` gives 2, and hawk gives 2
+  for `aé`. An empty match still does not separate records when RS is a
+  regex. POSIX leaves a multi-character RS unspecified. With `--posix`,
+  gawk 5.4.1 does not compile a multi-character RS as a regular expression:
+  `set_RS` in `io.c` builds the RS regex only when `--posix` is off. Under
+  `--posix`, `RS = "a*?"` therefore separates on the first character `a`.
+  hawk keeps the same match `match()` uses, and an empty match does not
+  separate records. The shared table is `tests/corpus/shortest_match.json`.
+  `tools/shortest_fuzz.py` compares random patterns with gawk.
 

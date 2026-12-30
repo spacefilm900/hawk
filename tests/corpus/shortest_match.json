@@ -6449,6 +6449,2671 @@
     "fs": "2 [][]",
     "rs": "[αβα]"
    }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*.*?",
+   "input": "aaa",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aaa>",
+    "gsub": "1 <aaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*a*?",
+   "input": "aaa",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aaa>",
+    "gsub": "1 <aaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a?a*?",
+   "input": "aa",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>a",
+    "gsub": "2 <a><a>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?|.",
+   "input": "ab",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>",
+    "gsub": "1 <ab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?|a",
+   "input": "ab",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>",
+    "gsub": "1 <ab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a|((ba{0,2})[ab].)+([ab][ab]{2,}?)*((b??.*?.*?)?(a{0,2}.*?c{0,2}))",
+   "input": "bababb",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <baba>bb",
+    "gsub": "1 <baba>bb",
+    "split": "2 [] [bb]",
+    "fs": "2 [][bb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab]??.|.{2,}?)(.?cc*|(b+)+?.(b+?c+?.+|b+|.{0,2}c[ab]*?){0,2}){0,2}b{1,3}?",
+   "input": "abcbbb",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <abcbbb>",
+    "gsub": "1 <abcbbb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".|((a{0,2}a*?a+|c*?..??)??a*)|c??b{1,3}?(a{1,3}?|a?b*?)+",
+   "input": "ccbaca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>cbaca",
+    "gsub": "6 <c><c><b><a><c><a>",
+    "split": "7 [] [] [] [] [] [] []",
+    "fs": "7 [][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{0,2}.*?",
+   "input": "aaaa",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaaa",
+    "gsub": "5 <>a<>a<>a<>a<>",
+    "split": "1 [aaaa]",
+    "fs": "1 [aaaa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{0,2}|.{2,}?a{2,}?(.*c.??|a*(.{2,}?)*|.{2,}?b{1,3}?a){2,}?|b+?",
+   "input": "aaababca",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>ababca",
+    "gsub": "4 <aa><ab><ab><ca>",
+    "split": "5 [] [] [] [] []",
+    "fs": "5 [][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "bc??|[ab]+?[ab]*[ab]{1,3}?",
+   "input": "ba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>a",
+    "gsub": "1 <b>a",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab][ab]{1,3}?a{1,3}?|([ab]??|a??[ab]{0,2}c??){1,3}?|[ab]+c{1,3}?b??)*",
+   "input": "abbba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>abbba",
+    "gsub": "6 <>a<>b<>b<>b<>a<>",
+    "split": "1 [abbba]",
+    "fs": "1 [abbba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{2,}?|c*b.*){2,}?b+?",
+   "input": "bbbabb",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bbb>abb",
+    "gsub": "1 <bbb>abb",
+    "split": "2 [] [abb]",
+    "fs": "2 [][abb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{1,3}?a+?[ab]?",
+   "input": "aaaaab",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aaaaab",
+    "gsub": "0 aaaaab",
+    "split": "1 [aaaaab]",
+    "fs": "1 [aaaaab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?|c+?",
+   "input": "ccc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>cc",
+    "gsub": "3 <c><c><c>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "cb+?c|(b|.[ab]+?)?a{1,3}?a*|([ab]+[ab]{2,}?)*a?",
+   "input": "aa",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>",
+    "gsub": "1 <aa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "..{2,}?.{1,3}?",
+   "input": "aaba",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aaba>",
+    "gsub": "1 <aaba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*(([ab]{2,}?[ab]+a??)*(c{1,3}?|c+a*?|c{1,3}?b{1,3}?)|a*)+?",
+   "input": "ababba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>babba",
+    "gsub": "4 <a>b<a>b<>b<a>",
+    "split": "4 [] [b] [bb] []",
+    "fs": "4 [][b][bb][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{2,}?[ab]+?.*",
+   "input": "caac",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 caac",
+    "gsub": "0 caac",
+    "split": "1 [caac]",
+    "fs": "1 [caac]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*[ab]{0,2}a{2,}?|b(a+?[ab][ab]{2,}?)+a??|[ab]{1,3}?",
+   "input": "ca",
+   "gawk": {
+    "match": "2 1",
+    "sub": "1 c<a>",
+    "gsub": "1 c<a>",
+    "split": "2 [c] []",
+    "fs": "2 [c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c+b+|.??a??c|bc?c{0,2}",
+   "input": "aababb",
+   "gawk": {
+    "match": "3 1",
+    "sub": "1 aa<b>abb",
+    "gsub": "3 aa<b>a<b><b>",
+    "split": "4 [aa] [a] [] []",
+    "fs": "4 [aa][a][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(c??a{1,3}?|a??|a{1,3}?)??.+b",
+   "input": "aacbba",
+   "gawk": {
+    "match": "1 5",
+    "sub": "1 <aacbb>a",
+    "gsub": "1 <aacbb>a",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b??|b.+?",
+   "input": "abbb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>abbb",
+    "gsub": "5 <>a<>b<>b<>b<>",
+    "split": "1 [abbb]",
+    "fs": "1 [abbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*?|a+c?",
+   "input": "abbc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>bbc",
+    "gsub": "4 <a>b<>b<>c<>",
+    "split": "2 [] [bbc]",
+    "fs": "2 [][bbc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "ca{2,}?",
+   "input": "aabb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aabb",
+    "gsub": "0 aabb",
+    "split": "1 [aabb]",
+    "fs": "1 [aabb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".|[ab]{1,3}?(.??){0,2}c??",
+   "input": "ca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>a",
+    "gsub": "2 <c><a>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c?c+?",
+   "input": "abbcbaa",
+   "gawk": {
+    "match": "4 1",
+    "sub": "1 abb<c>baa",
+    "gsub": "1 abb<c>baa",
+    "split": "2 [abb] [baa]",
+    "fs": "2 [abb][baa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(([ab]+b*?|b*?[ab]+.+?)+?b+?a??|c*[ab]{2,}?|(.+?a*))+?",
+   "input": "bcbaabc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>cbaabc",
+    "gsub": "7 <b><c><b><a><a><b><c>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((.ab{0,2})){2,}?b{2,}?|.(b+?[ab](c{2,}?b??|bc.{2,}?){2,}?|(c+c+?.+)[ab])+|c+(c.{0,2})*",
+   "input": "bba",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bba",
+    "gsub": "0 bba",
+    "split": "1 [bba]",
+    "fs": "1 [bba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((.??cb*?)+(.*?|aa*?|a{1,3}?b+?)*?c+?)(.+|.b{2,}?|(a?a{0,2})*?c{0,2})",
+   "input": "bbba",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bbba",
+    "gsub": "0 bbba",
+    "split": "1 [bbba]",
+    "fs": "1 [bbba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a??",
+   "input": "bbbbbab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bbbbbab",
+    "gsub": "8 <>b<>b<>b<>b<>b<>a<>b<>",
+    "split": "1 [bbbbbab]",
+    "fs": "1 [bbbbbab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*?[ab]",
+   "input": "abaaba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>baaba",
+    "gsub": "6 <a><b><a><a><b><a>",
+    "split": "7 [] [] [] [] [] [] []",
+    "fs": "7 [][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(.*(b{1,3}?a?|c*?c+|b+[ab]+)*?)b{1,3}?a{2,}?|ab??",
+   "input": "abaa",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>baa",
+    "gsub": "2 <a><baa>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b??a",
+   "input": "ccbaabb",
+   "gawk": {
+    "match": "3 2",
+    "sub": "1 cc<ba>abb",
+    "gsub": "2 cc<ba><a>bb",
+    "split": "3 [cc] [] [bb]",
+    "fs": "3 [cc][][bb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".[ab]*a{2,}?|c+?|.[ab]*?",
+   "input": "babab",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>abab",
+    "gsub": "5 <b><a><b><a><b>",
+    "split": "6 [] [] [] [] [] []",
+    "fs": "6 [][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*|(c??b).|c{1,3}?((.+)?([ab]{2,}?[ab]*){2,}?|[ab]+)??([ab]*)+?",
+   "input": "aaaa",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aaaa>",
+    "gsub": "1 <aaaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{2,}?a+?[ab]{2,}?",
+   "input": "bbbcabbb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bbbcabbb",
+    "gsub": "0 bbbcabbb",
+    "split": "1 [bbbcabbb]",
+    "fs": "1 [bbbcabbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a.??(.|(.{1,3}?a|c{1,3}?[ab]+?b|a+)*|b{2,}?b)*?|b*?c??([ab]{1,3}?|a+|c{2,}?)*?|(a{2,}?|.{1,3}?a?){1,3}?.*?",
+   "input": "bbca",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bbca",
+    "gsub": "4 <>b<>b<>c<a>",
+    "split": "2 [bbc] []",
+    "fs": "2 [bbc][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+(c?[ab]{2,}?)*?|((a*[ab]{2,}?|a{0,2}|[ab]*?.{0,2})?){0,2}(b*(ac+?a){2,}?c{0,2}|[ab]{1,3}?b*a){1,3}?((b*)+?)+",
+   "input": "ccbcac",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <ccbcac>",
+    "gsub": "1 <ccbcac>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a??|.+?..*",
+   "input": "aba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aba",
+    "gsub": "4 <>a<>b<>a<>",
+    "split": "1 [aba]",
+    "fs": "1 [aba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{2,}?[ab]?b|(b*|b+?b+?[ab]??)??ab{0,2}",
+   "input": "abcc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>cc",
+    "gsub": "1 <ab>cc",
+    "split": "2 [] [cc]",
+    "fs": "2 [][cc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b(c*a(ac+[ab]{2,}?))+?((c??a{2,}?c*?)+?)?",
+   "input": "bb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bb",
+    "gsub": "0 bb",
+    "split": "1 [bb]",
+    "fs": "1 [bb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c*?|c{0,2}.a*?",
+   "input": "accaa",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>ccaa",
+    "gsub": "3 <a><cca><a>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+|aa??",
+   "input": "abcbcbc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>cbcbc",
+    "gsub": "3 <ab>c<b>c<b>c",
+    "split": "4 [] [c] [c] [c]",
+    "fs": "4 [][c][c][c]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b??([ab]c)+?",
+   "input": "ababa",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 ababa",
+    "gsub": "0 ababa",
+    "split": "1 [ababa]",
+    "fs": "1 [ababa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{1,3}?(([ab]*.{2,}?){1,3}?b??)??|[ab]+(b{1,3}?([ab]*b*?c*|b?)(b?)?|a{2,}?c+|a+?.+){1,3}?c??",
+   "input": "ab",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>",
+    "gsub": "1 <ab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{0,2}|.+[ab]+a??|a+?(b?.??(b{2,}?a+?a|b+a{0,2}|.{1,3}?c{1,3}?)*?|.+b+?|a{0,2}a?.)",
+   "input": "bb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>",
+    "gsub": "1 <bb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?[ab]+.??|((.??)?b??b?)+?",
+   "input": "bbababb",
+   "gawk": {
+    "match": "1 7",
+    "sub": "1 <bbababb>",
+    "gsub": "1 <bbababb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".??a{2,}?b?",
+   "input": "baacbacb",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <baa>cbacb",
+    "gsub": "1 <baa>cbacb",
+    "split": "2 [] [cbacb]",
+    "fs": "2 [][cbacb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{1,3}?|.{2,}?",
+   "input": "ca",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ca>",
+    "gsub": "1 <ca>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a??b??)+[ab]{0,2}|(.{2,}?.*?|a*a){0,2}(.*|(a{2,}?.{1,3}?b?|c{1,3}?c?|.*?c{1,3}?)*?)+a*?",
+   "input": "bba",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bba>",
+    "gsub": "1 <bba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+?",
+   "input": "cabbaa",
+   "gawk": {
+    "match": "2 1",
+    "sub": "1 c<a>bbaa",
+    "gsub": "5 c<a><b><b><a><a>",
+    "split": "6 [c] [] [] [] [] []",
+    "fs": "6 [c][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+?[ab]{2,}?(ba+?a*?)*",
+   "input": "bcbbabab",
+   "gawk": {
+    "match": "3 3",
+    "sub": "1 bc<bba>bab",
+    "gsub": "2 bc<bba><bab>",
+    "split": "3 [bc] [] []",
+    "fs": "3 [bc][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".??(b??[ab](a+?|a|b??)|b??b|b[ab]??)??",
+   "input": "baaaaac",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>baaaaac",
+    "gsub": "8 <>b<>a<>a<>a<>a<>a<>c<>",
+    "split": "1 [baaaaac]",
+    "fs": "1 [baaaaac]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]??b*",
+   "input": "ababbbbb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>ababbbbb",
+    "gsub": "3 <>a<b>a<bbbbb>",
+    "split": "3 [a] [a] []",
+    "fs": "3 [a][a][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{2,}?[ab]*?|a*c{0,2}b+?",
+   "input": "bcabb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>cabb",
+    "gsub": "3 <b>c<ab><b>",
+    "split": "4 [] [c] [] []",
+    "fs": "4 [][c][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab]{1,3}?.+|b?.??c{0,2}|.{1,3}?)c([ab]{0,2}(c*?){0,2}.{1,3}?|(c{2,}?a*|c?a|[ab]??){0,2}){0,2}",
+   "input": "bbb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bbb",
+    "gsub": "0 bbb",
+    "split": "1 [bbb]",
+    "fs": "1 [bbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*a*?",
+   "input": "aba",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aba>",
+    "gsub": "1 <aba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a{0,2}a[ab]+|(b*?|b*|c){1,3}?a?.)",
+   "input": "baa",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>aa",
+    "gsub": "2 <b><aa>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a??c+?((a??)+b+|c*|..*?)*?|c*",
+   "input": "aaab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaab",
+    "gsub": "5 <>a<>a<>a<>b<>",
+    "split": "1 [aaab]",
+    "fs": "1 [aaab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c+?b",
+   "input": "cbba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <cb>ba",
+    "gsub": "1 <cb>ba",
+    "split": "2 [] [ba]",
+    "fs": "2 [][ba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((b{1,3}?cb*?)+?b+|.*|c*){2,}?((c+?.+b*)*b*(.?)*|(a[ab]+?a{1,3}?)*?)*?|.(c+|c|[ab]{0,2})",
+   "input": "cbca",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <cb>ca",
+    "gsub": "2 <cb><ca>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c+?a?",
+   "input": "abbcacca",
+   "gawk": {
+    "match": "4 2",
+    "sub": "1 abb<ca>cca",
+    "gsub": "3 abb<ca><c><ca>",
+    "split": "4 [abb] [] [] []",
+    "fs": "4 [abb][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a([ab]{2,}?[ab]+)??(c[ab]{1,3}?a)|[ab]{0,2}(.+?)*)",
+   "input": "bbcccab",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bbc>ccab",
+    "gsub": "4 <bbc><c><c><ab>",
+    "split": "5 [] [] [] [] []",
+    "fs": "5 [][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b*?[ab]*?",
+   "input": "bcabcaba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bcabcaba",
+    "gsub": "9 <>b<>c<>a<>b<>c<>a<>b<>a<>",
+    "split": "1 [bcabcaba]",
+    "fs": "1 [bcabcaba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "ca*?[ab]{2,}?|(.{2,}?([ab]?){2,}?|[ab]c.+|c*?){2,}?|([ab]*|([ab]?a{1,3}?)?[ab]{0,2})+",
+   "input": "bacbbcb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ba>cbbcb",
+    "gsub": "3 <ba>c<bb>c<b>",
+    "split": "4 [] [c] [c] []",
+    "fs": "4 [][c][c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+b{1,3}?|[ab]+?(b*?|c?b?([ab]*?)??){2,}?(a{1,3}?(c*[ab]{0,2})?|(b+?a+?|.+?[ab]*c{0,2}|.??c?[ab]{1,3}?){0,2}c.+?|[ab]?.{0,2})+?|([ab]+b+?|(c{1,3}?[ab]{0,2}[ab]{1,3}?|.??[ab]{2,}?a{2,}?)){1,3}?([ab]{0,2}(.{0,2}[ab]*?){1,3}?|b*?a?a{2,}?|[ab]+?[ab]?){1,3}?((a+?a?){1,3}?([ab]b*|[ab]?[ab]{1,3}?)*){0,2}",
+   "input": "bca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>ca",
+    "gsub": "2 <b><ca>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a{2,}?(c?|a{0,2})|(.{0,2}|[ab]+|b{0,2})*.?|.(b+?.b|.*|c+?){1,3}?)*?",
+   "input": "bc",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bc",
+    "gsub": "3 <>b<>c<>",
+    "split": "1 [bc]",
+    "fs": "1 [bc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "ac{1,3}?|.?|(c*([ab]*){1,3}?)??b*",
+   "input": "babb",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <babb>",
+    "gsub": "1 <babb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+(([ab]*?.{0,2}b|[ab]?.[ab]*)?(b*?ac{1,3}?)?(b+?|.{2,}?b?)*|c+?|.+)+?",
+   "input": "aaba",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aaba>",
+    "gsub": "1 <aaba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+?((a{1,3}?|b{0,2}[ab]??){1,3}?.{2,}?){2,}?a|a{0,2}a+a*?",
+   "input": "bab",
+   "gawk": {
+    "match": "2 1",
+    "sub": "1 b<a>b",
+    "gsub": "1 b<a>b",
+    "split": "2 [b] [b]",
+    "fs": "2 [b][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?c+?c{1,3}?|.{1,3}?(b??a{1,3}?)?((b*?|b{2,}?b{2,}?)??b+(c?|b{0,2}|a{1,3}?b{2,}?[ab]??)+?)+|a*?",
+   "input": "aaabb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaabb",
+    "gsub": "6 <>a<>a<>a<>b<>b<>",
+    "split": "1 [aaabb]",
+    "fs": "1 [aaabb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*?[ab]",
+   "input": "ab",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>b",
+    "gsub": "2 <a><b>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{0,2}|([ab]*?([ab]{2,}?ba)+?|b{2,}?|bc{0,2}b{2,}?)*?c*|c+(..+?b?){0,2}a*",
+   "input": "aaabbaa",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <aaabba>a",
+    "gsub": "2 <aaabba>a<>",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((a{1,3}?|cb*a??|[ab]+[ab]*?.{1,3}?){2,}?|[ab]{0,2})a{2,}?|c{0,2}c??|c*?a+((.*?[ab]??a+|b{1,3}?)([ab]{2,}?.+b{1,3}?|[ab]{0,2}.{2,}?.*){1,3}?a{2,}?|.{2,}?b+a*|a+?([ab]+|b+?a{0,2})+){0,2}",
+   "input": "ba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>ba",
+    "gsub": "2 <>b<a>",
+    "split": "2 [b] []",
+    "fs": "2 [b][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a?(c??(c{0,2}|b?)*?([ab]??|.|b*){1,3}?|.*c{1,3}?)?a|.{1,3}?a",
+   "input": "ac",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>c",
+    "gsub": "1 <a>c",
+    "split": "2 [] [c]",
+    "fs": "2 [][c]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?(b?[ab]{0,2})|([ab]??c*?(b??[ab]|b?a{1,3}?c{0,2}|ba+[ab]{2,}?)|b*c*?)*?|b*?.*?(.{1,3}?b+b*|([ab]?[ab]|c?|c[ab]c{0,2})*?)??",
+   "input": "babb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>babb",
+    "gsub": "5 <>b<>a<>b<>b<>",
+    "split": "1 [babb]",
+    "fs": "1 [babb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(c{1,3}?|(b{0,2}a{0,2}b)+a{2,}?a+|a{2,}?[ab]{2,}?)*?",
+   "input": "aba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aba",
+    "gsub": "4 <>a<>b<>a<>",
+    "split": "1 [aba]",
+    "fs": "1 [aba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{0,2}.(cc*(a*?)*?|[ab]{1,3}?(c??|c{2,}?){1,3}?)??",
+   "input": "bbccba",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bbc>cba",
+    "gsub": "2 <bbc><cba>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{2,}?|(aa){1,3}?[ab]*",
+   "input": "cbaa",
+   "gawk": {
+    "match": "3 2",
+    "sub": "1 cb<aa>",
+    "gsub": "1 cb<aa>",
+    "split": "2 [cb] []",
+    "fs": "2 [cb][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(.+c+?)??(a){2,}?c",
+   "input": "cbb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 cbb",
+    "gsub": "0 cbb",
+    "split": "1 [cbb]",
+    "fs": "1 [cbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "bc+?(.{2,}?|.+b??)?|c|([ab]{0,2})??(c)??",
+   "input": "bab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bab",
+    "gsub": "4 <>b<>a<>b<>",
+    "split": "1 [bab]",
+    "fs": "1 [bab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{1,3}?)*?",
+   "input": "ab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>ab",
+    "gsub": "3 <>a<>b<>",
+    "split": "1 [ab]",
+    "fs": "1 [ab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*?|b{2,}?|([ab]+?ac)(a*|b{2,}?|a{1,3}?.b+)b",
+   "input": "baaa",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>baaa",
+    "gsub": "5 <>b<>a<>a<>a<>",
+    "split": "1 [baaa]",
+    "fs": "1 [baaa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c?(c{1,3}?.?c{1,3}?)+?",
+   "input": "abbba",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 abbba",
+    "gsub": "0 abbba",
+    "split": "1 [abbba]",
+    "fs": "1 [abbba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a|a+?c{2,}?[ab]{2,}?|[ab].{1,3}?",
+   "input": "ccba",
+   "gawk": {
+    "match": "3 2",
+    "sub": "1 cc<ba>",
+    "gsub": "1 cc<ba>",
+    "split": "2 [cc] []",
+    "fs": "2 [cc][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{1,3}?c|b{0,2}c??c{1,3}?|b*((b*.*){2,}?a*?.|(c{2,}?[ab]?|c+?.)??b{1,3}?)*(b{0,2}c+?)?",
+   "input": "ca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>a",
+    "gsub": "2 <c><a>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((c.*?|c+?|c*?[ab]*){0,2}|[ab]*?|c).+?|a.??.+?",
+   "input": "aabbb",
+   "gawk": {
+    "match": "1 5",
+    "sub": "1 <aabbb>",
+    "gsub": "1 <aabbb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{2,}?(c{1,3}?.??)(a??(b*?a{1,3}?.{0,2})*a{2,}?)*",
+   "input": "baca",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 baca",
+    "gsub": "0 baca",
+    "split": "1 [baca]",
+    "fs": "1 [baca]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "cc{2,}?[ab]+?",
+   "input": "babbab",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 babbab",
+    "gsub": "0 babbab",
+    "split": "1 [babbab]",
+    "fs": "1 [babbab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b*([ab]*c+|[ab]{2,}?(.{0,2}|b??b{0,2}){0,2})??.+|((.*)[ab]*c+|b+.(c??){2,}?|(b??b{0,2}[ab]*)?c{1,3}?)+|b+?",
+   "input": "bb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>",
+    "gsub": "1 <bb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]((a*?b{2,}?[ab]|a??a+)??c{0,2}a+)*b{0,2}",
+   "input": "acca",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <acca>",
+    "gsub": "1 <acca>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b*?.+c*)c",
+   "input": "cbacaac",
+   "gawk": {
+    "match": "1 7",
+    "sub": "1 <cbacaac>",
+    "gsub": "1 <cbacaac>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(.{2,}?.{0,2}a*?){2,}?c*|c.?(a*)??|a*?b{0,2}",
+   "input": "acbbab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>acbbab",
+    "gsub": "4 <>a<cb><b>a<b>",
+    "split": "4 [a] [] [a] []",
+    "fs": "4 [a][][a][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab]{1,3}?)+a.{0,2}|b|([ab]{1,3}?|a){2,}?",
+   "input": "aaacca",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aaac>ca",
+    "gsub": "1 <aaac>ca",
+    "split": "2 [] [ca]",
+    "fs": "2 [][ca]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?.{0,2}a*?",
+   "input": "baaaa",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <baa>aa",
+    "gsub": "2 <baa><aa>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c|b{2,}?((.{2,}?.*c|[ab]*[ab]?[ab]{1,3}?){2,}?a|b+(.{0,2}a+?.{2,}?|c+?a+c{2,}?|.?.{0,2}a??)+?)+?.*|a*?.{0,2}",
+   "input": "bb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>",
+    "gsub": "1 <bb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b(b+?b*?)*|[ab]+?|[ab]{0,2}(a*b??){0,2}){2,}?c{2,}?",
+   "input": "cc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <cc>",
+    "gsub": "1 <cc>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{2,}?|(c*?.{1,3}?|(aa{1,3}?|[ab]*.|a?[ab]{0,2}){1,3}?(c{2,}?|[ab]|.{2,}?.??)*?c*?)*.|b+a*[ab]*",
+   "input": "bacbbba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ba>cbbba",
+    "gsub": "3 <ba><c><bbba>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+.+?|c+?",
+   "input": "bbba",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <bbba>",
+    "gsub": "1 <bbba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{2,}?((.c+?c{2,}?|a|[ab]?c?a{1,3}?)|.b{2,}?(c+?c*?)*)*[ab]+?",
+   "input": "baababa",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <baabab>a",
+    "gsub": "1 <baabab>a",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+?[ab]?b*",
+   "input": "aca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>ca",
+    "gsub": "2 <a>c<a>",
+    "split": "3 [] [c] []",
+    "fs": "3 [][c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(([ab][ab])c+(a??[ab])|a??(b+b?|a+a{1,3}?c){2,}?a{0,2})[ab]{0,2}a*?|c[ab]*[ab]??",
+   "input": "bca",
+   "gawk": {
+    "match": "2 2",
+    "sub": "1 b<ca>",
+    "gsub": "1 b<ca>",
+    "split": "2 [b] []",
+    "fs": "2 [b][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab])??b?",
+   "input": "cba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>cba",
+    "gsub": "3 <>c<b>a<>",
+    "split": "2 [c] [a]",
+    "fs": "2 [c][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{0,2}c?(a??cc??)??|c??",
+   "input": "aaccbcba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaccbcba",
+    "gsub": "7 <>a<>a<c><c><bc><b>a<>",
+    "split": "5 [aa] [] [] [] [a]",
+    "fs": "5 [aa][][][][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?[ab]+?|b+?((a??|[ab]{1,3}?|c{0,2}){1,3}?)??b",
+   "input": "abb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>bb",
+    "gsub": "2 <a><bb>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".a??|b{2,}?|.{0,2}(b+(a+ba+?)+b{2,}?|[ab]+?|(a|[ab]*|a{1,3}?.a{1,3}?){2,}?[ab]{1,3}?){0,2}",
+   "input": "ccaacc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <cc>aacc",
+    "gsub": "3 <cc><aa><cc>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{1,3}?a*|.+(a{0,2}[ab]{1,3}?a)+a",
+   "input": "bbbb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bbbb",
+    "gsub": "0 bbbb",
+    "split": "1 [bbbb]",
+    "fs": "1 [bbbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c+((.{0,2}ba){2,}?){2,}?",
+   "input": "baa",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 baa",
+    "gsub": "0 baa",
+    "split": "1 [baa]",
+    "fs": "1 [baa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?c|b??(c?a+?c+|cb*?[ab]*|(c.*|[ab]+)+?){1,3}?",
+   "input": "aaababb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>aababb",
+    "gsub": "7 <a><a><a><b><a><b><b>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{2,}?",
+   "input": "bba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>a",
+    "gsub": "1 <bb>a",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+[ab]{2,}?|b{2,}?(a[ab](.{2,}?){1,3}?)?.*",
+   "input": "bb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>",
+    "gsub": "1 <bb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b??a??|bb|c?",
+   "input": "aaaaac",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaaaac",
+    "gsub": "6 <>a<>a<>a<>a<>a<c>",
+    "split": "2 [aaaaa] []",
+    "fs": "2 [aaaaa][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*a+?a{0,2}|((b*c*?)*?(b?)+?)(c+){2,}?c",
+   "input": "ab",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>b",
+    "gsub": "1 <a>b",
+    "split": "2 [] [b]",
+    "fs": "2 [][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".??|(a+?(.??|a?|b*?a{1,3}?)+b{0,2}|.([ab]*c+.?|.*.{2,}?|c{2,}?a)??b{1,3}?|[ab]){2,}?a{1,3}?",
+   "input": "abcabab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>abcabab",
+    "gsub": "8 <>a<>b<>c<>a<>b<>a<>b<>",
+    "split": "1 [abcabab]",
+    "fs": "1 [abcabab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b+(bb+c{0,2}|.|c??.*?.{2,}?)+b+|(cc+?|[ab]*?bc{0,2}|[ab]+?b{1,3}?).*)*b{0,2}a*|a{0,2}",
+   "input": "bbbcaabb",
+   "gawk": {
+    "match": "1 8",
+    "sub": "1 <bbbcaabb>",
+    "gsub": "1 <bbbcaabb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b*|([ab]{0,2}([ab]{2,}?[ab]{1,3}?)+|(c{2,}?c{1,3}?a|b{2,}?a??b??)*?b+?|b{1,3}?)+?b+",
+   "input": "bbbb",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <bbbb>",
+    "gsub": "1 <bbbb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a??c{0,2}c+?|(b+?c{1,3}?b{0,2}|c{2,}?|a{0,2}[ab])+[ab]{1,3}?|c(b)*)+((b??)*?)c?",
+   "input": "bbbaa",
+   "gawk": {
+    "match": "1 5",
+    "sub": "1 <bbbaa>",
+    "gsub": "1 <bbbaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b+[ab]|.+?",
+   "input": "aaba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>aba",
+    "gsub": "3 <a><a><ba>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(.??)+|(a+b.+|[ab]{1,3}?a|b{1,3}?)?((c*)*(c+?c|cb*b??|a{1,3}?){1,3}?.{1,3}?|a{2,}?(c{2,}?.*?|.*?c{0,2}|.){2,}?|([ab])?c+?){1,3}?((b{1,3}?)c*[ab]+?|(c.{1,3}?|.??|[ab]?)??|b+.){1,3}?|a?b{0,2}",
+   "input": "baba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>aba",
+    "gsub": "3 <b><ab><a>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{0,2}|((c?c*?){0,2}.?(.{2,}?){0,2}|a*)*c{1,3}?|.?(c*b{2,}?a{1,3}?|.??b*?)*?(a)+",
+   "input": "acab",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>cab",
+    "gsub": "3 <a><ca><b>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]??c?|[ab][ab].|(a{2,}?a??){0,2}a*a*",
+   "input": "bcbaac",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bcbaac",
+    "gsub": "4 <>b<c><baa><c>",
+    "split": "4 [b] [] [] []",
+    "fs": "4 [b][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+c{1,3}?b??|a{2,}?[ab]+?[ab]*|(a+[ab]+b{1,3}?)+",
+   "input": "aba",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aba",
+    "gsub": "0 aba",
+    "split": "1 [aba]",
+    "fs": "1 [aba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{0,2}|(ac*b{1,3}?)?(b{0,2})|[ab]+.{1,3}?(a{1,3}?b*?)??",
+   "input": "acb",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <acb>",
+    "gsub": "1 <acb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((c?b??|[ab]*?|b+?)??)??[ab]??c??|((a+?.*?)*?.{2,}?(.*?){1,3}?){2,}?.+?b{1,3}?|a{2,}?(c{0,2}b*?b{1,3}?|b?(.??c{1,3}?c{1,3}?){1,3}?c{2,}?)??([ab]?([ab]|c??.|a*)*|(a*a*)+?a??)+?",
+   "input": "aacab",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aacab",
+    "gsub": "6 <>a<>a<>c<>a<>b<>",
+    "split": "1 [aacab]",
+    "fs": "1 [aacab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b*?(c??(b*b*?a??){1,3}?|a??[ab]a{0,2}|.{1,3}?a{1,3}?.*)+?([ab]c+?b{0,2})+?|c??[ab]*.+",
+   "input": "acac",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <acac>",
+    "gsub": "1 <acac>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]?c*|.?a??a*",
+   "input": "acbbc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ac>bbc",
+    "gsub": "3 <ac><b><bc>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{0,2}a+?a{0,2}|cc|c+",
+   "input": "bb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bb",
+    "gsub": "0 bb",
+    "split": "1 [bb]",
+    "fs": "1 [bb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{1,3}?|c??c+?",
+   "input": "baaabac",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>aaabac",
+    "gsub": "7 <b><a><a><a><b><a><c>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((c*?[ab]*a{2,}?|c*?|b??)+)?a+|[ab]?|[ab]{0,2}",
+   "input": "baabbbab",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <baa>bbbab",
+    "gsub": "3 <baa><bbba><b>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+b{1,3}?[ab]*?",
+   "input": "aabbb",
+   "gawk": {
+    "match": "1 5",
+    "sub": "1 <aabbb>",
+    "gsub": "1 <aabbb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]??[ab]*?(a*c*?)+?|c..{2,}?",
+   "input": "cbba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>cbba",
+    "gsub": "5 <>c<>b<>b<>a<>",
+    "split": "1 [cbba]",
+    "fs": "1 [cbba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{0,2}(b{1,3}?){1,3}?){2,}?(([ab]{2,}?|.)?[ab]c{0,2}){1,3}?",
+   "input": "aacaaaaa",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aacaaaaa",
+    "gsub": "0 aacaaaaa",
+    "split": "1 [aacaaaaa]",
+    "fs": "1 [aacaaaaa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*?.+?",
+   "input": "aacbabc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>acbabc",
+    "gsub": "7 <a><a><c><b><a><b><c>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{1,3}?|c?|(([ab]{0,2})){1,3}?.{1,3}?a+",
+   "input": "aaaab",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aaaa>b",
+    "gsub": "2 <aaaa>b<>",
+    "split": "2 [] [b]",
+    "fs": "2 [][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]+?",
+   "input": "bbaaa",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>baaa",
+    "gsub": "5 <b><b><a><a><a>",
+    "split": "6 [] [] [] [] [] []",
+    "fs": "6 [][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(bca+?)?(b?|a{1,3}?b{0,2}|b{2,}?)a*?|(b{2,}?(b??b{2,}?b+?|c*?)*?(.+?|a){1,3}?)+|a+?.?",
+   "input": "abc",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>abc",
+    "gsub": "3 <>a<b>c<>",
+    "split": "2 [a] [c]",
+    "fs": "2 [a][c]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((a*a|b|c*?)*|.?(b.+|c.a*|a?){0,2}[ab]{0,2}|[ab]{1,3}?(b*?[ab]{0,2})+){0,2}[ab]*|(a{1,3}?a{2,}?c{1,3}?|(..*?b??|.*?c{2,}?|.{2,}?){2,}?c|c*?.{0,2}){1,3}?c+.|b??(a*.??)?c*",
+   "input": "aabbaab",
+   "gawk": {
+    "match": "1 7",
+    "sub": "1 <aabbaab>",
+    "gsub": "1 <aabbaab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?",
+   "input": "abc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>bc",
+    "gsub": "3 <a><b><c>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{1,3}?",
+   "input": "cbabb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>babb",
+    "gsub": "5 <c><b><a><b><b>",
+    "split": "6 [] [] [] [] [] []",
+    "fs": "6 [][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b[ab]{0,2}(b+)??",
+   "input": "cbaacb",
+   "gawk": {
+    "match": "2 3",
+    "sub": "1 c<baa>cb",
+    "gsub": "2 c<baa>c<b>",
+    "split": "3 [c] [c] []",
+    "fs": "3 [c][c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b+.*?(.+){2,}?",
+   "input": "babcabac",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bab>cabac",
+    "gsub": "2 <bab>ca<bac>",
+    "split": "3 [] [ca] []",
+    "fs": "3 [][ca][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".??a{2,}?|[ab]{0,2}(b.b|(.+?){1,3}?|c{1,3}?b){1,3}?",
+   "input": "babbca",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ba>bbca",
+    "gsub": "3 <ba><bbc><a>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c|[ab]{2,}?c{2,}?",
+   "input": "abababab",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 abababab",
+    "gsub": "0 abababab",
+    "split": "1 [abababab]",
+    "fs": "1 [abababab]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{2,}?",
+   "input": "bbbbaa",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>bbaa",
+    "gsub": "2 <bb><bb>aa",
+    "split": "3 [] [] [aa]",
+    "fs": "3 [][][aa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c|c{2,}?|.{1,3}?b{1,3}?",
+   "input": "aaa",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aaa",
+    "gsub": "0 aaa",
+    "split": "1 [aaa]",
+    "fs": "1 [aaa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*c?b??|b?b{1,3}?[ab]+",
+   "input": "bbcabbb",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bbc>abbb",
+    "gsub": "2 <bbc><abbb>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "..{1,3}?(c{0,2})",
+   "input": "bba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>a",
+    "gsub": "1 <bb>a",
+    "split": "2 [] [a]",
+    "fs": "2 [][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a?([ab]{0,2}b+?.+?)??b?|[ab]+((c??){1,3}?.|c+?(.*b+?|[ab]+)+b*?){0,2}",
+   "input": "abbbabbb",
+   "gawk": {
+    "match": "1 8",
+    "sub": "1 <abbbabbb>",
+    "gsub": "1 <abbbabbb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a?b{1,3}?",
+   "input": "ccaaba",
+   "gawk": {
+    "match": "4 2",
+    "sub": "1 cca<ab>a",
+    "gsub": "1 cca<ab>a",
+    "split": "2 [cca] [a]",
+    "fs": "2 [cca][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+b+?|b*?|.+?",
+   "input": "aaac",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaac",
+    "gsub": "5 <>a<>a<>a<>c<>",
+    "split": "1 [aaac]",
+    "fs": "1 [aaac]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "ab??(c{2,}?b{0,2}(a{2,}?c*|aa+)+)+|a?|(b*?(a|.??b+|.+?[ab]+?)+)?[ab]{1,3}?",
+   "input": "bbccbba",
+   "gawk": {
+    "match": "1 7",
+    "sub": "1 <bbccbba>",
+    "gsub": "1 <bbccbba>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((a..{2,}?)*.*.{2,}?)+((c{1,3}?|a*a?c?){1,3}?b(c*[ab]+?)|c??|.+b*?)??|.+?[ab]?[ab]|b*[ab]?[ab]{1,3}?",
+   "input": "bab",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <bab>",
+    "gsub": "1 <bab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{0,2}aa+?",
+   "input": "cabb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 cabb",
+    "gsub": "0 cabb",
+    "split": "1 [cabb]",
+    "fs": "1 [cabb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a){1,3}?(.??)?",
+   "input": "abacac",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>bacac",
+    "gsub": "3 <a>b<a>c<a>c",
+    "split": "4 [] [b] [c] [c]",
+    "fs": "4 [][b][c][c]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a[ab]+|c{2,}?b{0,2}c??|[ab]?[ab](([ab]?c+)+?[ab]?|b+?c{0,2}b{1,3}?|(b*?)?b+?a?){2,}?",
+   "input": "aabcbaab",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <aabc>baab",
+    "gsub": "2 <aabc>b<aab>",
+    "split": "3 [] [b] []",
+    "fs": "3 [][b][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{2,}?c+?.{1,3}?|([ab]??(a{1,3}?)*c??)??[ab]*?|b*",
+   "input": "ac",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>ac",
+    "gsub": "3 <>a<>c<>",
+    "split": "1 [ac]",
+    "fs": "1 [ac]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{1,3}?(c?(.+a??){2,}?)+?",
+   "input": "aaabbaac",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aaa>bbaac",
+    "gsub": "2 <aaa>bb<aac>",
+    "split": "3 [] [bb] []",
+    "fs": "3 [][bb][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{2,}?b??",
+   "input": "aabc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>bc",
+    "gsub": "1 <aa>bc",
+    "split": "2 [] [bc]",
+    "fs": "2 [][bc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(.?|b[ab]{2,}?|.+[ab]{2,}?[ab]*?){1,3}?(c{2,}?.{1,3}?|.{0,2}a{0,2})*b{2,}?|b+(c??a{2,}?a*|(.+?|.+a{0,2}c?|.[ab][ab]+?)+(a+?)??|c[ab]*?([ab][ab]+?a+?|.{1,3}?a{0,2}c|[ab]?a??b*?){0,2})??c{2,}?|c?[ab]+?[ab]{2,}?",
+   "input": "bb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>",
+    "gsub": "1 <bb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{2,}?a?a*",
+   "input": "aaaa",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 aaaa",
+    "gsub": "0 aaaa",
+    "split": "1 [aaaa]",
+    "fs": "1 [aaaa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{1,3}?|[ab]{0,2}(.*?)*b{1,3}?",
+   "input": "bbacbbaa",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <bbacbb>aa",
+    "gsub": "1 <bbacbb>aa",
+    "split": "2 [] [aa]",
+    "fs": "2 [][aa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]{2,}?",
+   "input": "abbaaba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>baaba",
+    "gsub": "3 <ab><ba><ab>a",
+    "split": "4 [] [] [] [a]",
+    "fs": "4 [][][][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab].{1,3}?.|b?",
+   "input": "aab",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aab>",
+    "gsub": "1 <aab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "[ab]*?",
+   "input": "aabbacbb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aabbacbb",
+    "gsub": "9 <>a<>a<>b<>b<>a<>c<>b<>b<>",
+    "split": "1 [aabbacbb]",
+    "fs": "1 [aabbacbb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{0,2}b+a{2,}?|(a?|[ab]*a*?b*)+",
+   "input": "aa",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>",
+    "gsub": "1 <aa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((a+?b{0,2}c??|b+?.?a+|c+.?)+?a[ab]??|c+?(a??c+?[ab]{2,}?)|c+?c*?)??|[ab]??[ab]*|[ab]",
+   "input": "abcbb",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>cbb",
+    "gsub": "2 <ab>c<bb>",
+    "split": "3 [] [c] []",
+    "fs": "3 [][c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?a",
+   "input": "abbabbc",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <abba>bbc",
+    "gsub": "1 <abba>bbc",
+    "split": "2 [] [bbc]",
+    "fs": "2 [][bbc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".(([ab]+?b{2,}?|.*?c??a??|a*cb??)?[ab]+?a|a+?)*c*?|(a(.{2,}?|.+.*.*?)*.{1,3}?|(b{2,}?[ab]*?[ab]*?|.{2,}?)*?)?|(([ab]*?.a{0,2}|.{2,}?){2,}?b+?){2,}?b??",
+   "input": "ba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>a",
+    "gsub": "2 <b><a>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c?b{2,}?|[ab]{2,}?c{1,3}?",
+   "input": "caabb",
+   "gawk": {
+    "match": "4 2",
+    "sub": "1 caa<bb>",
+    "gsub": "1 caa<bb>",
+    "split": "2 [caa] []",
+    "fs": "2 [caa][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((c)*?b[ab]+?|.?[ab]*?)?|a+c+c*?",
+   "input": "bb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>b",
+    "gsub": "2 <b><b>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c*(a{1,3}?(.??|[ab][ab]?){1,3}?(b?a+|a+|b{1,3}?.*?c{2,}?))+b+?",
+   "input": "baabaa",
+   "gawk": {
+    "match": "2 3",
+    "sub": "1 b<aab>aa",
+    "gsub": "1 b<aab>aa",
+    "split": "2 [b] [aa]",
+    "fs": "2 [b][aa]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{2,}?(b{0,2}.)??.+)*?((b{0,2}c*[ab]{2,}?)*?a+?|a?|.??c?a+)??|(ba{1,3}?a{0,2}|(c?.{0,2}|c*b+|[ab]?)*)??",
+   "input": "babba",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>babba",
+    "gsub": "6 <>b<>a<>b<>b<>a<>",
+    "split": "1 [babba]",
+    "fs": "1 [babba]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+?.??",
+   "input": "acb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>cb",
+    "gsub": "1 <a>cb",
+    "split": "2 [] [cb]",
+    "fs": "2 [][cb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b{1,3}?(c+)((b+?b*|.??c{1,3}?c|ac{2,}?[ab]{0,2}){1,3}?)*",
+   "input": "abcabcb",
+   "gawk": {
+    "match": "2 2",
+    "sub": "1 a<bc>abcb",
+    "gsub": "2 a<bc>a<bc>b",
+    "split": "3 [a] [a] [b]",
+    "fs": "3 [a][a][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{1,3}?|([ab]c|b{0,2}(b)?)??a+|(.??b*c|.*.+).{2,}?[ab]*",
+   "input": "ca",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>a",
+    "gsub": "2 <c><a>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((c|b{1,3}?a*?){0,2}(b{2,}?a??|b*)?b{1,3}?)?[ab]{2,}?|b?.+|((.?.+?c)+?c*){1,3}?b+?b*",
+   "input": "bccc",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <bccc>",
+    "gsub": "1 <bccc>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(c.*(c{1,3}?|b?c{2,}?)|[ab]{2,}?[ab]([ab]+?.{1,3}?c??|c?))+?",
+   "input": "bcbaacb",
+   "gawk": {
+    "match": "2 5",
+    "sub": "1 b<cbaac>b",
+    "gsub": "1 b<cbaac>b",
+    "split": "2 [b] [b]",
+    "fs": "2 [b][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+a|[ab]*c?([ab]{1,3}?[ab]a+)*?",
+   "input": "cbacbc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>bacbc",
+    "gsub": "3 <c><bac><bc>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b){0,2}|b?|a{1,3}?.{2,}?",
+   "input": "cbb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>cbb",
+    "gsub": "2 <>c<bb>",
+    "split": "2 [c] []",
+    "fs": "2 [c][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".+?",
+   "input": "abb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>bb",
+    "gsub": "3 <a><b><b>",
+    "split": "4 [] [] [] []",
+    "fs": "4 [][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b+?a{1,3}?.",
+   "input": "cccacbca",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 cccacbca",
+    "gsub": "0 cccacbca",
+    "split": "1 [cccacbca]",
+    "fs": "1 [cccacbca]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?c*?|.??a*?|[ab]a*?",
+   "input": "cbbcccb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>cbbcccb",
+    "gsub": "6 <>c<b><b>c<>c<>c<b>",
+    "split": "4 [c] [] [ccc] []",
+    "fs": "4 [c][][ccc][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{2,}?a){1,3}?[ab]*|[ab](.{2,}?){0,2}|((b*){1,3}?){0,2}.?([ab]??a*?b{2,}?){0,2}",
+   "input": "acccb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>cccb",
+    "gsub": "5 <a><c><c><c><b>",
+    "split": "6 [] [] [] [] [] []",
+    "fs": "6 [][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{1,3}?b.*?",
+   "input": "abaaba",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <ab>aaba",
+    "gsub": "2 <ab><aab>a",
+    "split": "3 [] [] [a]",
+    "fs": "3 [][][a]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "b?a??[ab]??",
+   "input": "bcccbb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>cccbb",
+    "gsub": "5 <b>c<>c<>c<b><b>",
+    "split": "4 [] [ccc] [] []",
+    "fs": "4 [][ccc][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{1,3}?b+(c?[ab]+?)?){2,}?.{0,2}",
+   "input": "bcabbbb",
+   "gawk": {
+    "match": "4 4",
+    "sub": "1 bca<bbbb>",
+    "gsub": "1 bca<bbbb>",
+    "split": "2 [bca] []",
+    "fs": "2 [bca][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "([ab]|.*([ab][ab]*?.{0,2}|c*?)*?b*)|a??c+a|(c?a{1,3}?[ab]{2,}?|(a*?c?a{0,2}|[ab]{2,}?|cc*?)(.??b{1,3}?[ab]*?)??|c+?[ab]+([ab].*?.{0,2})?)+?(b?[ab]{2,}?b)",
+   "input": "bbaabb",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <bbaabb>",
+    "gsub": "1 <bbaabb>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a+(c+?.*.*|.*a??|ac*(.{2,}?.??|c{1,3}?|[ab]*)*?)*?(.{1,3}?)??",
+   "input": "caaab",
+   "gawk": {
+    "match": "2 3",
+    "sub": "1 c<aaa>b",
+    "gsub": "1 c<aaa>b",
+    "split": "2 [c] [b]",
+    "fs": "2 [c][b]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((.[ab]b|b+c+?b*?|[ab]?a+[ab])a{0,2})|.{1,3}?",
+   "input": "bbbacbac",
+   "gawk": {
+    "match": "1 4",
+    "sub": "1 <bbba>cbac",
+    "gsub": "5 <bbba><c><b><a><c>",
+    "split": "6 [] [] [] [] [] []",
+    "fs": "6 [][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*?",
+   "input": "bcbabb",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>bcbabb",
+    "gsub": "7 <>b<>c<>b<>a<>b<>b<>",
+    "split": "1 [bcbabb]",
+    "fs": "1 [bcbabb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(a{1,3}?a??)|.",
+   "input": "ccabaabc",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <c>cabaabc",
+    "gsub": "7 <c><c><a><b><aa><b><c>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{0,2}[ab]{2,}?a",
+   "input": "aaa",
+   "gawk": {
+    "match": "1 3",
+    "sub": "1 <aaa>",
+    "gsub": "1 <aaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*?b{1,3}?|((b??b?).{0,2}(a?|a[ab]b{0,2}|[ab]+?c*?c{2,}?)??|[ab]??)b{1,3}?",
+   "input": "bbc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <bb>c",
+    "gsub": "1 <bb>c",
+    "split": "2 [] [c]",
+    "fs": "2 [][c]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "((bbc+?)+)??((c*?|[ab]?.{2,}?)a??b??|(a*?[ab]{2,}?[ab]{0,2}|a+c|c)+){0,2}.?|[ab]",
+   "input": "babbbab",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>abbbab",
+    "gsub": "7 <b><a><b><b><b><a><b>",
+    "split": "8 [] [] [] [] [] [] [] []",
+    "fs": "8 [][][][][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "(b{1,3}?|b??b+(c*?a+)){0,2}",
+   "input": "aaaccc",
+   "gawk": {
+    "match": "1 0",
+    "sub": "1 <>aaaccc",
+    "gsub": "7 <>a<>a<>a<>c<>c<>c<>",
+    "split": "1 [aaaccc]",
+    "fs": "1 [aaaccc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c+?[ab]{1,3}?b{2,}?|a?b*.+|b.+?",
+   "input": "bbbbbab",
+   "gawk": {
+    "match": "1 7",
+    "sub": "1 <bbbbbab>",
+    "gsub": "1 <bbbbbab>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".*c?|a|c??",
+   "input": "bcbbca",
+   "gawk": {
+    "match": "1 6",
+    "sub": "1 <bcbbca>",
+    "gsub": "1 <bcbbca>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*?|(.{0,2}a*|c+)+?b{0,2}|[ab][ab]+",
+   "input": "aacc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>cc",
+    "gsub": "3 <aa>c<>c<>",
+    "split": "2 [] [cc]",
+    "fs": "2 [][cc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": ".{2,}?.{1,3}?c{1,3}?",
+   "input": "abb",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 abb",
+    "gsub": "0 abb",
+    "split": "1 [abb]",
+    "fs": "1 [abb]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c(b??(b??b+|[ab]*c??.?|b{1,3}?c[ab])?){2,}?((b+|c?a*?a+|b?a*)+b??(.*c+?|.))|b+a+|((a{1,3}?[ab].*?|a|a+[ab])*?a{2,}?.+){0,2}",
+   "input": "aaaaa",
+   "gawk": {
+    "match": "1 5",
+    "sub": "1 <aaaaa>",
+    "gsub": "1 <aaaaa>",
+    "split": "2 [] []",
+    "fs": "2 [][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a(b([ab]|[ab]+?){1,3}?){1,3}?((c?)+?){1,3}?",
+   "input": "bbaca",
+   "gawk": {
+    "match": "0 -1",
+    "sub": "0 bbaca",
+    "gsub": "0 bbaca",
+    "split": "1 [bbaca]",
+    "fs": "1 [bbaca]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a*?.{0,2}[ab]{2,}?",
+   "input": "aacbc",
+   "gawk": {
+    "match": "1 2",
+    "sub": "1 <aa>cbc",
+    "gsub": "1 <aa>cbc",
+    "split": "2 [] [cbc]",
+    "fs": "2 [][cbc]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "a{1,3}?|[ab]??.{2,}?|c*",
+   "input": "acabba",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <a>cabba",
+    "gsub": "4 <a><ca><bb><a>",
+    "split": "5 [] [] [] [] []",
+    "fs": "5 [][][][][]",
+    "rs": ""
+   }
+  },
+  {
+   "locale": "C",
+   "pattern": "c{2,}?b?|[ab]",
+   "input": "bb",
+   "gawk": {
+    "match": "1 1",
+    "sub": "1 <b>b",
+    "gsub": "2 <b><b>",
+    "split": "3 [] [] []",
+    "fs": "3 [][][]",
+    "rs": ""
+   }
   }
  ]
 }

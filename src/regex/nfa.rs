@@ -49,6 +49,7 @@ pub fn size(node: &Node) -> u64 {
     match node {
         Node::Set(_) | Node::Bol | Node::Eol => 1,
         Node::Empty => 0,
+        Node::Group(inner) => size(inner),
         Node::Cat(items) => items.iter().map(size).fold(0, u64::saturating_add),
         Node::Alt(bs) => bs
             .iter()
@@ -98,6 +99,7 @@ impl Builder {
         match node {
             Node::Set(s) => self.push(Inst::Byte(*s, next)),
             Node::Empty => next,
+            Node::Group(inner) => self.build(inner, next),
             // Reversed, the start of the text becomes its end.
             Node::Bol if self.reverse => self.push(Inst::Eol(next)),
             Node::Eol if self.reverse => self.push(Inst::Bol(next)),

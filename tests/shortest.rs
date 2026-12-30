@@ -155,6 +155,32 @@ fn many_shortest_repetitions_stay_bounded() {
 }
 
 #[test]
+fn utf8_shortest_match_counts_characters() {
+    // gawk 5.4.1 counts bytes, so this UTF-8 case follows the ASCII string
+    // `ae`, where gawk's RLENGTH is 2.
+    let out = hawk(
+        "en_US.UTF-8",
+        r#"BEGIN { print match("aé", /.*.+?/), RLENGTH }"#,
+        "",
+    );
+    assert_eq!(out, "1 2\n");
+}
+
+#[test]
+fn posix_gawk_rs_uses_the_first_character() {
+    // With --posix, gawk 5.4.1 does not treat a multi-character RS as a
+    // regex. hawk keeps the regex rule: `bc` separates `abc` into `a`.
+    let out = hawk_env(
+        "C",
+        "bc",
+        "",
+        r#"BEGIN { RS = "bc" } { print NR, $0 }"#,
+        "abc",
+    );
+    assert_eq!(out, "1 a\n");
+}
+
+#[test]
 fn stacked_repeat_keeps_the_older_reading() {
     // `a+??` is undefined. hawk still reads it as ((a+)? )?.
     let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");

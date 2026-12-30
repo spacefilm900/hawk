@@ -122,6 +122,11 @@ pub enum Node {
     Eol,
     /// Matches the empty string.
     Empty,
+    /// A parenthesized group. The ordinary parser drops these, because
+    /// the longest-match automata do not need them. The shortest-match
+    /// compiler keeps them: gawk's matcher gives each group a stack slot,
+    /// and that slot changes which path wins.
+    Group(Box<Node>),
 }
 
 /// A parsed pattern.
@@ -147,6 +152,7 @@ pub fn parse_mode(src: &[u8], utf8: bool) -> Result<Parsed, Error> {
         depth: 0,
         utf8,
         raw: false,
+        keep_groups: false,
     };
     let r = p.alt();
     match r {
@@ -163,6 +169,24 @@ fn bad(src: &[u8], why: &str) -> Error {
         "bad regular expression /{}/: {why}",
         String::from_utf8_lossy(src)
     ))
+}
+
+/// Parse `src` and keep each parenthesized group as [`Node::Group`].
+/// Used only by the shortest-match compiler.
+pub fn parse_grouped(src: &[u8], utf8: bool) -> Result<Node, Error> {
+    let mut p = Parser {
+        s: src,
+        i: 0,
+        depth: 0,
+        utf8,
+        raw: false,
+        keep_groups: true,
+    };
+    match p.alt() {
+        Ok((node, _)) if p.i == src.len() => Ok(node),
+        Ok(_) => Err(bad(src, "unexpected )")),
+        Err(why) => Err(bad(src, &why)),
+    }
 }
 
 /// The POSIX character class `[:name:]` in the C locale as byte ranges,
@@ -388,6 +412,8 @@ struct Parser<'a> {
     utf8: bool,
     /// Some set can match an escaped byte (see [`Parsed::raw`]).
     raw: bool,
+    /// Keep a [`Node::Group`] around each parenthesized expression.
+    keep_groups: bool,
 }
 
 /// `Result<T, String>`: either a value or an error reason.
@@ -498,18 +524,27 @@ impl Parser<'_> {
                 }
                 self.i += 1;
                 self.depth -= 1;
-                Ok(Some(node))
+                if self.keep_groups {
+                    let (inner, h) = node;
+                    Ok(Some((Node::Group(Box::new(inner)), h + 1)))
+                } else {
+                    Ok(Some(node))
+                }
             }
             b'*' | b'+' | b'?' => Err(format!("{} with nothing to repeat", c as char)),
             b'{' if self.interval_at(self.i)?.is_some() => Err("{ with nothing to repeat".into()),
             b'^' => {
                 self.i += 1;
                 // Operators right after ^: `^*` and `^?` vanish, `^+` is ^.
+                // The shortest-match parser leaves those operators for the
+                // postfix step, so `^??` stays a repeated anchor.
                 let mut node = Some((Node::Bol, 1));
-                while let Some(op @ (b'*' | b'+' | b'?')) = self.peek() {
-                    self.i += 1;
-                    if op != b'+' {
-                        node = None;
+                if !self.keep_groups {
+                    while let Some(op @ (b'*' | b'+' | b'?')) = self.peek() {
+                        self.i += 1;
+                        if op != b'+' {
+                            node = None;
+                        }
                     }
                 }
                 Ok(node)
@@ -598,7 +633,11 @@ impl Parser<'_> {
                 },
                 _ => break,
             };
-            node = repeat(node, lo, hi);
+            node = if self.keep_groups {
+                Node::Repeat(Box::new(node), lo, hi, false)
+            } else {
+                repeat(node, lo, hi)
+            };
             repeats += 1;
             if matches!(node, Node::Repeat(..)) {
                 height = above(height)?;
