@@ -24,6 +24,35 @@ with `ENVIRON`, and UTF-8 locales. Their decisions are pyawk v1.1's, in
 DESIGN.md at tag `v1.1`); "Porting pyawk v1.1" near the end of this file
 records how hawk implements them and any question pyawk left open.
 
+## Bytecode engine
+
+The bytecode engine is the default. `HAWK_VM=0` selects the tree walker.
+hawk compiles the parsed program into a list of instructions and runs that
+list. If the program uses a construct the compiler does not yet translate,
+compilation stops and the tree walker runs the program, so the result stays
+the same. `HAWK_VM_STATS` records `vm` or `walk` plus the compiler's reason.
+
+The compiled language includes pattern rules and ranges, `~` and `!~`,
+regular-expression values, the POSIX builtins, `getline`, redirections and
+pipes, `next`, `nextfile`, and `exit`. Literal regular expressions are
+compiled once. Builtins receive values the engine has already computed;
+they do not walk the tree again. Cold paths such as opening a redirection
+stay out of the dispatch loop.
+
+The compiler resolves every global to an index in a program-wide table,
+and every function parameter to a local index. The runner binds ordinary
+globals to interpreter slots once, so a load or a store does not hash the
+name. Evaluation order follows the tree walker: an assignment resolves
+its target first, concatenation converts the left side before the right
+side runs, and a call binds each argument before the next argument runs.
+
+The runner keeps one value stack. A user call pushes a frame that records
+where to resume; it does not allocate a fresh set of buffers. A function
+that only uses its parameters as scalars keeps those locals on a stacked
+value list. When both sides of arithmetic or a comparison are numbers,
+the engine uses the `f64`s directly. The record loop itself is still
+ordinary code: it reads a record, then runs the compiled action.
+
 ## Pipeline
 
 ```text
@@ -136,8 +165,8 @@ and it keeps the borrow checker out of the way (closures that capture a
 mutable interpreter are awkward in Rust). Correctness comes first.
 Performance was measured after v1.1 (see "Performance" below). The hot
 spots that section names (variable lookup, a fresh string per field) were
-removed without changing what programs print. Compiling the tree to
-closures or bytecode was not done; that section says what it would take.
+removed without changing what programs print. The bytecode engine in
+`src/vm.rs` is now the default; `HAWK_VM=0` still selects this tree walker.
 
 * **Variables.** Each ordinary global has a numbered slot holding
   `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing slot is still
@@ -164,7 +193,12 @@ closures or bytecode was not done; that section says what it would take.
   "function call nesting too deep (runaway recursion?)" before the stack
   runs out (about 300 000 levels in a release build with 1 GiB), instead
   of crashing. On a stack under 8 MiB the function-call budget is half
-  the stack (the usual 4 MiB margin would leave nothing).
+  the stack (the usual 4 MiB margin would leave nothing). The bytecode
+  engine does not grow the Rust stack on a call, so it stops at a fixed
+  depth instead: 300 000 calls on that 1 GiB stack, scaled down with a
+  smaller stack, and never below 3000. A debug walker stops earlier than
+  the release walker because each call uses more stack; the VM cap does
+  not follow that debug depth.
   Evaluating an expression, a condition or a statement also checks the
   stack (one comparison; no measurable cost in `tools/bench.py`), at a
   limit halfway between that budget and the end of the stack, and stops
@@ -617,7 +651,9 @@ Decisions:
 
 ## Performance
 
-The interpreter still walks the syntax tree. What changed is everything
+The figures in this section were measured on the tree walker, before the
+bytecode engine. The interpreter still walks the syntax tree when
+`HAWK_VM=0`. What changed in that earlier round is everything
 the walk was doing besides the arithmetic: hashing a name, allocating a
 string, parsing that string back into a number, and throwing the string
 away. Callgrind (instruction counts, not a sampling profiler) on an
@@ -629,7 +665,7 @@ parsed its format string on every record.
 
 Each change below kept the output identical to the previous binary (the
 benchmark refuses a time when the awks disagree, and the corpus is the
-real check). Times are the best of 3 on this machine, 500,000 lines,
+real check). Times are the best of 3, 500,000 lines,
 `LC_ALL=C`, seconds. The "before" column is hawk at the v1.1 tag; mawk
 and gawk are on the same box. Absolute times will differ elsewhere; the
 ratios are the point.
@@ -747,23 +783,20 @@ the old gawk column. UTF-8 mode on Shakespeare, measured earlier on this
 VM against gawk 5.4.1 default, was hawk 0.872 s and gawk 1.140 s on the
 body.
 
-### What is left, and what a compiler would buy
+### What the bytecode engine changed
 
-The programs that were allocation-bound are now close to mawk: regex FS
-matches it, printf is level with it, the regex filter is 0.06 against
-0.05, field sum matches gawk and is 1.4 times mawk. Gsub is 0.09 against
-mawk's 0.05 and gawk's 0.20.
+The tree-walker figures above are the earlier measurement. The default
+engine is now the bytecode compiler in `src/vm.rs`. `tools/speed.py`
+times that engine against gawk 5.3.2 with gawk's default matcher, not
+`--posix`, and against hawk `08ccc6e`. On this machine the Shakespeare
+body is 0.658 s against gawk 5.3.2 at 0.770 s, the arithmetic loop is
+0.151 s against 0.270 s, and function calls are 0.103 s against 0.120 s.
+The regex filter is 0.058 s against `08ccc6e` at 0.064 s, and `gsub` is
+0.077 s against 0.104 s.
+`tools/vm_fuzz.py` checks the two engines against each other.
 
-The gap that is still hawk's, rather than the work itself, is the walk.
-`END { print NR }` does not look at a field and still takes 0.022 s
-against mawk's 0.007: read the line, add one to `NR`, repeat. A sampling
-of that run is the record loop and the `match` on the (empty) rule list.
-Field sum adds a span scan and an integer parse on top of that, which is
-why it is 0.07 rather than 0.022; mawk's field sum is 0.05, so most of
-hawk's remaining distance to mawk on that program is the loop, not the
-addition.
-
-Closing that means compiling the tree, which this round does not do.
+The notes below are what the tree-walker round left open. They are kept
+because `HAWK_VM=0` still runs that walker.
 
 * **Slots for every variable** are now in place. A pass over the tree
   gives each name a number, and `get` and `set` index a `Vec`. That is

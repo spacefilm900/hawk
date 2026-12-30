@@ -65,14 +65,14 @@ enum Var {
 /// Where an untyped function parameter came from, so that if the function
 /// uses it as an array the caller's variable becomes that same array.
 #[derive(Clone)]
-enum Link {
+pub(crate) enum Link {
     Global(String),
     /// Frame number and slot of a caller's untyped local.
     Local(usize, usize),
 }
 
 /// One local variable (parameter) of a running function call.
-enum Cell {
+pub(crate) enum Cell {
     Untyped(Option<Link>),
     Scalar(Value),
     Array(ArrayRef),
@@ -110,7 +110,17 @@ enum Flow {
 pub enum Unwind {
     Exit,
     Next,
+    /// `nextfile` from a compiled rule.
+    NextFile,
     Err(Error),
+}
+
+pub(crate) fn vm_array_scalar<T>(name: &str) -> R<T> {
+    rt(format!("can't use array {name} in scalar context"))
+}
+
+pub(crate) fn vm_assign_array<T>(name: &str) -> R<T> {
+    rt(format!("can't assign to {name}; it's an array name"))
 }
 
 /// `From` lets `?` turn an `Error` into an `Unwind` automatically.
@@ -121,7 +131,17 @@ impl From<Error> for Unwind {
 }
 
 /// Our `Result`: success with a `T`, or an `Unwind`.
-type R<T> = Result<T, Unwind>;
+pub(crate) type R<T> = Result<T, Unwind>;
+
+/// A `getline` target the bytecode engine has already resolved.
+pub(crate) enum VmPlace {
+    Global(usize, String),
+    Named(String),
+    Local(usize),
+    Field(usize),
+    Elem(ArrayRef, crate::array::Key),
+    Nf,
+}
 
 /// A runtime error as an `Unwind`.
 fn rt<T>(msg: impl Into<String>) -> R<T> {
@@ -296,6 +316,11 @@ pub struct Interp<'p> {
     slots: Vec<Option<Var>>,
     name_slot: FxMap<String, usize>,
     ptr_slot: FxMap<usize, usize>,
+    /// Compiled bytecode when the VM is selected and the program is in the
+    /// compiled language.  `None` means this run uses the tree walker.
+    vm: Option<crate::vm::Compiled>,
+    /// Set when a compiled function executes `return`.
+    vm_return: Option<Value>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -327,6 +352,19 @@ impl<'p> Interp<'p> {
     /// How much stack user function calls may use.  On a small stack
     /// (under 8 MiB) the margin would eat it all, so the budget is then
     /// half the stack instead.
+    ///
+    /// The bytecode engine does not grow the Rust stack on a call, so the
+    /// walker stack check cannot stop it.  The cap matches the release
+    /// walker's documented depth on the 1 GiB stack, about 300 000 calls,
+    /// and scales down with a smaller stack.  3000 nested calls is a
+    /// normal corpus case and stays under the cap.
+    fn vm_call_limit(stack_budget: usize) -> usize {
+        const FULL_DEPTH: usize = 300_000;
+        let full_budget = (1usize << 30).saturating_sub(STACK_MARGIN);
+        let scaled = FULL_DEPTH.saturating_mul(stack_budget) / full_budget.max(1);
+        scaled.max(3000)
+    }
+
     fn stack_budget(config: &Config) -> usize {
         let stack_size = Self::stack_size(config);
         stack_size.saturating_sub(STACK_MARGIN).max(stack_size / 2)
@@ -407,10 +445,32 @@ impl<'p> Interp<'p> {
             slots: Vec::new(),
             name_slot: FxMap::default(),
             ptr_slot: FxMap::default(),
+            vm: None,
+            vm_return: None,
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
         it.intern_program_names();
+        // The bytecode engine is the default.  HAWK_VM=0 selects the tree
+        // walker.  A program outside the compiled language falls back to
+        // the tree walker, so the result stays the same.
+        let want_vm = std::env::var_os("HAWK_VM").as_deref() != Some(std::ffi::OsStr::new("0"));
+        if want_vm {
+            let line = match crate::vm::compile_program(prog) {
+                Ok(compiled) => {
+                    it.vm = Some(compiled);
+                    "vm\n".to_string()
+                }
+                Err(reason) => format!("walk {}\n", reason.as_str()),
+            };
+            if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+            }
+        }
         let s = |t: &str| Var::Scalar(Value::str(t.as_bytes()));
         let n = |x: f64| Var::Scalar(Value::Num(x));
         for (name, v) in [
@@ -465,12 +525,16 @@ impl<'p> Interp<'p> {
             Err(Unwind::Err(e)) => Err(e),
             // run_special and main_loop catch every `next`.
             Err(Unwind::Next) => Err(Error::Runtime("next outside a rule".into())),
+            Err(Unwind::NextFile) => Err(Error::Runtime("nextfile outside a rule".into())),
         }
     }
 
     /// BEGIN, the main loop and END, with `exit` handled as POSIX says:
     /// `exit` in BEGIN or a rule still runs END; `exit` in END stops.
     fn run_inner(&mut self) -> R<()> {
+        if self.vm.is_some() {
+            return self.run_vm();
+        }
         let prog = self.prog;
         let body = (|| -> R<()> {
             for block in &prog.begin {
@@ -1393,6 +1457,31 @@ impl<'p> Interp<'p> {
                 Ok(())
             }
         }
+    }
+
+    fn get_local_slot(&mut self, slot: usize) -> R<Value> {
+        let cell = &mut self.frames.last_mut().unwrap().cells[slot];
+        match cell {
+            Cell::Scalar(v) => Ok(v.clone()),
+            Cell::Array(_) => {
+                let name = self.frames.last().unwrap().params[slot].clone();
+                rt(format!("can't use array {name} in scalar context"))
+            }
+            Cell::Untyped(_) => {
+                *cell = Cell::Scalar(Value::Uninit);
+                Ok(Value::Uninit)
+            }
+        }
+    }
+
+    fn set_local_slot(&mut self, slot: usize, v: Value) -> R<()> {
+        let cell = &mut self.frames.last_mut().unwrap().cells[slot];
+        if let Cell::Array(_) = cell {
+            let name = self.frames.last().unwrap().params[slot].clone();
+            return rt(format!("can't assign to {name}; it's an array name"));
+        }
+        *cell = Cell::Scalar(v);
+        Ok(())
     }
 
     fn get_local(&mut self, slot: usize, name: &str) -> R<Value> {
@@ -2556,6 +2645,848 @@ impl<'p> Interp<'p> {
             }
         }
     }
+
+    // ============================================================ bytecode
+    //
+    // The methods below are the tree walker's operations, opened up so the
+    // bytecode engine in `vm.rs` can call them with values it has already
+    // computed.  They do not change the rules; they only skip the tree walk.
+
+    pub(crate) fn vm_get_local(&mut self, slot: usize) -> R<Value> {
+        // The name is only needed for the error path.  Borrow it from the
+        // frame instead of cloning it on every local read.
+        let name = self.frames.last().unwrap().params[slot].as_str();
+        // get_local needs &mut self, so copy the short name only when the
+        // borrow would overlap.  Parameter names are short; still, avoid
+        // the clone on the common scalar path by reading the cell first.
+        let _ = name;
+        self.get_local_slot(slot)
+    }
+
+    pub(crate) fn vm_set_local(&mut self, slot: usize, v: Value) -> R<()> {
+        self.set_local_slot(slot, v)
+    }
+
+    pub(crate) fn vm_get(&mut self, name: &str) -> R<Value> {
+        if let Some(slot) = self.local_index(name) {
+            return self.get_local(slot, name);
+        }
+        self.get_global(name)
+    }
+
+    pub(crate) fn vm_set(&mut self, name: &str, v: Value) -> R<()> {
+        if let Some(slot) = self.local_index(name) {
+            return self.set_local(slot, name, v);
+        }
+        self.set_global(name, v)
+    }
+
+    pub(crate) fn vm_set_return(&mut self, v: Value) {
+        self.vm_return = Some(v);
+    }
+
+    /// Bind one function argument.  A bare name is passed by the same
+    /// rules as the tree walker; any other argument is a value.
+    pub(crate) fn vm_bind_name(&mut self, name: &str) -> R<Cell> {
+        if let Some(slot) = self.local_index(name) {
+            let frame = self.frames.len() - 1;
+            return Ok(match &self.frames[frame].cells[slot] {
+                Cell::Array(a) => Cell::Array(a.clone()),
+                Cell::Scalar(v) => Cell::Scalar(v.clone()),
+                Cell::Untyped(_) => Cell::Untyped(Some(Link::Local(frame, slot))),
+            });
+        }
+        if name == "NF" {
+            return Ok(Cell::Scalar(Value::Num(self.get_nf()?)));
+        }
+        if let Some(v) = self.special_slot(name) {
+            return Ok(Cell::Scalar(v.clone()));
+        }
+        Ok(
+            match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
+                Some(Var::Array(a)) => Cell::Array(a.clone()),
+                Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
+                None => Cell::Untyped(Some(Link::Global(name.to_string()))),
+            },
+        )
+    }
+
+    pub(crate) fn vm_enter(&mut self, name: &str, mut cells: Vec<Cell>) -> R<()> {
+        let prog = self.prog;
+        let func = prog.function(name).ok_or_else(|| {
+            Unwind::Err(Error::Runtime(format!("calling undefined function {name}")))
+        })?;
+        while cells.len() < func.params.len() {
+            cells.push(Cell::Untyped(None));
+        }
+        // VM calls stay in one Rust frame, so the stack pointer does not
+        // grow.  Stop at the documented depth instead of waiting for memory
+        // to run out.  The tree walker keeps its original stack check.
+        let too_deep = self.frames.len() >= Self::vm_call_limit(self.stack_budget)
+            || self.stack_base.saturating_sub(stack_position()) > self.stack_budget;
+        if too_deep {
+            return rt("function call nesting too deep (runaway recursion?)");
+        }
+        self.frames.push(Frame {
+            params: &func.params,
+            cells,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn vm_leave(&mut self) -> Vec<Cell> {
+        self.frames.pop().map(|f| f.cells).unwrap_or_default()
+    }
+
+    /// How many function frames are active.  The VM records this before a
+    /// slice runs, so an unwind can drop only the frames that slice added.
+    pub(crate) fn vm_frame_len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Drop frames pushed after `base`.  Used when `next`, `exit`, or a
+    /// runtime error leaves a function without a normal return.
+    pub(crate) fn vm_unwind_frames(&mut self, base: usize) {
+        while self.frames.len() > base {
+            self.frames.pop();
+        }
+    }
+
+    /// Current `RS`, copied so a later assignment cannot change it.
+    pub(crate) fn vm_rs(&mut self) -> Rc<[u8]> {
+        self.var_str("RS")
+    }
+
+    pub(crate) fn vm_concat(&self, left: &Value, right: &Value) -> Value {
+        let a = self.to_str(left);
+        let b = self.to_str(right);
+        let mut s = Vec::with_capacity(a.len() + b.len());
+        s.extend_from_slice(&a);
+        s.extend_from_slice(&b);
+        Value::Str(Rc::from(s))
+    }
+
+    pub(crate) fn vm_has_elem(&mut self, arr: &ArrayRef, key: &[u8]) -> bool {
+        arr.borrow().contains(key)
+    }
+
+    /// Slot number for an ordinary global, or `None` for NF and the
+    /// built-in variables that do not live in `slots`.
+    pub(crate) fn vm_slot(&mut self, name: &str) -> Option<usize> {
+        if self.local_index(name).is_some() || name == "NF" || self.special_slot(name).is_some() {
+            return None;
+        }
+        Some(self.slot_of(name))
+    }
+
+    /// The number in an ordinary slot, when that slot already holds a
+    /// plain number.  `None` means the caller should use the general load.
+    pub(crate) fn vm_slot_num(&self, slot: usize) -> Option<f64> {
+        match &self.slots[slot] {
+            Some(Var::Scalar(Value::Num(n))) => Some(*n),
+            // An existing uninitialized scalar is already a scalar and
+            // reads as 0.  An absent slot is still untyped: the general
+            // load must mark it scalar, or a later `x[1]` would succeed.
+            Some(Var::Scalar(Value::Uninit)) => Some(0.0),
+            None => None,
+            _ => None,
+        }
+    }
+
+    /// Store a plain number in an ordinary slot.  Returns false when the
+    /// slot is an array and the caller must raise the usual error.
+    pub(crate) fn vm_set_slot_num(&mut self, slot: usize, n: f64) -> bool {
+        match &self.slots[slot] {
+            Some(Var::Array(_)) => false,
+            Some(Var::Scalar(_)) | None => {
+                self.slots[slot] = Some(Var::Scalar(Value::Num(n)));
+                true
+            }
+        }
+    }
+
+    /// Bind an ordinary global by slot, without hashing its name.
+    pub(crate) fn vm_bind_slot(&mut self, slot: usize, name: &str) -> Cell {
+        match self.slots.get(slot).and_then(|v| v.as_ref()) {
+            Some(Var::Array(a)) => Cell::Array(a.clone()),
+            Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
+            None => Cell::Untyped(Some(Link::Global(name.to_string()))),
+        }
+    }
+
+    /// Read an ordinary global by slot.  The slot was resolved once, so
+    /// this does not hash the name.
+    pub(crate) fn vm_get_slot(&mut self, slot: usize, name: &str) -> R<Value> {
+        match &self.slots[slot] {
+            Some(Var::Scalar(v)) => Ok(v.clone()),
+            Some(Var::Array(_)) => crate::interp::vm_array_scalar(name),
+            None => {
+                self.slots[slot] = Some(Var::Scalar(Value::Uninit));
+                Ok(Value::Uninit)
+            }
+        }
+    }
+
+    pub(crate) fn vm_set_slot(&mut self, slot: usize, name: &str, v: Value) -> R<()> {
+        match &self.slots[slot] {
+            Some(Var::Array(_)) => crate::interp::vm_assign_array(name),
+            Some(Var::Scalar(_)) | None => {
+                self.slots[slot] = Some(Var::Scalar(v));
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn vm_field(&mut self, i: usize) -> R<Value> {
+        self.get_field(i)
+    }
+
+    pub(crate) fn vm_field_num(&mut self, i: usize) -> R<f64> {
+        self.field_num(i)
+    }
+
+    /// `c[$n]++`: build the key in `key_buf`, the same buffer the tree
+    /// walker reuses, and add `delta` to that element.
+    pub(crate) fn vm_inc_field_elem(&mut self, arr: &ArrayRef, field: usize, delta: f64) -> R<f64> {
+        self.key_buf.clear();
+        self.append_field_key(field)?;
+        Ok(arr.borrow_mut().add_number(&self.key_buf, delta))
+    }
+
+    /// True when `slot` is an ordinary global that compares as a number
+    /// without a string conversion.
+    pub(crate) fn vm_slot_is_plain_num(&self, slot: Option<usize>) -> bool {
+        let Some(slot) = slot else {
+            return false;
+        };
+        matches!(
+            &self.slots[slot],
+            Some(Var::Scalar(Value::Num(_))) | Some(Var::Scalar(Value::Uninit)) | None
+        )
+    }
+
+    pub(crate) fn vm_set_field(&mut self, i: usize, v: Value) -> R<()> {
+        self.set_field(i, v)
+    }
+
+    pub(crate) fn vm_field_number(&self, v: &Value) -> R<usize> {
+        self.field_number(v)
+    }
+
+    pub(crate) fn vm_to_str(&self, v: &Value) -> Rc<[u8]> {
+        self.to_str(v)
+    }
+
+    pub(crate) fn vm_convfmt(&self) -> Rc<[u8]> {
+        self.convfmt()
+    }
+
+    pub(crate) fn vm_subsep(&self) -> Rc<[u8]> {
+        self.var_str("SUBSEP")
+    }
+
+    pub(crate) fn vm_array(&mut self, name: &str) -> R<ArrayRef> {
+        self.array(name)
+    }
+
+    /// The array in `slot`, creating it on first use.  The caller has
+    /// already resolved the name to this slot.
+    pub(crate) fn vm_array_slot(&mut self, slot: usize, name: &str) -> R<ArrayRef> {
+        match &self.slots[slot] {
+            Some(Var::Array(a)) => Ok(a.clone()),
+            Some(Var::Scalar(_)) => rt(format!("can't use scalar {name} as array")),
+            None => {
+                let a: ArrayRef = Rc::default();
+                self.slots[slot] = Some(Var::Array(a.clone()));
+                Ok(a)
+            }
+        }
+    }
+
+    /// `array[n]` for a non-negative integer subscript, using the reused
+    /// key buffer instead of allocating the digits.
+    pub(crate) fn vm_elem_arr_index(&mut self, arr: &ArrayRef, n: u64) -> Value {
+        self.key_buf.clear();
+        push_u64(&mut self.key_buf, n);
+        arr.borrow_mut().get_or_create(&self.key_buf).clone()
+    }
+
+    pub(crate) fn vm_arith(&self, op: BinOp, a: f64, b: f64) -> R<f64> {
+        arith(op, a, b)
+    }
+
+    pub(crate) fn vm_length(&self, s: &[u8]) -> f64 {
+        self.length(s)
+    }
+
+    pub(crate) fn vm_record_len(&self) -> f64 {
+        self.length(&self.record)
+    }
+
+    pub(crate) fn vm_length_var(&mut self, name: &str) -> R<f64> {
+        // `length(name)` must not decide an untyped name's kind.
+        match self.array_if_array(name) {
+            Some(Some(arr)) => Ok(arr.borrow().len() as f64),
+            Some(None) => Ok(0.0),
+            None => {
+                let v = self.vm_get(name)?;
+                let s = self.to_str(&v);
+                Ok(self.length(&s))
+            }
+        }
+    }
+
+    pub(crate) fn vm_get_nf(&mut self) -> R<f64> {
+        self.get_nf()
+    }
+
+    pub(crate) fn vm_set_nf(&mut self, v: &Value) -> R<()> {
+        self.set_nf(v)
+    }
+
+    pub(crate) fn vm_get_special(&self, which: u8) -> Value {
+        match which {
+            0 => self.fs.clone(),
+            1 => self.rs.clone(),
+            2 => self.ofs.clone(),
+            3 => self.ors.clone(),
+            4 => self.ofmt.clone(),
+            5 => self.convfmt_v.clone(),
+            6 => self.subsep.clone(),
+            7 => self.nr.clone(),
+            _ => self.fnr.clone(),
+        }
+    }
+
+    pub(crate) fn vm_set_special(&mut self, which: u8, v: Value) {
+        match which {
+            0 => self.fs = v,
+            1 => self.rs = v,
+            2 => self.ofs = v,
+            3 => self.ors = v,
+            4 => self.ofmt = v,
+            5 => self.convfmt_v = v,
+            6 => self.subsep = v,
+            7 => self.nr = v,
+            _ => self.fnr = v,
+        }
+    }
+
+    pub(crate) fn vm_local_array(&mut self, slot: usize) -> R<ArrayRef> {
+        let frame = self.frames.len() - 1;
+        let name = self.frames[frame].params[slot].clone();
+        self.cell_array(frame, slot, &name)
+    }
+
+    pub(crate) fn vm_bind_local(&mut self, slot: usize) -> R<Cell> {
+        let frame = self.frames.len() - 1;
+        Ok(match &self.frames[frame].cells[slot] {
+            Cell::Array(a) => Cell::Array(a.clone()),
+            Cell::Scalar(v) => Cell::Scalar(v.clone()),
+            Cell::Untyped(_) => Cell::Untyped(Some(Link::Local(frame, slot))),
+        })
+    }
+
+    pub(crate) fn vm_length_local(&mut self, slot: usize) -> R<f64> {
+        let frame = self.frames.len() - 1;
+        let name = self.frames[frame].params[slot].clone();
+        match self.array_if_array(&name) {
+            Some(Some(arr)) => Ok(arr.borrow().len() as f64),
+            Some(None) => Ok(0.0),
+            None => {
+                let v = self.get_local_slot(slot)?;
+                let s = self.to_str(&v);
+                Ok(self.length(&s))
+            }
+        }
+    }
+
+    pub(crate) fn vm_sub_local(
+        &mut self,
+        slot: usize,
+        re: &crate::regex::Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let old = self.get_local_slot(slot)?;
+        let text = self.to_str(&old);
+        Ok(
+            match crate::subst::substitute_if_changed(re, repl, &text, false) {
+                Some((out, n)) => {
+                    self.set_local_slot(slot, Value::Str(Rc::from(out)))?;
+                    n as f64
+                }
+                None => 0.0,
+            },
+        )
+    }
+
+    pub(crate) fn vm_sub_local_elem(
+        &mut self,
+        slot: usize,
+        key: &[u8],
+        re: &crate::regex::Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let arr = self.vm_local_array(slot)?;
+        let old = arr.borrow_mut().get_or_create(key).clone();
+        let text = self.to_str(&old);
+        Ok(
+            match crate::subst::substitute_if_changed(re, repl, &text, false) {
+                Some((out, n)) => {
+                    arr.borrow_mut()
+                        .set(&Rc::from(key), Value::Str(Rc::from(out)));
+                    n as f64
+                }
+                None => 0.0,
+            },
+        )
+    }
+
+    pub(crate) fn vm_case(&self, s: &[u8], upper: bool) -> Vec<u8> {
+        charset::change_case(s, upper, self.utf8)
+    }
+
+    pub(crate) fn vm_regex(&mut self, src: &[u8]) -> R<Rc<Regex>> {
+        self.regex(src)
+    }
+
+    pub(crate) fn vm_split_record(&mut self, arr: &ArrayRef, re: &Regex) -> R<f64> {
+        let spans = split_regex_spans(re, &self.record);
+        arr.borrow_mut()
+            .replace_numbered_spans(&self.record, &spans);
+        Ok(spans.len() as f64)
+    }
+
+    pub(crate) fn vm_split(&mut self, arr: &ArrayRef, text: &Value, re: &Regex) -> R<f64> {
+        let text = self.to_str(text);
+        let spans = split_regex_spans(re, &text);
+        arr.borrow_mut().replace_numbered_spans(&text, &spans);
+        Ok(spans.len() as f64)
+    }
+
+    pub(crate) fn vm_sub_record(&mut self, re: &Regex, repl: &[u8]) -> R<f64> {
+        let n = match self.replace_record_inplace(re, repl, false) {
+            Some(n) => n,
+            None => {
+                let text = self.record.clone();
+                match substitute_if_changed(re, repl, &text, false) {
+                    Some((out, n)) => {
+                        self.set_field(0, Value::Str(Rc::from(out)))?;
+                        n
+                    }
+                    None => 0,
+                }
+            }
+        };
+        Ok(n as f64)
+    }
+
+    /// `sub` on an ordinary global whose slot is already known.
+    pub(crate) fn vm_sub_slot(
+        &mut self,
+        slot: usize,
+        name: &str,
+        re: &Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let old = self.vm_get_slot(slot, name)?;
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                self.vm_set_slot(slot, name, Value::Str(Rc::from(out)))?;
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_sub_var(&mut self, name: &str, re: &Regex, repl: &[u8]) -> R<f64> {
+        // A string slot is shared by cloning its `Rc`, which does not copy
+        // the bytes.  A miss then leaves the original value in place.
+        let old = if self.local_index(name).is_some() {
+            self.get_local_slot(self.local_index(name).unwrap())?
+        } else {
+            self.get_global(name)?
+        };
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                if let Some(slot) = self.local_index(name) {
+                    self.set_local_slot(slot, Value::Str(Rc::from(out)))?;
+                } else {
+                    self.set_global(name, Value::Str(Rc::from(out)))?;
+                }
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_sub_elem(
+        &mut self,
+        name: &str,
+        key: &[u8],
+        re: &Regex,
+        repl: &[u8],
+    ) -> R<f64> {
+        let arr = self.array(name)?;
+        let old = arr.borrow_mut().get_or_create(key).clone();
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                arr.borrow_mut()
+                    .set(&Rc::from(key), Value::Str(Rc::from(out)));
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_sub_field(&mut self, i: usize, re: &Regex, repl: &[u8]) -> R<f64> {
+        let old = self.get_field(i)?;
+        let text = self.to_str(&old);
+        Ok(match substitute_if_changed(re, repl, &text, false) {
+            Some((out, n)) => {
+                self.set_field(i, Value::Str(Rc::from(out)))?;
+                n as f64
+            }
+            None => 0.0,
+        })
+    }
+
+    pub(crate) fn vm_print_record(&mut self) -> R<()> {
+        let mut line = self.record.clone();
+        line.extend_from_slice(&self.var_str("ORS"));
+        self.io.write_stdout(&line)?;
+        Ok(())
+    }
+
+    pub(crate) fn vm_utf8(&self) -> bool {
+        self.utf8
+    }
+
+    pub(crate) fn vm_write(&mut self, data: &[u8]) -> R<()> {
+        self.io.write_stdout(data)?;
+        Ok(())
+    }
+
+    pub(crate) fn vm_ofs_ors(&self) -> (Rc<[u8]>, Rc<[u8]>) {
+        (self.var_str("OFS"), self.var_str("ORS"))
+    }
+
+    pub(crate) fn vm_format_print_arg(&self, v: &Value, out: &mut Vec<u8>) {
+        match v {
+            Value::Num(n) => out.extend_from_slice(&num_to_str(*n, &self.var_str("OFMT"))),
+            other => out.extend_from_slice(&other.to_str(b"")),
+        }
+    }
+
+    pub(crate) fn vm_regex_text(&mut self, src: &[u8]) -> R<Rc<Regex>> {
+        self.regex(src)
+    }
+
+    pub(crate) fn vm_match_text(&mut self, text: &[u8], re: &Regex, negate: bool) -> bool {
+        re.is_match(text) != negate
+    }
+
+    pub(crate) fn vm_record_match(&mut self, re: &Regex) -> bool {
+        re.is_match(&self.record)
+    }
+
+    pub(crate) fn vm_substr(&self, s: &[u8], m: f64, n: Option<f64>) -> Value {
+        Value::str(substr(s, m, n, self.utf8))
+    }
+
+    pub(crate) fn vm_index(&self, s: &[u8], t: &[u8]) -> f64 {
+        index_of(s, t, self.utf8) as f64
+    }
+
+    pub(crate) fn vm_split_fs(
+        &mut self,
+        arr: &ArrayRef,
+        text: &Value,
+        fs: Option<&[u8]>,
+    ) -> R<f64> {
+        let text = self.to_str(text);
+        let owned;
+        let sep = match fs {
+            Some(s) => s,
+            None => {
+                owned = self.var_str("FS");
+                owned.as_ref()
+            }
+        };
+        let pieces = self.split_with_fs(&text, sep, false)?;
+        arr.borrow_mut().replace_numbered(&pieces);
+        Ok(pieces.len() as f64)
+    }
+
+    pub(crate) fn vm_match_builtin(&mut self, text: &[u8], re: &Regex) -> R<f64> {
+        let (start, length) = match re.find_at(text, 0) {
+            Some((s, e)) => ((self.length(&text[..s]) + 1.0), self.length(&text[s..e])),
+            None => (0.0, -1.0),
+        };
+        self.set_global("RSTART", Value::Num(start))?;
+        self.set_global("RLENGTH", Value::Num(length))?;
+        Ok(start)
+    }
+
+    pub(crate) fn vm_gsub_record(&mut self, re: &Regex, repl: &[u8]) -> R<f64> {
+        let n = match self.replace_record_inplace(re, repl, true) {
+            Some(n) => n,
+            None => {
+                let text = self.record.clone();
+                match substitute_if_changed(re, repl, &text, true) {
+                    Some((out, n)) => {
+                        self.set_field(0, Value::Str(Rc::from(out)))?;
+                        n
+                    }
+                    None => 0,
+                }
+            }
+        };
+        Ok(n as f64)
+    }
+
+    pub(crate) fn vm_sprintf_values(&self, args: &[Value], convfmt: &[u8]) -> R<Vec<u8>> {
+        let Some(fmt) = args.first() else {
+            return rt("sprintf: no format");
+        };
+        let fmt = self.to_str(fmt);
+        let compiled = crate::format::compile_format(&fmt);
+        let mut out = Vec::new();
+        let mut i = 1usize;
+        crate::format::format_compiled(&mut out, &compiled, convfmt, self.utf8, |_kind| {
+            let v = args.get(i).cloned().unwrap_or(Value::Str(empty()));
+            i += 1;
+            Ok::<Value, Unwind>(v)
+        })?;
+        Ok(out)
+    }
+
+    pub(crate) fn vm_math1(&self, which: u8, x: f64) -> f64 {
+        match which {
+            0 => x.sin(),
+            1 => x.cos(),
+            2 => x.exp(),
+            3 => x.ln(),
+            4 => x.sqrt(),
+            _ => x.trunc(),
+        }
+    }
+
+    pub(crate) fn vm_rand(&mut self) -> f64 {
+        self.rng.random()
+    }
+
+    pub(crate) fn vm_srand(&mut self, seed: Option<f64>) -> f64 {
+        let prev = self.seed;
+        self.seed = match seed {
+            Some(s) => s,
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs() as f64),
+        };
+        self.rng = crate::rand::Random::new(self.seed);
+        prev
+    }
+
+    pub(crate) fn vm_system(&mut self, cmd: &[u8]) -> R<f64> {
+        Ok(self.io.system(cmd)?)
+    }
+
+    pub(crate) fn vm_close(&mut self, name: &[u8]) -> R<f64> {
+        Ok(self.io.close(name)?)
+    }
+
+    pub(crate) fn vm_fflush(&mut self, name: &[u8]) -> R<f64> {
+        if name.is_empty() {
+            Ok(self.io.flush_all()?)
+        } else {
+            Ok(self.io.flush(name)?)
+        }
+    }
+
+    pub(crate) fn vm_output(
+        &mut self,
+        kind: Option<crate::ast::Redirect>,
+        dest: &[u8],
+        data: &[u8],
+    ) -> R<()> {
+        match kind {
+            None => self.io.write_stdout(data)?,
+            Some(kind) => self.io.write_to(kind, dest, data)?,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn vm_exit(&mut self, status: Option<f64>) -> Unwind {
+        if let Some(n) = status {
+            let n = if n.is_finite() { n as i64 } else { 0 };
+            self.exit_code = (n & 0xFF) as i32;
+        }
+        Unwind::Exit
+    }
+
+    /// `getline` after the source and target have already been evaluated.
+    pub(crate) fn vm_getline(
+        &mut self,
+        kind: crate::ast::GetlineKind,
+        source: Option<&[u8]>,
+        target: Option<VmPlace>,
+        rs: Option<&[u8]>,
+    ) -> R<f64> {
+        // File and command forms pass the `RS` captured before their
+        // source and target.  Simple `getline` still reads the current `RS`.
+        let rs: Rc<[u8]> = match rs {
+            Some(rs) => Rc::from(rs),
+            None => self.var_str("RS"),
+        };
+        let rec = match kind {
+            crate::ast::GetlineKind::Simple => {
+                if target.is_none() {
+                    if !self.next_main_record()? {
+                        return Ok(0.0);
+                    }
+                    self.bump("NR");
+                    self.bump("FNR");
+                    self.note_record();
+                    return Ok(1.0);
+                }
+                let mut buf = Vec::new();
+                if !self.read_main(&mut buf)? {
+                    return Ok(0.0);
+                }
+                self.bump("NR");
+                self.bump("FNR");
+                buf
+            }
+            crate::ast::GetlineKind::File | crate::ast::GetlineKind::Cmd => {
+                let name = source.unwrap_or(b"");
+                let re = self.rs_regex(&rs)?;
+                let find = |t: &[u8], p: usize, c: &mut Transcoding| {
+                    re.as_deref().and_then(|r| Finder::cached(r, t, c).find(p))
+                };
+                let finder: Option<RegexFinder> = re.is_some().then_some(&find);
+                let got = if kind == crate::ast::GetlineKind::File {
+                    match self.io.input_file(name)? {
+                        None => return Ok(-1.0),
+                        Some(reader) => reader.read_record(&rs, finder)?,
+                    }
+                } else {
+                    self.io.input_cmd(name)?.read_record(&rs, finder)?
+                };
+                match got {
+                    None => return Ok(0.0),
+                    Some(r) => r.to_vec(),
+                }
+            }
+        };
+        match target {
+            None => self.set_record(&rec),
+            Some(place) => self.set_vm_place(place, Value::strnum(&rec))?,
+        }
+        Ok(1.0)
+    }
+
+    fn set_vm_place(&mut self, place: VmPlace, v: Value) -> R<()> {
+        match place {
+            VmPlace::Global(slot, name) => self.vm_set_slot(slot, &name, v),
+            VmPlace::Named(name) => self.vm_set(&name, v),
+            VmPlace::Local(slot) => self.vm_set_local(slot, v),
+            VmPlace::Field(i) => self.set_field(i, v),
+            VmPlace::Elem(arr, key) => {
+                arr.borrow_mut().set(&key, v);
+                Ok(())
+            }
+            VmPlace::Nf => self.set_nf(&v),
+        }
+    }
+
+    /// Run the compiled program.  The record loop is the same as the tree
+    /// walker's; only the actions are bytecode.
+    fn run_vm(&mut self) -> R<()> {
+        let compiled = self.vm.clone().expect("vm");
+        // One runner for actions and one for patterns.  A runner per rule
+        // would copy every global once per rule before BEGIN ran.
+        let mut runner = crate::vm::Runner::new(self, &compiled);
+        let mut pattern_runner = crate::vm::Runner::new(self, &compiled);
+        let body = (|| -> R<()> {
+            for chunk in &compiled.begin {
+                match crate::vm::run_chunk(self, &compiled, chunk) {
+                    Err(Unwind::Next) => {
+                        return rt("next called from a function in BEGIN");
+                    }
+                    other => other?,
+                }
+            }
+            if !compiled.rules.is_empty() || !compiled.end.is_empty() {
+                while self.next_main_record()? {
+                    self.bump("NR");
+                    self.bump("FNR");
+                    self.note_record();
+                    match self.run_vm_rules(&compiled, &mut runner, &mut pattern_runner) {
+                        Ok(()) | Err(Unwind::Next) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Ok(())
+        })();
+        match body {
+            Ok(()) | Err(Unwind::Exit) => {}
+            Err(e) => return Err(e),
+        }
+        for chunk in &compiled.end {
+            match crate::vm::run_chunk(self, &compiled, chunk) {
+                Err(Unwind::Next) => return rt("next called from a function in END"),
+                other => other?,
+            }
+        }
+        Ok(())
+    }
+
+    fn run_vm_rules(
+        &mut self,
+        compiled: &crate::vm::Compiled,
+        runner: &mut crate::vm::Runner,
+        pattern_runner: &mut crate::vm::Runner,
+    ) -> R<()> {
+        for (i, rule) in compiled.rules.iter().enumerate() {
+            let selected = match (&rule.pattern, &rule.end) {
+                (Some(start), Some(end)) => {
+                    if !self.range_open[i] && !pattern_runner.run_cond(self, compiled, start)? {
+                        false
+                    } else {
+                        self.range_open[i] = !pattern_runner.run_cond(self, compiled, end)?;
+                        true
+                    }
+                }
+                (Some(p), None) => pattern_runner.run_cond(self, compiled, p)?,
+                (None, _) => true,
+            };
+            if !selected {
+                continue;
+            }
+            match &rule.action {
+                None => {
+                    let mut line = self.record.to_vec();
+                    line.extend_from_slice(&self.var_str("ORS"));
+                    self.io.write_stdout(&line)?;
+                }
+                Some(chunk) => match runner.run(self, compiled, chunk) {
+                    Ok(()) => {}
+                    Err(Unwind::Next) => return Err(Unwind::Next),
+                    Err(Unwind::NextFile) => {
+                        self.skip_file();
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Overwrite non-overlapping occurrences of `lit` with `repl` (same
@@ -2615,6 +3546,21 @@ fn append_i128(out: &mut Vec<u8>, n: i128) {
     }
     if neg {
         out.push(b'-');
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+fn push_u64(out: &mut Vec<u8>, mut n: u64) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
     }
     out.extend_from_slice(&buf[i..]);
 }

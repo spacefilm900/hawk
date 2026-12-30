@@ -49,7 +49,8 @@ The current version on the `enhancements` branch is 1.2.1.
 | `src/main.rs` | The executable: hands the command line to the library |
 | `src/lib.rs` | The library root; declares the modules |
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, recursive-descent parser, syntax tree |
-| `src/interp.rs` | Tree-walking interpreter |
+| `src/interp.rs` | Tree-walking interpreter, still available with `HAWK_VM=0` |
+| `src/vm.rs`, `src/vm/` | Default bytecode engine |
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
@@ -91,6 +92,8 @@ for regenerating tables.
 
 ```sh
 make check                     # the single command: every suite, then a summary
+python3 tools/speed.py --runs 9   # timings against gawk 5.3.2 and hawk 08ccc6e
+python3 tools/vm_fuzz.py --count 5000 --require-vm  # walker and VM on random programs
 tools/check.sh                 # the same, invoked directly
 tools/regress.sh               # the same suites; stops on the first failure
 cargo test                     # Rust unit and integration tests only
