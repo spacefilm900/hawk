@@ -665,7 +665,7 @@ parsed its format string on every record.
 
 Each change below kept the output identical to the previous binary (the
 benchmark refuses a time when the awks disagree, and the corpus is the
-real check). Times are the best of 3 on this machine, 500,000 lines,
+real check). Times are the best of 3, 500,000 lines,
 `LC_ALL=C`, seconds. The "before" column is hawk at the v1.1 tag; mawk
 and gawk are on the same box. Absolute times will differ elsewhere; the
 ratios are the point.

@@ -65,23 +65,21 @@ Nothing is deferred at present.
 `make check` passes every suite. [HANDOVER.md](HANDOVER.md) lists the exact
 figures.
 
-Times from `tools/bench.py` (500,000 lines, best of 3, seconds) on this
-machine, with the bytecode engine as the default. Times will differ
-elsewhere; the comparison between columns is the point. gawk is 5.3.2
-with its default matcher, not `--posix`. gawk 5.4.1 was not installed
-for this refresh. The earlier README table, measured on another machine
-with the tree walker, is not repeated here.
+Times from `tools/bench.py` (500,000 lines, best of 3, `LC_ALL=C`, seconds),
+with the bytecode engine as the default. The environment is Linux x86_64.
+Times will differ elsewhere; the comparison between columns is the point.
+gawk is 5.3.2 with its default matcher, not `--posix`.
 
 | program | hawk | mawk | gawk 5.3.2 |
 |---|---:|---:|---:|
-| field sum | 0.07 | 0.10 | 0.11 |
-| regex filter | 0.07 | 0.09 | 0.09 |
-| gsub | 0.09 | 0.06 | 0.26 |
-| regex FS + arrays | 0.12 | 0.09 | 0.16 |
-| printf | 0.49 | 0.27 | 0.46 |
+| field sum | 0.06 | 0.06 | 0.09 |
+| regex filter | 0.06 | 0.07 | 0.07 |
+| gsub | 0.07 | 0.06 | 0.25 |
+| regex FS + arrays | 0.09 | 0.09 | 0.14 |
+| printf | 0.26 | 0.28 | 0.43 |
 
 UTF-8 mode (`--locale C.UTF-8`) on the same ASCII input: hawk field sum
-0.06, regex filter 0.06, gsub 0.08, regex FS 0.12, printf 0.50. The
+0.06, regex filter 0.06, gsub 0.08, regex FS 0.09, printf 0.26. The
 Shakespeare figures are a separate measurement from `tools/speed.py`
 (median of 9, `LC_ALL=C`): hawk 0.66 s on the body, gawk 5.3.2 with its
 default matcher 0.77 s. DESIGN.md, "Performance", records the

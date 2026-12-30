@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time hawk against gawk 5.3.2 and the other awks on this machine.
+"""Time hawk against gawk 5.3.2 and the other installed awks.
 
 usage:
   tools/speed.py [--runs N] [--hawk PATH] [--baseline PATH]
@@ -36,7 +36,10 @@ FILE_PROGRAMS = [
     # Quadratic concatenation.  20,000 lines is enough to time it without
     # making the harness take many minutes.
     ("string building", '{ s = s $1 } END { print length(s) }'),
+    ("printf", '{ printf "%5.2f %d %s\\n", $3, $2, $1 }'),
 ]
+# Same shape as tools/bench.py.  -F has to precede the program.
+REGEX_FS = ["-F", "[ ]+", "{ c[$1]++ } END { for (k in c) t += c[k]; print t }"]
 CALLS = "function f(x) { return x + 1 } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
 # A real call: the body is not a single return, so the VM cannot inline it.
 CALLS_REAL = "function f(x, y) { y = x + 1; return y } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
@@ -208,7 +211,16 @@ def main():
         os.replace(tmp, small)
     for name, program in FILE_PROGRAMS:
         path = small if name == "string building" else data
+        # printf writes one line per record; 20,000 lines keeps the harness short.
+        if name == "printf":
+            path = small
         rows.append((name, lambda cmd, program=program, path=path: cmd + [program, path]))
+    rows.append(
+        (
+            "regex FS + arrays",
+            lambda cmd, path=data: cmd + REGEX_FS + [path],
+        )
+    )
 
     print()
     print(f"{'workload':22} {'awk':14} {'median':>8} {'min':>8} {'ratio':>8}  runs")

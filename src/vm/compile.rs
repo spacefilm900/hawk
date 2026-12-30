@@ -821,20 +821,46 @@ impl<'a> Compiler<'a> {
                     Ok(true)
                 }
                 Expr::Index(name, subs) => {
-                    self.index_key(subs)?;
-                    if let Some(array) = self.local(name) {
-                        self.emit(Op::IncElemLocal {
-                            array,
-                            incr: *incr,
-                            prefix: false,
-                        });
+                    if let [Expr::Field(index)] = subs.as_slice()
+                        && let Expr::Num(n) = index.as_ref()
+                        && n.is_finite()
+                        && *n >= 1.0
+                        && *n == n.trunc()
+                        && *n <= u32::MAX as f64
+                    {
+                        let field = *n as u32;
+                        if let Some(array) = self.local(name) {
+                            self.emit(Op::IncElemFieldLocal {
+                                array,
+                                field,
+                                incr: *incr,
+                                prefix: false,
+                            });
+                        } else {
+                            let array = self.global(name);
+                            self.emit(Op::IncElemFieldGlobal {
+                                array,
+                                field,
+                                incr: *incr,
+                                prefix: false,
+                            });
+                        }
                     } else {
-                        let array = self.global(name);
-                        self.emit(Op::IncElemGlobal {
-                            array,
-                            incr: *incr,
-                            prefix: false,
-                        });
+                        self.index_key(subs)?;
+                        if let Some(array) = self.local(name) {
+                            self.emit(Op::IncElemLocal {
+                                array,
+                                incr: *incr,
+                                prefix: false,
+                            });
+                        } else {
+                            let array = self.global(name);
+                            self.emit(Op::IncElemGlobal {
+                                array,
+                                incr: *incr,
+                                prefix: false,
+                            });
+                        }
                     }
                     self.emit(Op::Pop);
                     Ok(true)
@@ -1011,6 +1037,34 @@ impl<'a> Compiler<'a> {
     fn incdec(&mut self, incr: bool, prefix: bool, target: &Expr) -> Result<(), Fallback> {
         match target {
             Expr::Index(name, subs) => {
+                // `c[$1]++` is the regex-FS benchmark.  Use the field text
+                // as the key without building a value first.
+                if let [Expr::Field(index)] = subs.as_slice()
+                    && let Expr::Num(n) = index.as_ref()
+                    && n.is_finite()
+                    && *n >= 1.0
+                    && *n == n.trunc()
+                    && *n <= u32::MAX as f64
+                {
+                    let field = *n as u32;
+                    if let Some(array) = self.local(name) {
+                        self.emit(Op::IncElemFieldLocal {
+                            array,
+                            field,
+                            incr,
+                            prefix,
+                        });
+                    } else {
+                        let array = self.global(name);
+                        self.emit(Op::IncElemFieldGlobal {
+                            array,
+                            field,
+                            incr,
+                            prefix,
+                        });
+                    }
+                    return Ok(());
+                }
                 self.index_key(subs)?;
                 if let Some(array) = self.local(name) {
                     self.emit(Op::IncElemLocal {

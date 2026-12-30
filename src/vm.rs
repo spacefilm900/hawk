@@ -129,6 +129,19 @@ pub enum Op {
         incr: bool,
         prefix: bool,
     },
+    /// `c[$n]++` with a constant field index.  The key is the field text.
+    IncElemFieldGlobal {
+        array: u16,
+        field: u32,
+        incr: bool,
+        prefix: bool,
+    },
+    IncElemFieldLocal {
+        array: u16,
+        field: u32,
+        incr: bool,
+        prefix: bool,
+    },
     IncElemLocal {
         array: u16,
         incr: bool,

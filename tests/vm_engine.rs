@@ -475,6 +475,40 @@ fn regression_printf_snapshots_convfmt_before_format() {
 }
 
 #[test]
+fn regression_pipe_output_precedes_later_file_write() {
+    // Closing outputs in hash order used to make this race.
+    let dir = std::env::temp_dir().join(format!("hawk-pipe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let prog =
+        "BEGIN { printf \"%s\\n\", \"pipe\" | \"cat >> out2\" }\n{ print \"file\" >> \"out2\" }";
+    for vm in ["0", "1"] {
+        let _ = std::fs::remove_file(dir.join("out2"));
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hawk"))
+            .arg(prog)
+            .current_dir(&dir)
+            .env("HAWK_VM", vm)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(b"a\n").unwrap();
+        assert!(child.wait().unwrap().success());
+        let text = std::fs::read_to_string(dir.join("out2")).unwrap();
+        assert_eq!(text, "pipe\nfile\n", "HAWK_VM={vm}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regression_printf_inside_printf_argument() {
+    same(
+        &["function f() { printf \"%s\\n\", 4 } BEGIN { printf \"%s\\n\", f() }"],
+        "",
+    );
+}
+
+#[test]
 fn regression_getline_creates_array_element_at_eof() {
     same(
         &["BEGIN { getline a[1] < \"/dev/null\"; print (1 in a), a[1] }"],

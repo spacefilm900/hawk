@@ -95,6 +95,10 @@ struct Vm {
     print_ors: Rc<[u8]>,
     print_line: Vec<u8>,
     functions: Vec<Rc<FunctionChunk>>,
+    /// Last printf/sprintf format and its parse.  A constant format is
+    /// reused on every record.
+    fmt_text: Vec<u8>,
+    fmt_compiled: Rc<crate::format::CompiledFormat>,
 }
 
 impl Vm {
@@ -128,6 +132,8 @@ impl Vm {
             print_ors: Rc::from(&b"\n"[..]),
             print_line: Vec::new(),
             functions: compiled.functions.clone(),
+            fmt_text: Vec::new(),
+            fmt_compiled: Rc::new(crate::format::CompiledFormat::default()),
         }
     }
 
@@ -412,6 +418,30 @@ impl Vm {
                     let key = key_bytes(interp, &key);
                     let arr = interp.vm_local_array(*i as usize)?;
                     arr.borrow_mut().remove(&key);
+                }
+                Op::IncElemFieldGlobal {
+                    array,
+                    field,
+                    incr,
+                    prefix,
+                } => {
+                    let arr = self.global_array(interp, *array)?;
+                    let delta = if *incr { 1.0 } else { -1.0 };
+                    let old = interp.vm_inc_field_elem(&arr, *field as usize, delta)?;
+                    let n = if *prefix { old + delta } else { old };
+                    self.stack.push(Value::Num(n));
+                }
+                Op::IncElemFieldLocal {
+                    array,
+                    field,
+                    incr,
+                    prefix,
+                } => {
+                    let arr = interp.vm_local_array(*array as usize)?;
+                    let delta = if *incr { 1.0 } else { -1.0 };
+                    let old = interp.vm_inc_field_elem(&arr, *field as usize, delta)?;
+                    let n = if *prefix { old + delta } else { old };
+                    self.stack.push(Value::Num(n));
                 }
                 Op::IncElemGlobal {
                     array,
@@ -1201,21 +1231,38 @@ impl Vm {
         self.run_depth(interp, compiled, &parts[0], depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
-        let compiled_fmt = crate::format::compile_format(&fmt);
-        let mut out = Vec::new();
+        if self.fmt_text.as_slice() != fmt.as_ref() {
+            self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
+            self.fmt_text.clear();
+            self.fmt_text.extend_from_slice(&fmt);
+        }
+        let mut out = std::mem::take(&mut self.print_line);
+        out.clear();
         let mut next = 1usize;
         let utf8 = interp.vm_utf8();
-        crate::format::format_compiled(&mut out, &compiled_fmt, &convfmt, utf8, |_kind| {
-            let value = if next < parts.len() {
-                self.run_depth(interp, compiled, &parts[next], depth)?;
-                next += 1;
-                self.stack.pop().expect("printf arg")
-            } else {
-                next += 1;
-                Value::Str(crate::value::empty())
-            };
-            Ok::<Value, crate::interp::Unwind>(value)
-        })?;
+        // Hold the parse: an argument may call printf again and replace
+        // the cache.  Cloning the Rc does not copy the pieces.
+        let compiled_fmt = Rc::clone(&self.fmt_compiled);
+        let formatted =
+            crate::format::format_compiled(&mut out, &compiled_fmt, &convfmt, utf8, |kind| {
+                let value = if next < parts.len() {
+                    let part = &parts[next];
+                    next += 1;
+                    if matches!(kind, crate::format::FmtArg::Number)
+                        && let [Op::FieldN(n)] = part.as_slice()
+                    {
+                        Value::Num(interp.vm_field_num(*n as usize)?)
+                    } else {
+                        self.run_depth(interp, compiled, part, depth)?;
+                        self.stack.pop().expect("printf arg")
+                    }
+                } else {
+                    next += 1;
+                    Value::Str(crate::value::empty())
+                };
+                Ok::<Value, crate::interp::Unwind>(value)
+            });
+        formatted?;
         while next < parts.len() {
             self.run_depth(interp, compiled, &parts[next], depth)?;
             self.stack.pop();

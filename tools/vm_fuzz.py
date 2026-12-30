@@ -47,6 +47,8 @@ class Gen:
         self.loops = 0
         self.loop_id = 0
         self.files = ["out1", "out2"]
+        self.called = False
+        self.func_index = 0
 
     def pick(self, xs):
         return self.rng.choice(xs)
@@ -122,14 +124,15 @@ class Gen:
         if kind == 2:
             return self.scalar_name()
         if kind == 3:
-            return f"${self.expr(depth - 1)}"
+            return f"${self.side(depth - 1)}"
         if kind == 4:
-            return f"{self.array_name()}[{self.expr(depth - 1)}]"
+            # Side effects inside the subscript.
+            return f"{self.array_name()}[{self.side(depth - 1)}]"
         if kind == 5:
             op = self.pick(["=", "+=", "-=", "*=", "/="])
             return f"({self.lvalue()} {op} {self.expr(depth - 1)})"
         if kind == 6:
-            op = self.pick(["+", "-", "*", "/", "%"])
+            op = self.pick(["+", "-", "*", "/", "%", "^"])
             return f"({self.expr(depth - 1)} {op} {self.expr(depth - 1)})"
         if kind == 7:
             op = self.pick(["<", "<=", "==", "!=", ">", ">="])
@@ -260,24 +263,37 @@ class Gen:
         return self.num()
 
     def call(self, depth: int) -> str:
-        # Function bodies recurse only through the bounded tail call.
-        # BEGIN and rules may nest calls.
-        if self.in_func or not self.funcs:
+        # Inside a function, call only a later function so the call graph
+        # stays acyclic.  Recursion itself is the bounded tail call.
+        choices = self.funcs
+        if self.in_func:
+            choices = [f for f in self.funcs if f[0] > self.funcs[self.func_index][0]]
+        if not choices:
             return self.expr(max(depth - 1, 0))
-        name, scalars, arrays = self.pick(self.funcs)
+        name, scalars, arrays = self.pick(choices)
+        self.called = True
         args = []
         for p in scalars:
             if p == "_d":
                 args.append("0")
+            elif self.maybe(0.15):
+                # Missing argument.
+                break
+            elif self.maybe(0.05):
+                # Array or untyped name where a scalar is expected.
+                args.append(self.array_name() if self.maybe() else "zz")
+            elif depth > 1 and self.maybe(0.35):
+                args.append(self.call(depth - 1))
             elif self.maybe(0.7):
                 args.append(self.expr(depth - 1))
             else:
                 args.append(p)
         for arr in arrays:
+            if self.maybe(0.1):
+                break
             args.append(arr if self.maybe(0.5) else self.array_name())
-        # Nested call as an argument, still bounded by expression depth.
-        if depth > 1 and self.funcs and self.maybe(0.3):
-            args.append(self.expr(1))
+        if self.maybe(0.15):
+            args.append(self.expr(1))  # extra argument
         return f"{name}({', '.join(args)})"
 
     def getline(self) -> str:
@@ -292,20 +308,30 @@ class Gen:
         if form == 3:
             return f'(getline {self.array_name()}[1] < "{path}")'
         if form == 4:
-            return f'(getline {self.scalar_name()} < "{path}")'
+            return f'(getline {self.scalar_name()} < (("input.txt") (n = n)))'
         return f'(("echo hi") | getline {self.scalar_name()})'
 
     def redirect(self) -> str:
         if self.maybe(0.7):
             return ""
         path = self.pick(self.files)
-        dest = f'"{path}"'
+        if self.maybe(0.25):
+            dest = f'(("{path}") (n = n))'
+            # Keep a valid filename: the side effect is in a subscript-free concat
+            # only when it yields the same name.  Use a plain name plus a pipe.
+            dest = f'"{path}"'
+        else:
+            dest = f'"{path}"'
+        if self.maybe(0.2):
+            # A separate file: piping into a file the program also writes
+            # races with that write, and the two engines can disagree.
+            return ' | "cat >> pipe1"'
         return self.pick([f" > {dest}", f" >> {dest}"])
 
     def stmt(self, depth: int) -> str:
         kind = self.rng.randrange(18)
         if kind == 0:
-            return self.fast_path()
+            return f"print ({self.expr(2)})"
         if kind == 1:
             n = self.rng.randrange(0, 3)
             args = ", ".join(self.side(2) for _ in range(n))
@@ -317,8 +343,8 @@ class Gen:
         if kind == 3:
             body = self.stmt(depth - 1)
             if self.maybe():
-                return f"if ({self.expr(2)}) {body}"
-            return f"if ({self.expr(2)}) {body}; else {self.stmt(depth - 1)}"
+                return f"if ({self.expr(2)}) {{ {body} }}"
+            return f"if ({self.expr(2)}) {{ {body} }} else {{ {self.stmt(depth - 1)} }}"
         if kind == 4:
             return self.loop("while", depth)
         if kind == 5:
@@ -350,7 +376,7 @@ class Gen:
             return "next"
         if kind == 13 and self.in_rule and not self.in_func:
             return "nextfile"
-        if kind == 14:
+        if kind == 14 and self.maybe(0.08):
             if self.maybe(0.7):
                 return "exit"
             return f"exit {self.side(1)}"
@@ -396,10 +422,11 @@ class Gen:
         self.loops += 1
         body = self.block(depth - 1)
         self.loops -= 1
+        # Increment in the condition so `continue` cannot skip it and hang.
         if kind == "while":
-            return f"{idx} = 0; while ({idx} < 3) {{ {body}; {idx}++ }}"
+            return f"{idx} = 0; while (({idx}++) < 3) {body}"
         if kind == "do":
-            return f"{idx} = 0; do {{ {body}; {idx}++ }} while ({idx} < 2)"
+            return f"{idx} = 0; do {body} while (({idx}++) < 2)"
         return f"for ({idx} = 0; {idx} < 3; {idx}++) {body}"
 
     def block(self, depth: int) -> str:
@@ -412,6 +439,7 @@ class Gen:
         scalars = self.pick([["p", "_d"], ["p", "q", "_d"]])
         arrays = ["arr"] if self.maybe(0.6) else []
         self.funcs.append((name, scalars, arrays))
+        self.func_index = len(self.funcs) - 1
         saved = (self.params, self.array_params, self.in_func)
         self.params = scalars
         self.array_params = arrays
@@ -433,24 +461,43 @@ class Gen:
 
     def program(self) -> str:
         parts = []
-        for _ in range(self.rng.randrange(1, 3)):
+        for _ in range(self.rng.randrange(2, 4)):
             parts.append(self.function())
-        if self.maybe(0.85):
-            parts.append("BEGIN " + self.block(2))
-        if self.maybe(0.55):
+        # Most programs call a function from BEGIN, including a nested call.
+        stmts = []
+        nstmt = self.rng.randrange(5, 12)
+        if self.maybe(0.75) and self.funcs:
+            stmts.append(f"print ({self.call(2)})")
+        while len(stmts) < nstmt:
+            stmts.append(self.stmt(2))
+        # Shapes that the pre-review engine got wrong, so a run is likely
+        # to observe them: untyped numeric read, sub target side effect,
+        # and a printf format that changes CONVFMT.
+        if self.maybe(0.15):
+            stmts.append('print (zzq == 0); zzq[1] = 7; print zzq[1]')
+        if self.maybe(0.15):
+            stmts.append('CONVFMT = "%.3f"; A["%.1f"] = "a"; sub(/a/, 1.234, A[CONVFMT = "%.1f"]); print A["%.1f"]')
+        if self.maybe(0.15):
+            stmts.append('CONVFMT = "%.3f"; printf ((CONVFMT = "%.1f") ? "%s\\n" : ""), 1.234')
+        parts.append("BEGIN { " + "; ".join(stmts) + " }")
+        if self.maybe(0.45):
             self.in_rule = True
-            if self.maybe(0.35):
-                parts.append(self.block(2))
-            elif self.maybe(0.5):
-                parts.append(f"{self.expr(2)} {self.block(2)}")
-            elif self.maybe(0.5):
-                parts.append(f"/a|x|1/ {self.block(1)}")
+            if self.maybe(0.5):
+                parts.append("{ " + self.stmt(1) + " }")
             else:
-                parts.append(f"NR == 1, NR == 2 {self.block(1)}")
+                parts.append("/a|x|1/ { " + self.stmt(1) + " }")
             self.in_rule = False
-        if self.maybe(0.25):
-            parts.append("END " + self.block(1))
+        parts.append(self.dump())
         return "\n".join(parts)
+
+    def dump(self) -> str:
+        lines = ['END {']
+        for name in self.vars + ["w", "k"]:
+            lines.append(f'  print "{name}", {name}')
+        for arr in self.arrays:
+            lines.append(f'  for (_k in {arr}) print "{arr}", _k, {arr}[_k]')
+        lines.append("}")
+        return "\n".join(lines)
 
 
 def inputs(utf8: bool) -> list[str]:
@@ -477,7 +524,7 @@ def run(hawk, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
     except subprocess.TimeoutExpired:
         return None
     files = {}
-    for name in ("out1", "out2", "input.txt"):
+    for name in ("out1", "out2", "pipe1", "input.txt"):
         path = os.path.join(cwd, name)
         if os.path.exists(path):
             with open(path, "rb") as f:
@@ -505,6 +552,8 @@ def main() -> int:
     runtime_errors = 0
     syntax_skips = 0
     hang_skips = 0
+    called = 0
+    output_bytes = 0
     ran = 0
     attempts = 0
     root = tempfile.mkdtemp(prefix="hawk-fuzz-")
@@ -559,6 +608,10 @@ def main() -> int:
             else:
                 if walk[2] != 0:
                     runtime_errors += 1
+                begin = prog.split("BEGIN", 1)[-1]
+                if "f0(" in begin or "f1(" in begin or "f2(" in begin:
+                    called += 1
+                output_bytes += len(walk[0])
             ran += 1
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -566,7 +619,9 @@ def main() -> int:
     print(
         f"ran {ran} distinct programs, mismatches {mismatches}, fallbacks {fallbacks}, "
         f"runtime errors {runtime_errors} ({share:.1%}), syntax skips {syntax_skips}, "
-        f"hang skips {hang_skips}, locale {opts.locale}, seed {opts.seed}"
+        f"hang skips {hang_skips}, calls {called} ({(called / ran) if ran else 0:.1%}), "
+        f"avg stdout {((output_bytes / ran) if ran else 0):.0f} bytes, "
+        f"locale {opts.locale}, seed {opts.seed}"
     )
     if ran < opts.count:
         print(f"only {ran} programs ran, wanted {opts.count}", file=sys.stderr)

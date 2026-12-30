@@ -2826,6 +2826,14 @@ impl<'p> Interp<'p> {
         self.field_num(i)
     }
 
+    /// `c[$n]++`: build the key in `key_buf`, the same buffer the tree
+    /// walker reuses, and add `delta` to that element.
+    pub(crate) fn vm_inc_field_elem(&mut self, arr: &ArrayRef, field: usize, delta: f64) -> R<f64> {
+        self.key_buf.clear();
+        self.append_field_key(field)?;
+        Ok(arr.borrow_mut().add_number(&self.key_buf, delta))
+    }
+
     /// True when `slot` is an ordinary global that compares as a number
     /// without a string conversion.
     pub(crate) fn vm_slot_is_plain_num(&self, slot: Option<usize>) -> bool {
