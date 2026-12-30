@@ -49,7 +49,8 @@ The current version on the `enhancements` branch is 1.2.1.
 | `src/main.rs` | The executable: hands the command line to the library |
 | `src/lib.rs` | The library root; declares the modules |
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, recursive-descent parser, syntax tree |
-| `src/interp.rs` | Tree-walking interpreter |
+| `src/interp.rs` | Tree-walking interpreter, still available with `HAWK_VM=0` |
+| `src/vm.rs`, `src/vm/` | Default bytecode engine |
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |

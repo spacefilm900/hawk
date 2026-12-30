@@ -1,13 +1,13 @@
 //! A bytecode engine for a slice of AWK.
 //!
-//! The tree walker in `interp.rs` stays the default.  When `HAWK_VM` is
-//! set, hawk tries to compile the parsed program into the instructions
-//! below.  If any construct is outside this slice, compilation fails and
-//! the tree walker runs the program unchanged.
+//! The bytecode engine is the default.  `HAWK_VM=0` selects the tree
+//! walker in `interp.rs`.  hawk tries to compile the parsed program into
+//! the instructions below.  If any construct is outside the compiled
+//! language, compilation fails and the tree walker runs the program
+//! unchanged.
 //!
-//! Stage 2 covers expressions, control statements, arrays, the builtins
-//! `length`, `split`, `tolower`, `toupper` and `sub`, and user functions.
-//! `~`, `getline`, redirections, `next` and `exit` still fall back.
+//! The compiled language covers patterns, expressions, statements,
+//! builtins, `getline`, redirections, `next`, `nextfile` and `exit`.
 //!
 //! Names are resolved when the program is compiled: a global becomes an
 //! index in a program-wide table, and a function parameter becomes a
@@ -229,6 +229,89 @@ pub enum Op {
     CaptureSubsep,
     ConcatKey,
     ReleaseSubsep,
+    /// `$0 ~ /re/` or a regex used as a value.  Pushes 1 or 0.
+    RecordMatch {
+        regex: u16,
+        negate: bool,
+    },
+    /// Left text and regex text are on the stack.  Regex was evaluated first.
+    MatchOp {
+        negate: bool,
+    },
+    Substr {
+        three: bool,
+    },
+    Index,
+    SplitFs {
+        array: u16,
+        local: bool,
+        has_sep: bool,
+    },
+    MatchBuiltin,
+    Sprintf(Vec<Vec<Op>>),
+    Math1(u8),
+    Atan2,
+    Rand,
+    Srand {
+        has_seed: bool,
+    },
+    System,
+    Close,
+    Fflush {
+        has_name: bool,
+    },
+    /// Dynamic or literal pattern already compiled to a regex value on the stack
+    /// is not used; the regex source string is on the stack.
+    SubDyn {
+        global: bool,
+    },
+    /// Pattern, replacement, field index and field text are on the stack.
+    SubDynField {
+        global: bool,
+    },
+    /// Pattern, replacement, key and element text are on the stack.
+    SubDynElem {
+        global: bool,
+    },
+    GsubRecord {
+        regex: u16,
+    },
+    SubStoreGlobal(u16),
+    SubStoreLocal(u16),
+    SubStoreField,
+    SubStoreField0,
+    LoadFieldKeep,
+    LoadElemKeepGlobal(u16),
+    LoadElemKeepLocal(u16),
+    SubStoreElemGlobal(u16),
+    SubStoreElemLocal(u16),
+    PrintFlush,
+    /// Empty the print buffer.  A bare `printf` writes nothing.
+    PrintBare,
+    Getline {
+        kind: u8,
+        target: GetlineTarget,
+    },
+    PrintWrite {
+        kind: u8,
+    },
+    Next,
+    NextFile,
+    Exit {
+        has_status: bool,
+    },
+    CallUndefined(u16),
+}
+
+/// Where a compiled `getline` stores its record.
+#[derive(Clone, Debug)]
+pub enum GetlineTarget {
+    None,
+    Global(u16),
+    Local(u16),
+    Field,
+    ElemGlobal(u16),
+    ElemLocal(u16),
 }
 
 /// One name the compiled program uses as a global.
@@ -255,7 +338,7 @@ pub struct Chunk {
 #[derive(Clone, Debug)]
 pub struct Compiled {
     pub begin: Vec<Chunk>,
-    pub rules: Vec<Chunk>,
+    pub rules: Vec<CompiledRule>,
     pub end: Vec<Chunk>,
     pub functions: Vec<Rc<FunctionChunk>>,
     pub globals: Vec<Global>,
@@ -263,6 +346,14 @@ pub struct Compiled {
     pub regexes: Vec<Vec<u8>>,
     /// True when any chunk can call a user function.
     pub uses_calls: bool,
+}
+
+/// One compiled rule.  A missing action means `{ print }`.
+#[derive(Clone, Debug)]
+pub struct CompiledRule {
+    pub pattern: Option<Chunk>,
+    pub end: Option<Chunk>,
+    pub action: Option<Chunk>,
 }
 
 /// One compiled user function.

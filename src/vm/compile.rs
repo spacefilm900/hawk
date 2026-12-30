@@ -6,8 +6,12 @@
 
 use std::rc::Rc;
 
-use super::{Chunk, Compiled, Fallback, FunctionChunk, Global, GlobalKind, Op, special_index};
+use super::{
+    Chunk, Compiled, CompiledRule, Fallback, FunctionChunk, GetlineTarget, Global, GlobalKind, Op,
+    special_index,
+};
 use crate::ast::{AssignOp, BinOp, Expr, Program, Stmt, UnOp};
+use crate::ast::{GetlineKind, Redirect};
 use crate::lexer::Builtin;
 
 pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
@@ -33,11 +37,23 @@ pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
     }
     let mut rules = Vec::new();
     for rule in &prog.rules {
-        if rule.pattern.is_some() || rule.end.is_some() {
-            return Err(Fallback::Pattern);
-        }
-        let body = rule.action.as_ref().ok_or(Fallback::Other)?;
-        rules.push(compile_block(body, &mut cx, &[])?);
+        let pattern = match &rule.pattern {
+            Some(e) => Some(compile_expr_chunk(e, &mut cx)?),
+            None => None,
+        };
+        let end = match &rule.end {
+            Some(e) => Some(compile_expr_chunk(e, &mut cx)?),
+            None => None,
+        };
+        let action = match &rule.action {
+            Some(body) => Some(compile_block(body, &mut cx, &[])?),
+            None => None,
+        };
+        rules.push(CompiledRule {
+            pattern,
+            end,
+            action,
+        });
     }
     let mut end = Vec::new();
     for block in &prog.end {
@@ -117,6 +133,12 @@ fn scalar_op(op: &Op) -> bool {
             | Op::CheckField
             | Op::StoreField
     )
+}
+
+fn compile_expr_chunk(e: &Expr, cx: &mut ProgramCx) -> Result<Chunk, Fallback> {
+    let mut c = Compiler::fresh(cx, &[]);
+    c.expr(e)?;
+    Ok(Chunk { code: c.code })
 }
 
 fn compile_block(stmts: &[Stmt], cx: &mut ProgramCx, locals: &[String]) -> Result<Chunk, Fallback> {
@@ -279,11 +301,14 @@ impl<'a> Compiler<'a> {
                 }
             }
             Stmt::Print { args, redirect } => {
-                if redirect.is_some() {
-                    return Err(Fallback::Redirect);
-                }
-                if args.is_empty() {
+                if args.is_empty() && redirect.is_none() {
                     self.emit(Op::PrintRecord);
+                } else if args.is_empty() {
+                    self.emit(Op::PrintBegin);
+                    self.emit(Op::Field0);
+                    self.emit(Op::PrintArg { first: true });
+                    self.emit(Op::PrintEnd);
+                    self.flush_print(redirect)?;
                 } else {
                     let args = flatten_print(args)?;
                     self.emit(Op::PrintBegin);
@@ -292,14 +317,15 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::PrintArg { first: k == 0 });
                     }
                     self.emit(Op::PrintEnd);
+                    self.flush_print(redirect)?;
                 }
             }
             Stmt::Printf { args, redirect } => {
-                if redirect.is_some() {
-                    return Err(Fallback::Redirect);
-                }
                 if args.is_empty() {
-                    return Err(Fallback::Other);
+                    // A bare printf prints nothing, but a redirection still opens.
+                    self.print_line_clear_empty();
+                    self.flush_print(redirect)?;
+                    return Ok(());
                 }
                 let args = flatten_print(args)?;
                 let mut parts = Vec::new();
@@ -309,6 +335,7 @@ impl<'a> Compiler<'a> {
                     parts.push(sub.code);
                 }
                 self.emit(Op::Printf(parts));
+                self.flush_print(redirect)?;
             }
             Stmt::If { test, then, orelse } => {
                 self.expr(test)?;
@@ -490,8 +517,20 @@ impl<'a> Compiler<'a> {
                     }
                 }
             },
-            Stmt::Next | Stmt::NextFile => return Err(Fallback::Next),
-            Stmt::Exit(_) => return Err(Fallback::Exit),
+            Stmt::Next => {
+                self.emit(Op::Next);
+            }
+            Stmt::NextFile => {
+                self.emit(Op::NextFile);
+            }
+            Stmt::Exit(status) => {
+                if let Some(e) = status {
+                    self.expr(e)?;
+                    self.emit(Op::Exit { has_status: true });
+                } else {
+                    self.emit(Op::Exit { has_status: false });
+                }
+            }
         }
         Ok(())
     }
@@ -627,21 +666,40 @@ impl<'a> Compiler<'a> {
                 }
             }
             Expr::UserCall(name, args) => self.user_call(name, args)?,
-            Expr::Regex(_) => return Err(Fallback::RegexValue),
-            Expr::Match { .. } => return Err(Fallback::Match),
-            Expr::Getline { .. } => return Err(Fallback::Getline),
+            Expr::Regex(src) => {
+                let regex = self.regex(src);
+                self.emit(Op::RecordMatch {
+                    regex,
+                    negate: false,
+                });
+            }
+            Expr::Match {
+                negate,
+                left,
+                regex,
+            } => {
+                // The tree walker evaluates the regex operand first.
+                self.regex_operand(regex)?;
+                self.expr(left)?;
+                self.emit(Op::MatchOp { negate: *negate });
+            }
+            Expr::Getline {
+                kind,
+                target,
+                source,
+            } => self.getline(*kind, target.as_deref(), source.as_deref())?,
             Expr::Group(_) => return Err(Fallback::Other),
         }
         Ok(())
     }
 
     fn user_call(&mut self, name: &str, args: &[Expr]) -> Result<(), Fallback> {
-        let func = self
-            .cx
-            .functions
-            .iter()
-            .position(|n| n == name)
-            .ok_or(Fallback::Call)? as u16;
+        let Some(func) = self.cx.functions.iter().position(|n| n == name) else {
+            let i = self.string(name.as_bytes());
+            self.emit(Op::CallUndefined(i));
+            return Ok(());
+        };
+        let func = func as u16;
         let nparams = self.cx.param_counts[func as usize];
         self.cx.uses_calls = true;
         // A nested call must not overwrite arguments already bound by the caller.
@@ -1055,14 +1113,30 @@ impl<'a> Compiler<'a> {
                 });
             }
             Builtin::Split => {
-                let [text, array, pattern] = args else {
-                    return Err(Fallback::Builtin);
+                let (text, array, pattern) = match args {
+                    [text, array] => (text, array, None),
+                    [text, array, pattern] => (text, array, Some(pattern)),
+                    _ => return Err(Fallback::Builtin),
                 };
                 let Expr::Var(name) = array else {
                     return Err(Fallback::Other);
                 };
-                let Expr::Regex(src) = pattern else {
-                    return Err(Fallback::Other);
+                let Some(Expr::Regex(src)) = pattern else {
+                    let (array, local) = if let Some(i) = self.local(name) {
+                        (i, true)
+                    } else {
+                        (self.global(name), false)
+                    };
+                    self.expr(text)?;
+                    if let Some(sep) = pattern {
+                        self.expr(sep)?;
+                    }
+                    self.emit(Op::SplitFs {
+                        array,
+                        local,
+                        has_sep: pattern.is_some(),
+                    });
+                    return Ok(());
                 };
                 let regex = self.regex(src);
                 let (array, local) = if let Some(i) = self.local(name) {
@@ -1086,49 +1160,327 @@ impl<'a> Compiler<'a> {
                     });
                 }
             }
-            Builtin::Sub => {
-                let (pattern, repl, target) = match args {
-                    [p, r] => (p, r, None),
-                    [p, r, t] => (p, r, Some(t)),
-                    _ => return Err(Fallback::Builtin),
-                };
-                let Expr::Regex(src) = pattern else {
-                    return Err(Fallback::Other);
-                };
-                let regex = self.regex(src);
-                // Pattern is a literal.  Replacement runs next, then the target.
-                self.expr(repl)?;
-                match target {
-                    None => {
-                        self.emit(Op::SubRecord { regex });
-                    }
-                    Some(Expr::Var(name)) => {
-                        if let Some(i) = self.local(name) {
-                            self.emit(Op::SubLocal { regex, var: i });
-                        } else {
-                            let i = self.global(name);
-                            self.emit(Op::SubGlobal { regex, var: i });
-                        }
-                    }
-                    Some(Expr::Index(name, subs)) => {
-                        self.resolve_array(name);
-                        self.key(subs)?;
-                        if let Some(i) = self.local(name) {
-                            self.emit(Op::SubElemLocal { regex, array: i });
-                        } else {
-                            let i = self.global(name);
-                            self.emit(Op::SubElemGlobal { regex, array: i });
-                        }
-                    }
-                    Some(Expr::Field(index)) => {
-                        self.expr(index)?;
-                        self.emit(Op::CheckField);
-                        self.emit(Op::SubField { regex });
-                    }
-                    Some(_) => return Err(Fallback::Other),
+            Builtin::Gsub => {
+                if matches!(args.first(), Some(Expr::Regex(_)))
+                    && matches!(args, [_, _] | [_, _, Expr::Field(_)])
+                    && (args.len() == 2
+                        || matches!(args.get(2), Some(Expr::Field(ix)) if matches!(ix.as_ref(), Expr::Num(n) if *n == 0.0)))
+                {
+                    let Expr::Regex(src) = &args[0] else {
+                        unreachable!()
+                    };
+                    let regex = self.regex(src);
+                    self.expr(&args[1])?;
+                    self.emit(Op::GsubRecord { regex });
+                } else {
+                    self.sub_or_gsub(args, true)?;
                 }
             }
+            Builtin::Sub => {
+                // Literal patterns keep the stage 2 fast path.  A computed
+                // pattern is compiled when the call runs.
+                if !matches!(args.first(), Some(Expr::Regex(_))) {
+                    self.sub_or_gsub(args, false)?;
+                    return Ok(());
+                }
+                self.sub_literal(args)?;
+            }
+            Builtin::Substr => {
+                if args.len() == 2 {
+                    self.expr(&args[0])?;
+                    self.expr(&args[1])?;
+                    self.emit(Op::Substr { three: false });
+                } else if args.len() == 3 {
+                    self.expr(&args[0])?;
+                    self.expr(&args[1])?;
+                    self.expr(&args[2])?;
+                    self.emit(Op::Substr { three: true });
+                } else {
+                    return Err(Fallback::Builtin);
+                }
+            }
+            Builtin::Index => {
+                let [a, b] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(a)?;
+                self.expr(b)?;
+                self.emit(Op::Index);
+            }
+            Builtin::Match => {
+                let [text, regex] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(text)?;
+                self.regex_operand(regex)?;
+                self.emit(Op::MatchBuiltin);
+            }
+            Builtin::Sprintf => {
+                if args.is_empty() {
+                    return Err(Fallback::Builtin);
+                }
+                let mut parts = Vec::new();
+                for a in args {
+                    let mut sub = self.child();
+                    sub.expr(a)?;
+                    parts.push(sub.code);
+                }
+                self.emit(Op::Sprintf(parts));
+            }
+            Builtin::Sin
+            | Builtin::Cos
+            | Builtin::Exp
+            | Builtin::Log
+            | Builtin::Sqrt
+            | Builtin::Int => {
+                let [arg] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(arg)?;
+                let which = match b {
+                    Builtin::Sin => 0,
+                    Builtin::Cos => 1,
+                    Builtin::Exp => 2,
+                    Builtin::Log => 3,
+                    Builtin::Sqrt => 4,
+                    _ => 5,
+                };
+                self.emit(Op::Math1(which));
+            }
+            Builtin::Atan2 => {
+                let [y, x] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(y)?;
+                self.expr(x)?;
+                self.emit(Op::Atan2);
+            }
+            Builtin::Rand => {
+                self.emit(Op::Rand);
+            }
+            Builtin::Srand => {
+                if let Some(a) = args.first() {
+                    self.expr(a)?;
+                    self.emit(Op::Srand { has_seed: true });
+                } else {
+                    self.emit(Op::Srand { has_seed: false });
+                }
+            }
+            Builtin::System => {
+                let [arg] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(arg)?;
+                self.emit(Op::System);
+            }
+            Builtin::Close => {
+                let [arg] = args else {
+                    return Err(Fallback::Builtin);
+                };
+                self.expr(arg)?;
+                self.emit(Op::Close);
+            }
+            Builtin::Fflush => {
+                if let Some(a) = args.first() {
+                    self.expr(a)?;
+                    self.emit(Op::Fflush { has_name: true });
+                } else {
+                    self.emit(Op::Fflush { has_name: false });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn regex_operand(&mut self, e: &Expr) -> Result<(), Fallback> {
+        if let Expr::Regex(src) = e {
+            let i = self.string(src);
+            self.emit(Op::ConstStr(i));
+            Ok(())
+        } else {
+            self.expr(e)
+        }
+    }
+
+    fn redirect(&mut self, redirect: &Option<(Redirect, Expr)>) -> Result<(), Fallback> {
+        let Some((kind, dest)) = redirect else {
+            return Ok(());
+        };
+        self.expr(dest)?;
+        let kind = match kind {
+            Redirect::Write => 0,
+            Redirect::Append => 1,
+            Redirect::Pipe => 2,
+        };
+        self.emit(Op::PrintWrite { kind });
+        Ok(())
+    }
+
+    fn print_line_clear_empty(&mut self) {
+        self.emit(Op::PrintBegin);
+        // PrintBegin captures ORS, but a bare printf must not append it.
+        self.emit(Op::PrintBare);
+    }
+
+    fn flush_print(&mut self, redirect: &Option<(Redirect, Expr)>) -> Result<(), Fallback> {
+        if redirect.is_none() {
+            self.emit(Op::PrintFlush);
+            Ok(())
+        } else {
+            self.redirect(redirect)
+        }
+    }
+
+    fn getline(
+        &mut self,
+        kind: GetlineKind,
+        target: Option<&Expr>,
+        source: Option<&Expr>,
+    ) -> Result<(), Fallback> {
+        // File and command forms evaluate the source first, then the target.
+        if !matches!(kind, GetlineKind::Simple)
+            && let Some(src) = source
+        {
+            self.expr(src)?;
+        }
+        let target = match target {
+            None => GetlineTarget::None,
+            Some(Expr::Var(name)) => {
+                if let Some(i) = self.local(name) {
+                    GetlineTarget::Local(i)
+                } else {
+                    GetlineTarget::Global(self.global(name))
+                }
+            }
+            Some(Expr::Field(index)) => {
+                self.expr(index)?;
+                self.emit(Op::CheckField);
+                GetlineTarget::Field
+            }
+            Some(Expr::Index(name, subs)) => {
+                self.resolve_array(name);
+                self.key(subs)?;
+                if let Some(i) = self.local(name) {
+                    GetlineTarget::ElemLocal(i)
+                } else {
+                    GetlineTarget::ElemGlobal(self.global(name))
+                }
+            }
+            Some(_) => return Err(Fallback::Other),
+        };
+        let kind = match kind {
+            GetlineKind::Simple => 0,
+            GetlineKind::File => 1,
+            GetlineKind::Cmd => 2,
+        };
+        self.emit(Op::Getline { kind, target });
+        Ok(())
+    }
+
+    fn sub_literal(&mut self, args: &[Expr]) -> Result<(), Fallback> {
+        let (pattern, repl, target) = match args {
+            [p, r] => (p, r, None),
+            [p, r, t] => (p, r, Some(t)),
             _ => return Err(Fallback::Builtin),
+        };
+        let Expr::Regex(src) = pattern else {
+            return Err(Fallback::Other);
+        };
+        let regex = self.regex(src);
+        self.expr(repl)?;
+        match target {
+            None => {
+                self.emit(Op::SubRecord { regex });
+            }
+            Some(Expr::Var(name)) => {
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::SubLocal { regex, var: i });
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::SubGlobal { regex, var: i });
+                }
+            }
+            Some(Expr::Index(name, subs)) => {
+                self.resolve_array(name);
+                self.key(subs)?;
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::SubElemLocal { regex, array: i });
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::SubElemGlobal { regex, array: i });
+                }
+            }
+            Some(Expr::Field(index)) => {
+                self.expr(index)?;
+                self.emit(Op::CheckField);
+                self.emit(Op::SubField { regex });
+            }
+            Some(_) => return Err(Fallback::Other),
+        }
+        Ok(())
+    }
+
+    fn sub_or_gsub(&mut self, args: &[Expr], global: bool) -> Result<(), Fallback> {
+        let (pattern, repl, target) = match args {
+            [p, r] => (p, r, None),
+            [p, r, t] => (p, r, Some(t)),
+            _ => return Err(Fallback::Builtin),
+        };
+        // Pattern, then replacement, then the target.
+        self.regex_operand(pattern)?;
+        self.expr(repl)?;
+        match target {
+            None => {
+                self.emit(Op::Field0);
+                self.emit(Op::SubDyn { global });
+                self.emit(Op::SubStoreField0);
+            }
+            Some(Expr::Var(name)) => {
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::LoadLocal(i));
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::LoadGlobal(i));
+                }
+                self.emit(Op::SubDyn { global });
+                // Count is on the stack.  The helper stored the new text
+                // only when the target was the record; variable targets
+                // are written by SubStore.
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::SubStoreLocal(i));
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::SubStoreGlobal(i));
+                }
+            }
+            Some(Expr::Field(index)) => {
+                self.expr(index)?;
+                self.emit(Op::CheckField);
+                self.emit(Op::LoadFieldKeep);
+                self.emit(Op::SubDynField { global });
+                self.emit(Op::SubStoreField);
+            }
+            Some(Expr::Index(name, subs)) => {
+                self.resolve_array(name);
+                self.key(subs)?;
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::LoadElemKeepLocal(i));
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::LoadElemKeepGlobal(i));
+                }
+                self.emit(Op::SubDynElem { global });
+                if let Some(i) = self.local(name) {
+                    self.emit(Op::SubStoreElemLocal(i));
+                } else {
+                    let i = self.global(name);
+                    self.emit(Op::SubStoreElemGlobal(i));
+                }
+            }
+            Some(other) => {
+                self.expr(other)?;
+                self.emit(Op::SubDyn { global });
+            }
         }
         Ok(())
     }

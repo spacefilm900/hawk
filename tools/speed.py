@@ -130,8 +130,9 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--hawk", default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"))
     ap.add_argument("--baseline", default="/tmp/hawk-stage1/hawk-08ccc6e")
+    ap.add_argument("--locale", default="C")
     opts = ap.parse_args()
-    env = dict(os.environ, LC_ALL="C")
+    env = dict(os.environ, LC_ALL=opts.locale)
 
     awks = []
     gawk532 = "/tmp/gawk-5.3.2/bin/gawk"
@@ -152,7 +153,7 @@ def main():
     for name, cmd in awks:
         print(f"  {name}: {version(cmd)}")
     print("gawk matcher: default (not --posix)")
-    print(f"runs: {opts.runs}; LC_ALL=C; times are seconds")
+    print(f"runs: {opts.runs}; LC_ALL={opts.locale}; times are seconds")
     print(f"arithmetic loop: {ARITH}")
 
     root = volume_root()
@@ -219,13 +220,25 @@ def main():
         expect = None
         for _ in range(opts.runs):
             for awk_name, cmd in awks:
-                times, out = measure(f"{awk_name} {name}", build(cmd), env, 1, expect)
-                samples[awk_name].extend(times)
+                try:
+                    times, out = measure(f"{awk_name} {name}", build(cmd), env, 1, expect)
+                except SystemExit as err:
+                    # mawk's UTF-8 Shakespeare output differs from gawk.
+                    # That is not a hawk failure; skip that awk for this row.
+                    if awk_name == "hawk" or awk_name.startswith("hawk "):
+                        raise
+                    print(err, flush=True)
+                    samples[awk_name] = None
+                    continue
+                if samples[awk_name] is not None:
+                    samples[awk_name].extend(times)
                 if awk_name == "gawk 5.3.2" and expect is None:
                     expect = out
         base = statistics.median(samples["gawk 5.3.2"])
         for awk_name, _ in awks:
             times = samples[awk_name]
+            if not times:
+                continue
             ratio = statistics.median(times) / base
             medians[(name, awk_name)] = statistics.median(times)
             print(

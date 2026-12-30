@@ -31,6 +31,17 @@ impl Runner {
         self.vm.reset_for_chunk();
         self.vm.run(interp, compiled, &chunk.code)
     }
+
+    pub fn run_cond(
+        &mut self,
+        interp: &mut Interp<'_>,
+        compiled: &Compiled,
+        chunk: &Chunk,
+    ) -> R<bool> {
+        self.run(interp, compiled, chunk)?;
+        let v = self.vm.stack.pop().unwrap_or(Value::Uninit);
+        Ok(v.to_bool())
+    }
 }
 
 /// Run one compiled block.  BEGIN and END use this; rules reuse a [`Runner`].
@@ -227,6 +238,11 @@ impl Vm {
                     let n = self.stack.last().expect("check field");
                     interp.vm_field_number(n)?;
                 }
+                Op::LoadFieldKeep => {
+                    let n = self.stack.last().expect("field keep").clone();
+                    let i = interp.vm_field_number(&n)?;
+                    self.stack.push(interp.vm_field(i)?);
+                }
                 Op::LoadFieldUnder => {
                     let n = self.stack[self.stack.len() - 2].clone();
                     let i = interp.vm_field_number(&n)?;
@@ -323,6 +339,16 @@ impl Vm {
                 }
                 Op::LoadElemLocal(i) => {
                     let key = self.stack.pop().expect("elem key");
+                    let arr = interp.vm_local_array(*i as usize)?;
+                    self.stack.push(elem_value(interp, &arr, &key));
+                }
+                Op::LoadElemKeepGlobal(i) => {
+                    let key = self.stack.last().expect("elem key").clone();
+                    let arr = self.global_array(interp, *i)?;
+                    self.stack.push(elem_value(interp, &arr, &key));
+                }
+                Op::LoadElemKeepLocal(i) => {
+                    let key = self.stack.last().expect("elem key").clone();
                     let arr = interp.vm_local_array(*i as usize)?;
                     self.stack.push(elem_value(interp, &arr, &key));
                 }
@@ -550,7 +576,22 @@ impl Vm {
                 }
                 Op::PrintEnd => {
                     self.print_line.extend_from_slice(&self.print_ors);
+                }
+                Op::PrintBare => {
+                    self.print_line.clear();
+                }
+                Op::PrintFlush => {
                     interp.vm_write(&self.print_line)?;
+                }
+                Op::PrintWrite { kind } => {
+                    let dest = self.stack.pop().expect("redirect");
+                    let dest = interp.vm_to_str(&dest);
+                    let redirect = match kind {
+                        1 => Some(crate::ast::Redirect::Append),
+                        2 => Some(crate::ast::Redirect::Pipe),
+                        _ => Some(crate::ast::Redirect::Write),
+                    };
+                    interp.vm_output(redirect, &dest, &self.print_line)?;
                 }
                 Op::PrintRecord => interp.vm_print_record()?,
                 Op::CaptureSubsep => self.subsep.push(interp.vm_subsep()),
@@ -662,6 +703,248 @@ impl Vm {
                     let repl = interp.vm_to_str(&repl);
                     self.stack
                         .push(Value::Num(interp.vm_sub_field(i, &re, &repl)?));
+                }
+                Op::RecordMatch { regex, negate } => {
+                    let re = self.regex(interp, compiled, *regex)?;
+                    let hit = interp.vm_record_match(&re) != *negate;
+                    self.stack.push(Value::Num(if hit { 1.0 } else { 0.0 }));
+                }
+                Op::MatchOp { negate } => {
+                    let left = self.stack.pop().expect("match left");
+                    let regex = self.stack.pop().expect("match regex");
+                    let text = interp.vm_to_str(&left);
+                    let src = interp.vm_to_str(&regex);
+                    let re = interp.vm_regex_text(&src)?;
+                    let hit = interp.vm_match_text(&text, &re, *negate);
+                    self.stack.push(Value::Num(if hit { 1.0 } else { 0.0 }));
+                }
+                Op::Substr { three } => {
+                    let n = if *three {
+                        Some(self.stack.pop().expect("substr n").to_num())
+                    } else {
+                        None
+                    };
+                    let m = self.stack.pop().expect("substr m").to_num();
+                    let s = self.stack.pop().expect("substr s");
+                    let s = interp.vm_to_str(&s);
+                    self.stack.push(interp.vm_substr(&s, m, n));
+                }
+                Op::Index => {
+                    let t = self.stack.pop().expect("index t");
+                    let s = self.stack.pop().expect("index s");
+                    let t = interp.vm_to_str(&t);
+                    let s = interp.vm_to_str(&s);
+                    self.stack.push(Value::Num(interp.vm_index(&s, &t)));
+                }
+                Op::SplitFs {
+                    array,
+                    local,
+                    has_sep,
+                } => {
+                    let sep = if *has_sep {
+                        Some(self.stack.pop().expect("split sep"))
+                    } else {
+                        None
+                    };
+                    let text = self.stack.pop().expect("split text");
+                    let sep_bytes = sep.as_ref().map(|v| interp.vm_to_str(v));
+                    let arr = self.array_of(interp, *array, *local)?;
+                    let n = interp.vm_split_fs(&arr, &text, sep_bytes.as_deref())?;
+                    self.stack.push(Value::Num(n));
+                }
+                Op::MatchBuiltin => {
+                    let regex = self.stack.pop().expect("match regex");
+                    let text = self.stack.pop().expect("match text");
+                    let text = interp.vm_to_str(&text);
+                    let src = interp.vm_to_str(&regex);
+                    let re = interp.vm_regex_text(&src)?;
+                    let n = interp.vm_match_builtin(&text, &re)?;
+                    self.stack.push(Value::Num(n));
+                }
+                Op::Sprintf(parts) => {
+                    let mut args = Vec::new();
+                    let depth = self.frames.len();
+                    for part in parts {
+                        self.run_depth(interp, compiled, part, depth)?;
+                        args.push(self.stack.pop().expect("sprintf arg"));
+                    }
+                    let out = interp.vm_sprintf_values(&args)?;
+                    self.stack.push(Value::Str(Rc::from(out)));
+                }
+                Op::Math1(which) => {
+                    let x = self.stack.pop().expect("math").to_num();
+                    self.stack.push(Value::Num(interp.vm_math1(*which, x)));
+                }
+                Op::Atan2 => {
+                    let x = self.stack.pop().expect("atan2 x").to_num();
+                    let y = self.stack.pop().expect("atan2 y").to_num();
+                    self.stack.push(Value::Num(y.atan2(x)));
+                }
+                Op::Rand => self.stack.push(Value::Num(interp.vm_rand())),
+                Op::Srand { has_seed } => {
+                    let seed = if *has_seed {
+                        Some(self.stack.pop().expect("srand").to_num())
+                    } else {
+                        None
+                    };
+                    self.stack.push(Value::Num(interp.vm_srand(seed)));
+                }
+                Op::System => {
+                    let cmd = self.stack.pop().expect("system");
+                    let cmd = interp.vm_to_str(&cmd);
+                    self.stack.push(Value::Num(interp.vm_system(&cmd)?));
+                }
+                Op::Close => {
+                    let name = self.stack.pop().expect("close");
+                    let name = interp.vm_to_str(&name);
+                    self.stack.push(Value::Num(interp.vm_close(&name)?));
+                }
+                Op::Fflush { has_name } => {
+                    let name = if *has_name {
+                        interp.vm_to_str(&self.stack.pop().expect("fflush"))
+                    } else {
+                        Rc::from(&b""[..])
+                    };
+                    self.stack.push(Value::Num(interp.vm_fflush(&name)?));
+                }
+                Op::GsubRecord { regex } => {
+                    let repl = self.stack.pop().expect("gsub replacement");
+                    let re = self.regex(interp, compiled, *regex)?;
+                    let repl = interp.vm_to_str(&repl);
+                    self.stack
+                        .push(Value::Num(interp.vm_gsub_record(&re, &repl)?));
+                }
+                Op::SubDynField { global } | Op::SubDynElem { global } => {
+                    let text = self.stack.pop().expect("sub text");
+                    let kept = self.stack.pop().expect("sub index");
+                    let repl = self.stack.pop().expect("sub repl");
+                    let pattern = self.stack.pop().expect("sub pattern");
+                    let src = interp.vm_to_str(&pattern);
+                    let re = interp.vm_regex_text(&src)?;
+                    let repl = interp.vm_to_str(&repl);
+                    let old = interp.vm_to_str(&text);
+                    self.stack.push(kept);
+                    match crate::subst::substitute_if_changed(&re, &repl, &old, *global) {
+                        Some((out, n)) => {
+                            self.stack.push(Value::Str(Rc::from(out)));
+                            self.stack.push(Value::Num(n as f64));
+                        }
+                        None => {
+                            self.stack.push(text);
+                            self.stack.push(Value::Num(0.0));
+                        }
+                    }
+                }
+                Op::SubDyn { global } => {
+                    let text = self.stack.pop().expect("sub text");
+                    let repl = self.stack.pop().expect("sub repl");
+                    let pattern = self.stack.pop().expect("sub pattern");
+                    let src = interp.vm_to_str(&pattern);
+                    let re = interp.vm_regex_text(&src)?;
+                    let repl = interp.vm_to_str(&repl);
+                    let old = interp.vm_to_str(&text);
+                    match crate::subst::substitute_if_changed(&re, &repl, &old, *global) {
+                        Some((out, n)) => {
+                            self.stack.push(Value::Str(Rc::from(out)));
+                            self.stack.push(Value::Num(n as f64));
+                        }
+                        None => {
+                            self.stack.push(text);
+                            self.stack.push(Value::Num(0.0));
+                        }
+                    }
+                }
+                Op::SubStoreGlobal(i) => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    if n.to_num() != 0.0 {
+                        self.store_global(interp, *i, text)?;
+                    }
+                    self.stack.push(n);
+                }
+                Op::SubStoreLocal(i) => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    if n.to_num() != 0.0 {
+                        self.store_local(interp, *i, text)?;
+                    }
+                    self.stack.push(n);
+                }
+                Op::SubStoreField0 => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    if n.to_num() != 0.0 {
+                        interp.vm_set_field(0, text)?;
+                    }
+                    self.stack.push(n);
+                }
+                Op::SubStoreField => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    let idx = self.stack.pop().expect("sub field");
+                    if n.to_num() != 0.0 {
+                        let i = interp.vm_field_number(&idx)?;
+                        interp.vm_set_field(i, text)?;
+                    }
+                    self.stack.push(n);
+                }
+                Op::SubStoreElemGlobal(i) => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    let key = self.stack.pop().expect("sub key");
+                    if n.to_num() != 0.0 {
+                        let key = key_bytes(interp, &key);
+                        let arr = self.global_array(interp, *i)?;
+                        arr.borrow_mut().set(&key, text);
+                    }
+                    self.stack.push(n);
+                }
+                Op::SubStoreElemLocal(i) => {
+                    let n = self.stack.pop().expect("sub count");
+                    let text = self.stack.pop().expect("sub text");
+                    let key = self.stack.pop().expect("sub key");
+                    if n.to_num() != 0.0 {
+                        let key = key_bytes(interp, &key);
+                        let arr = interp.vm_local_array(*i as usize)?;
+                        arr.borrow_mut().set(&key, text);
+                    }
+                    self.stack.push(n);
+                }
+                Op::Getline { kind, target } => {
+                    // The source is evaluated first, then the target, so the
+                    // target's index or key is on top of the source.
+                    let place = self.getline_place(interp, target)?;
+                    let source = if *kind != 0 {
+                        Some(interp.vm_to_str(&self.stack.pop().expect("getline source")))
+                    } else {
+                        None
+                    };
+                    let n = interp.vm_getline(
+                        match kind {
+                            1 => crate::ast::GetlineKind::File,
+                            2 => crate::ast::GetlineKind::Cmd,
+                            _ => crate::ast::GetlineKind::Simple,
+                        },
+                        source.as_deref(),
+                        place,
+                    )?;
+                    self.stack.push(Value::Num(n));
+                }
+                Op::Next => return Err(crate::interp::Unwind::Next),
+                Op::NextFile => return Err(crate::interp::Unwind::NextFile),
+                Op::Exit { has_status } => {
+                    let status = if *has_status {
+                        Some(self.stack.pop().expect("exit").to_num())
+                    } else {
+                        None
+                    };
+                    return Err(interp.vm_exit(status));
+                }
+                Op::CallUndefined(i) => {
+                    let name = String::from_utf8_lossy(&compiled.strings[*i as usize]);
+                    return Err(crate::interp::Unwind::Err(crate::error::Error::Runtime(
+                        format!("calling undefined function {name}"),
+                    )));
                 }
                 Op::Printf(parts) => self.printf(interp, compiled, parts)?,
             }
@@ -936,7 +1219,46 @@ impl Vm {
             self.stack.pop();
             next += 1;
         }
-        interp.vm_write(&out)
+        self.print_line = out;
+        Ok(())
+    }
+
+    fn getline_place(
+        &mut self,
+        interp: &mut Interp<'_>,
+        target: &crate::vm::GetlineTarget,
+    ) -> R<Option<crate::interp::VmPlace>> {
+        Ok(match target {
+            crate::vm::GetlineTarget::None => None,
+            crate::vm::GetlineTarget::Global(i) => {
+                let b = &self.bound[*i as usize];
+                if let Some(slot) = b.slot {
+                    Some(crate::interp::VmPlace::Global(slot, b.name.clone()))
+                } else if b.name == "NF" {
+                    Some(crate::interp::VmPlace::Nf)
+                } else {
+                    Some(crate::interp::VmPlace::Named(b.name.clone()))
+                }
+            }
+            crate::vm::GetlineTarget::Local(i) => Some(crate::interp::VmPlace::Local(*i as usize)),
+            crate::vm::GetlineTarget::Field => {
+                let n = self.stack.pop().expect("getline field");
+                let i = interp.vm_field_number(&n)?;
+                Some(crate::interp::VmPlace::Field(i))
+            }
+            crate::vm::GetlineTarget::ElemGlobal(i) => {
+                let key = self.stack.pop().expect("getline key");
+                let key = key_bytes(interp, &key);
+                let arr = self.global_array(interp, *i)?;
+                Some(crate::interp::VmPlace::Elem(arr, key))
+            }
+            crate::vm::GetlineTarget::ElemLocal(i) => {
+                let key = self.stack.pop().expect("getline key");
+                let key = key_bytes(interp, &key);
+                let arr = interp.vm_local_array(*i as usize)?;
+                Some(crate::interp::VmPlace::Elem(arr, key))
+            }
+        })
     }
 }
 

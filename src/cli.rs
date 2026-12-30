@@ -217,6 +217,7 @@ fn run(parsed: Parsed) -> i32 {
             crate::interp::Unwind::Err(e) => e,
             crate::interp::Unwind::Exit => Error::Runtime("exit".into()),
             crate::interp::Unwind::Next => Error::Runtime("next".into()),
+            crate::interp::Unwind::NextFile => Error::Runtime("nextfile".into()),
         })?;
         interp.run()
     });

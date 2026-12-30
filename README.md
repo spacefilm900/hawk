@@ -82,11 +82,12 @@ with the gawk 5.4 default column below.
 | printf | 0.20 | 0.22 | 0.38 | 0.38 | 0.40 |
 
 UTF-8 mode (`--locale C.UTF-8`) is within a hundredth of those hawk
-numbers. On the Shakespeare volume test, on the same machine, hawk now
-takes about 0.84 s on the body. That is faster than gawk 5.4.1 with its
-default matcher (about 1.00 s) and slower than gawk 5.3.2 (about 0.62 s)
-and gawk 5.4.1 with the older matchers (about 0.63 s). DESIGN.md,
-"Performance", has the earlier figures and what changed.
+numbers. On the Shakespeare volume test, on the same machine, the bytecode
+engine takes about 0.69 s on the body (`tools/speed.py`, median of 9,
+`LC_ALL=C`). That is faster than gawk 5.3.2 with its default matcher
+(about 0.79 s, not `--posix`). DESIGN.md, "Performance", has the earlier
+figures and what changed. The tree walker remains available with
+`HAWK_VM=0`.
 
 ## Building
 

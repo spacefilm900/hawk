@@ -24,21 +24,20 @@ with `ENVIRON`, and UTF-8 locales. Their decisions are pyawk v1.1's, in
 DESIGN.md at tag `v1.1`); "Porting pyawk v1.1" near the end of this file
 records how hawk implements them and any question pyawk left open.
 
-## Bytecode engine (stage 2)
+## Bytecode engine
 
-The tree walker remains the default. Setting the environment variable
-`HAWK_VM` asks hawk to compile the parsed program into a list of
-instructions and run that list. If the program uses anything outside the
-stage 2 slice, compilation stops and the tree walker runs the program, so
-the result stays the same. `HAWK_VM_STATS` records `vm` or `walk` plus the
-compiler's reason.
+The bytecode engine is the default. `HAWK_VM=0` selects the tree walker.
+hawk compiles the parsed program into a list of instructions and runs that
+list. If the program uses a construct the compiler does not yet translate,
+compilation stops and the tree walker runs the program, so the result stays
+the same. `HAWK_VM_STATS` records `vm` or `walk` plus the compiler's reason.
 
-The slice is expressions, `if`/`else`, loops, `delete`, arrays, fields,
-user functions, `print`, `printf`, and the builtins `length`, `split`,
-`tolower`, `toupper` and `sub`. Patterned rules, `~`, `getline`,
-redirections, `next` and `exit` still fall back. Literal regular
-expressions are compiled once. Builtins receive values the new engine has
-already computed; they do not walk the tree again.
+The compiled language includes pattern rules and ranges, `~` and `!~`,
+regular-expression values, the POSIX builtins, `getline`, redirections and
+pipes, `next`, `nextfile`, and `exit`. Literal regular expressions are
+compiled once. Builtins receive values the engine has already computed;
+they do not walk the tree again. Cold paths such as opening a redirection
+stay out of the dispatch loop.
 
 The compiler resolves every global to an index in a program-wide table,
 and every function parameter to a local index. The runner binds ordinary

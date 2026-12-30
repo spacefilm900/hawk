@@ -1,7 +1,7 @@
 //! The bytecode engine must match the tree walker.
 //!
-//! The tree walker is the default.  Setting `HAWK_VM` asks hawk to compile
-//! the program; a program outside the slice falls back and must still match.
+//! The bytecode engine is the default.  `HAWK_VM=0` selects the tree walker.
+//! A program the compiler cannot yet translate falls back and must still match.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -16,7 +16,7 @@ fn run(vm: bool, args: &[&str], input: &str) -> (Vec<u8>, Vec<u8>, i32) {
     if vm {
         cmd.env("HAWK_VM", "1");
     } else {
-        cmd.env_remove("HAWK_VM");
+        cmd.env("HAWK_VM", "0");
     }
     let mut child = cmd.spawn().expect("hawk runs");
     let mut stdin = child.stdin.take().unwrap();
@@ -123,9 +123,8 @@ fn division_by_zero_matches() {
 }
 
 #[test]
-fn unsupported_program_falls_back() {
-    // `~` is outside this stage.  The fallback must still match, and the
-    // stats file must say the tree walker ran.
+fn match_operator_runs_on_the_vm() {
+    // `~` is compiled now.  The stats file must say the VM ran.
     let prog = "BEGIN { print (\"a\" ~ /a/) }";
     let walk = run(false, &[prog], "");
     let stats = std::env::temp_dir().join(format!("hawk-vm-fallback-{}.stats", std::process::id()));
@@ -139,7 +138,7 @@ fn unsupported_program_falls_back() {
         .unwrap();
     let used = std::fs::read_to_string(&stats).unwrap_or_default();
     let _ = std::fs::remove_file(&stats);
-    assert!(used.contains("walk"), "expected fallback, stats {used:?}");
+    assert!(used.contains("vm"), "expected the VM, stats {used:?}");
     assert_eq!(walk.0, out.stdout);
     assert_eq!(walk.2, out.status.code().unwrap_or(-1));
 }
@@ -423,6 +422,42 @@ fn latest_evaluation_order_cases_match() {
 
 #[test]
 fn generated_differential_programs_match() {
+    // Grammar-based programs from tools/vm_fuzz.py, not a handful of templates.
+    let hawk = env!("CARGO_BIN_EXE_hawk");
+    let status = std::process::Command::new("python3")
+        .args([
+            "tools/vm_fuzz.py",
+            "--count",
+            "300",
+            "--seed",
+            "11",
+            "--require-vm",
+            "--hawk",
+            hawk,
+        ])
+        .status()
+        .expect("python3 runs the fuzzer");
+    assert!(status.success(), "grammar fuzzer found a mismatch");
+}
+
+#[test]
+fn regression_printf_then_bare_print() {
+    same(&["BEGIN { printf \"%s\\n\", 1; print }"], "");
+}
+
+#[test]
+fn regression_sub_field_inside_subscript() {
+    same(&["BEGIN { print (B[b, A[sub($0, \"Z\", $2)]] -= 1) }"], "");
+}
+
+#[test]
+fn regression_recursion_depth_matches_walker() {
+    // Both engines must stop at the same depth, or stdout lengths differ.
+    same(&["function f() { print 1; f() } BEGIN { f() }"], "");
+}
+
+#[test]
+fn old_template_programs_still_match() {
     // A few thousand small programs.  Each one asserts that the VM ran.
     let mut n = 0usize;
     for i in 0..40 {
