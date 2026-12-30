@@ -1,0 +1,224 @@
+//! POSIX.1-2024 shortest matching, checked against a table recorded from
+//! gawk 5.4.1 `--posix` (the default MinRX matcher).
+//!
+//! The table is `tests/corpus/shortest_match.json`. It covers match, sub,
+//! gsub, split and FS, in the C locale and in UTF-8. RS is checked
+//! separately: a multi-character RS is unspecified in POSIX, and hawk
+//! keeps its existing rule that an empty match does not separate records.
+//! gawk 5.4.1 disagrees with its own `match()` on `RS = "a*?"`, so those
+//! RS lines are not copied from gawk.
+
+use std::process::{Command, Stdio};
+
+fn hawk(locale: &str, program: &str, input: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+        .env("LC_ALL", locale)
+        .arg(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("hawk runs");
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn hawk_env(locale: &str, pattern: &str, text: &str, program: &str, input: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+        .env("LC_ALL", locale)
+        .env("PAT", pattern)
+        .env("TEXT", text)
+        .arg(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("hawk runs");
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{pattern} {text:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn shortest_match_table_agrees_with_gawk() {
+    let raw = std::fs::read_to_string("tests/corpus/shortest_match.json").unwrap();
+    // The table is small enough to scan without a JSON crate: each case
+    // is checked by running the same probe the table was built with.
+    let cases = parse_cases(&raw);
+    assert!(cases.len() > 400, "table looks truncated");
+    let prog = r#"BEGIN {
+      s = ENVIRON["TEXT"]
+      r = match(s, ENVIRON["PAT"])
+      printf "match %d %d\n", RSTART, RLENGTH
+      t = s; n = sub(ENVIRON["PAT"], "<&>", t); printf "sub %d %s\n", n, t
+      t = s; n = gsub(ENVIRON["PAT"], "<&>", t); printf "gsub %d %s\n", n, t
+      n = split(s, A, ENVIRON["PAT"]); printf "split %d", n
+      for (i = 1; i <= n; i++) printf " [%s]", A[i]
+      printf "\n"
+    }"#;
+    let fs_prog = r#"BEGIN { FS = ENVIRON["PAT"] } { print NF; for (i = 1; i <= NF; i++) printf "[%s]", $i; print "" }"#;
+    for case in &cases {
+        let out = hawk_env(&case.locale, &case.pattern, &case.input, prog, "");
+        let mut got = std::collections::HashMap::new();
+        for line in out.lines() {
+            let (k, rest) = line.split_once(' ').unwrap_or((line, ""));
+            got.insert(k.to_string(), rest.to_string());
+        }
+        for key in ["match", "sub", "gsub", "split"] {
+            assert_eq!(
+                got.get(key).map(String::as_str),
+                Some(case.field(key)),
+                "{} {:?} {} {key}",
+                case.locale,
+                case.input,
+                case.pattern
+            );
+        }
+        let fs = hawk_env(
+            &case.locale,
+            &case.pattern,
+            &case.input,
+            fs_prog,
+            &format!("{}\n", case.input),
+        );
+        let fs = fs.trim().replace('\n', " ");
+        assert_eq!(
+            fs,
+            case.field("fs"),
+            "{} {:?} {} fs",
+            case.locale,
+            case.input,
+            case.pattern
+        );
+    }
+}
+
+#[test]
+fn empty_shortest_match_does_not_separate_records() {
+    // match("abc", /a*?/) is the empty string. An empty match is not a
+    // record separator, so the whole input stays one record.
+    let out = hawk_env(
+        "C",
+        "a*?",
+        "",
+        r#"BEGIN { RS = "a*?" } { print NR, $0 }"#,
+        "abc",
+    );
+    assert_eq!(out, "1 abc\n");
+}
+
+#[test]
+fn stacked_repeat_keeps_the_older_reading() {
+    // `a+??` is undefined. hawk still reads it as ((a+)? )?.
+    let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");
+    assert_eq!(out, "1 3\n");
+}
+
+struct Case {
+    locale: String,
+    pattern: String,
+    input: String,
+    fields: Vec<(String, String)>,
+}
+
+impl Case {
+    fn field(&self, key: &str) -> &str {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    }
+}
+
+/// Read the committed table. The file is written by the generator as
+/// ordinary JSON with one string field per result.
+fn parse_cases(raw: &str) -> Vec<Case> {
+    let mut cases = Vec::new();
+    let mut locale = String::new();
+    let mut pattern = String::new();
+    let mut input = String::new();
+    let mut fields = Vec::new();
+    let mut in_gawk = false;
+    for line in raw.lines() {
+        let line = line.trim().trim_end_matches(',');
+        if let Some(v) = string_field(line, "locale") {
+            locale = v;
+        } else if let Some(v) = string_field(line, "pattern") {
+            pattern = v;
+        } else if let Some(v) = string_field(line, "input") {
+            input = v;
+        } else if line.starts_with("\"gawk\"") {
+            in_gawk = true;
+            fields.clear();
+        } else if in_gawk && line == "}" {
+            cases.push(Case {
+                locale: locale.clone(),
+                pattern: pattern.clone(),
+                input: input.clone(),
+                fields: fields.clone(),
+            });
+            in_gawk = false;
+        } else if in_gawk && let Some((k, v)) = any_string_field(line) {
+            fields.push((k, v));
+        }
+    }
+    cases
+}
+
+fn string_field(line: &str, key: &str) -> Option<String> {
+    let prefix = format!("\"{key}\": \"");
+    let rest = line.strip_prefix(&prefix)?;
+    Some(unescape(rest.strip_suffix('"')?))
+}
+
+fn any_string_field(line: &str) -> Option<(String, String)> {
+    let line = line.strip_prefix('"')?;
+    let (key, rest) = line.split_once("\": \"")?;
+    Some((key.to_string(), unescape(rest.strip_suffix('"')?)))
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
