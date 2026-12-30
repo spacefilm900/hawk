@@ -24,25 +24,35 @@ with `ENVIRON`, and UTF-8 locales. Their decisions are pyawk v1.1's, in
 DESIGN.md at tag `v1.1`); "Porting pyawk v1.1" near the end of this file
 records how hawk implements them and any question pyawk left open.
 
-## Bytecode engine (stage 1)
+## Bytecode engine (stage 2)
 
 The tree walker remains the default. Setting the environment variable
 `HAWK_VM` asks hawk to compile the parsed program into a list of
 instructions and run that list. If the program uses anything outside the
-stage 1 slice, compilation stops and the tree walker runs the program, so
-the result stays the same.
+stage 2 slice, compilation stops and the tree walker runs the program, so
+the result stays the same. `HAWK_VM_STATS` records `vm` or `walk` plus the
+compiler's reason.
 
-The slice is what the arithmetic loop and `volume.awk` need: BEGIN and END,
-rules with no pattern, assignment, `for`, `for in`, `if`, `while`, fields,
-arrays, comparisons, `&&`, `||`, `print`, `printf`, and the builtins
-`length`, `split`, `tolower`, `toupper` and `sub`. Literal regular
+The slice is expressions, `if`/`else`, loops, `delete`, arrays, fields,
+user functions, `print`, `printf`, and the builtins `length`, `split`,
+`tolower`, `toupper` and `sub`. Patterned rules, `~`, `getline`,
+redirections, `next` and `exit` still fall back. Literal regular
 expressions are compiled once. Builtins receive values the new engine has
 already computed; they do not walk the tree again.
 
-Ordinary globals are resolved to slot numbers once per block. When both
-sides of arithmetic or a comparison are numbers, the engine uses the
-numbers directly. The record loop itself is still ordinary code: it reads
-a record, then runs the compiled action.
+The compiler resolves every global to an index in a program-wide table,
+and every function parameter to a local index. The runner binds ordinary
+globals to interpreter slots once, so a load or a store does not hash the
+name. Evaluation order follows the tree walker: an assignment resolves
+its target first, concatenation converts the left side before the right
+side runs, and a call binds each argument before the next argument runs.
+
+The runner keeps one value stack. A user call pushes a frame that records
+where to resume; it does not allocate a fresh set of buffers. A function
+that only uses its parameters as scalars keeps those locals on a stacked
+value list. When both sides of arithmetic or a comparison are numbers,
+the engine uses the `f64`s directly. The record loop itself is still
+ordinary code: it reads a record, then runs the compiled action.
 
 ## Pipeline
 
