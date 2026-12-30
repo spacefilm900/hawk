@@ -206,7 +206,10 @@ class Gen:
         """An expression that usually has a side effect."""
         form = self.rng.randrange(8)
         if form == 0:
-            return f"({self.lvalue(depth)} = {self.expr(max(depth - 1, 0))})"
+            target = self.lvalue(depth)
+            if target.startswith("$"):
+                return f"({target} = {self.pick([self.scalar_name(), self.num()])})"
+            return f"({target} = {self.expr(max(depth - 1, 0))})"
         if form == 1:
             return f"({self.lvalue(depth)} += {self.pos_num()})"
         if form == 2:
@@ -244,10 +247,14 @@ class Gen:
             return f"{self.array_name()}[{self.side_key(depth - 1)}]"
         if kind == 5:
             op = self.pick(["=", "+=", "-=", "*=", "/="])
-            rhs = self.expr(depth - 1)
+            target = self.lvalue(depth)
+            if target.startswith("$") and op == "=":
+                rhs = self.pick([self.scalar_name(), self.num(), self.string()])
+            else:
+                rhs = self.expr(depth - 1)
             if op == "/=":
                 rhs = f"({rhs}) + 1"
-            return f"({self.lvalue(depth)} {op} {rhs})"
+            return f"({target} {op} {rhs})"
         if kind == 6:
             op = self.pick(["+", "-", "*", "/", "%", "^"])
             left = self.side(depth - 1) if self.maybe(0.45) else self.expr(depth - 1)
@@ -668,7 +675,12 @@ class Gen:
             # Observe a value in the middle of the program, not only at END.
             return f'print "v", {self.scalar_name()}, {self.array_name()}[1]'
         if kind == 20:
-            return f"{self.lvalue(2)} = {self.expr(2)}"
+            target = self.lvalue(2)
+            # `$n = $0` rebuilds the record from its fields.  Repeating that
+            # doubles the record and can exhaust memory.
+            if target.startswith("$"):
+                return f"{target} = {self.pick([self.scalar_name(), self.string(), self.num()])}"
+            return f"{target} = {self.expr(2)}"
         return self.expr(2)
 
     def special_stmt(self) -> str:
@@ -939,7 +951,7 @@ def run(hawk, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
             capture_output=True,
             env=env,
             cwd=cwd,
-            timeout=4,
+            timeout=6,
         )
     except subprocess.TimeoutExpired:
         return None
