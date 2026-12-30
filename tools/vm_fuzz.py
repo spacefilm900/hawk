@@ -266,7 +266,13 @@ class Gen:
             return f"({left} {op} {right})"
         if kind == 8:
             # Concatenation converts the left side before the right runs.
+            # A numeric left and a right side that changes CONVFMT makes
+            # that order visible.
             self.mark("concat")
+            if self.maybe(0.4):
+                left = self.pick(["1.25", "x", self.scalar_name(), "10"])
+                right = f'(CONVFMT = "%.{self.pick(["1", "3"])}g")'
+                return f"(({left}) ({right}))"
             left = self.side(depth - 1) if self.maybe(0.5) else self.expr(depth - 1)
             right = self.side(depth - 1) if self.maybe(0.5) else self.expr(depth - 1)
             return f"(({left}) ({right}))"
