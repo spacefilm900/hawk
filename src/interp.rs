@@ -32,7 +32,7 @@ use crate::io::{Io, strerror};
 use crate::lexer::{Builtin, process_escapes};
 use crate::rand::Random;
 use crate::regex::{Finder, Regex, Transcoding, nfa_limit};
-use crate::subst::{split_regex, split_regex_spans, substitute};
+use crate::subst::{split_regex, split_regex_spans, substitute_if_changed};
 use crate::value::{Value, compare, empty, looks_numeric, num_to_str, str_to_num};
 
 /// An array shared by reference: `Rc` lets several owners (a global and a
@@ -2309,11 +2309,13 @@ impl<'p> Interp<'p> {
                             Some(n) => n,
                             None => {
                                 let text = self.record.clone();
-                                let (out, n) = substitute(&re, &repl, &text, global);
-                                if n > 0 {
-                                    self.set_field(0, Value::Str(Rc::from(out)))?;
+                                match substitute_if_changed(&re, &repl, &text, global) {
+                                    Some((out, n)) => {
+                                        self.set_field(0, Value::Str(Rc::from(out)))?;
+                                        n
+                                    }
+                                    None => 0,
                                 }
-                                n
                             }
                         };
                         num(n as f64)
@@ -2324,16 +2326,24 @@ impl<'p> Interp<'p> {
                         let place = self.resolve_target(t)?;
                         let old = self.get_place(&place)?;
                         let text = self.to_str(&old);
-                        let (out, n) = substitute(&re, &repl, &text, global);
-                        if n > 0 {
-                            self.set_place(&place, Value::Str(Rc::from(out)))?;
-                        }
+                        // A miss leaves the original value in place, so a
+                        // numeric string stays a numeric string.
+                        let n = match substitute_if_changed(&re, &repl, &text, global) {
+                            Some((out, n)) => {
+                                self.set_place(&place, Value::Str(Rc::from(out)))?;
+                                n
+                            }
+                            None => 0,
+                        };
                         num(n as f64)
                     }
                     // Any other target: computed, and the result dropped.
                     Some(e) => {
                         let text = self.str_arg(e)?;
-                        num(substitute(&re, &repl, &text, global).1 as f64)
+                        num(
+                            substitute_if_changed(&re, &repl, &text, global).map_or(0, |(_, n)| n)
+                                as f64,
+                        )
                     }
                 }
             }

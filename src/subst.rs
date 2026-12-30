@@ -64,20 +64,60 @@ pub fn expand_replacement(repl: &[u8]) -> Vec<Part> {
     parts
 }
 
+/// Like [`substitute`], but `None` when the pattern never matches.
+///
+/// The interpreter uses this so a failed `sub` can keep the original
+/// value. Copying the text just to throw the copy away was a large part
+/// of `sub` on short strings that do not match.
+pub fn substitute_if_changed(
+    re: &Regex,
+    repl: &[u8],
+    s: &[u8],
+    global: bool,
+) -> Option<(Vec<u8>, usize)> {
+    let mut finder = Finder::new(re, s);
+    let first = finder.find(0)?;
+    Some(substitute_from(re, repl, s, global, finder, first))
+}
+
 /// sub()/gsub() core with AWK's empty-match rules; returns the new text
 /// and the number of replacements.  An empty match is replaced and then
 /// one character copied so the scan moves on, and an empty match right after
 /// a non-empty one is skipped: `gsub(/x*/, "-", "abxd")` gives `-a-b-d-`.
+///
+/// When nothing matches, the returned text is a copy of `s` and the count
+/// is 0. Callers that can keep the original should use
+/// [`substitute_if_changed`] instead.
 pub fn substitute(re: &Regex, repl: &[u8], s: &[u8], global: bool) -> (Vec<u8>, usize) {
+    match substitute_if_changed(re, repl, s, global) {
+        Some(result) => result,
+        None => (s.to_vec(), 0),
+    }
+}
+
+/// Finish a substitution after the first match has already been found.
+/// `finder` is the same search, so later matches continue from that work.
+fn substitute_from(
+    re: &Regex,
+    repl: &[u8],
+    s: &[u8],
+    global: bool,
+    mut finder: Finder<'_, '_>,
+    first: (usize, usize),
+) -> (Vec<u8>, usize) {
     let parts = expand_replacement(repl);
-    let mut finder = Finder::new(re, s);
     let mut out = Vec::with_capacity(s.len());
     let n = s.len();
     let mut i = 0;
     let mut count = 0;
     let mut last_end = None;
+    let mut pending = Some(first);
     while i <= n {
-        let Some((st, en)) = finder.find(i) else {
+        let found = match pending.take() {
+            Some(span) => Some(span),
+            None => finder.find(i),
+        };
+        let Some((st, en)) = found else {
             break;
         };
         if st == en && Some(st) == last_end {

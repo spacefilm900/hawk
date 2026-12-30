@@ -346,6 +346,39 @@ fn regex_matching_and_patterns() {
 }
 
 #[test]
+fn sub_miss_leaves_the_target_and_still_evaluates_the_replacement() {
+    // A miss must not rewrite the target: a numeric string stays a
+    // numeric string, and $0 keeps its fields. The replacement is still
+    // evaluated, and an indexed target still steps its subscript once.
+    assert_eq!(
+        out(
+            &[
+                "-v",
+                "x=10.0",
+                "BEGIN { print sub(/z/, \"Q\", x), x, (x == 10), (x == \"10.0\") }"
+            ],
+            ""
+        ),
+        "0 10.0 1 1\n"
+    );
+    assert_eq!(
+        out(&["{ print sub(/z/, \"Q\"), $0, NF, $1 }"], "ab cd\n"),
+        "0 ab cd 2 ab\n"
+    );
+    assert_eq!(
+        out(
+            &["BEGIN { i = 0; a[1] = \"aa\"; print sub(/z/, \"Q\" i++, a[1]), a[1], i }"],
+            ""
+        ),
+        "0 aa 1\n"
+    );
+    assert_eq!(
+        out(&["BEGIN { y = \"ab\"; print gsub(/z/, \"Q\", y), y }"], ""),
+        "0 ab\n"
+    );
+}
+
+#[test]
 fn sub_and_gsub() {
     let prog = r#"{ n = gsub(/o/, "<&>"); print n, $0, NF
                     x = "aaa"; sub(/a/, "\\&", x); print x
