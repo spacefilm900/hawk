@@ -101,6 +101,79 @@ pub fn has_minimal(node: &Node) -> bool {
     }
 }
 
+/// Instructions the shortest-match program would emit, including the final Exit.
+/// Counted before [`compile`] so an oversized expansion is rejected without
+/// allocating the program.
+pub fn program_size(tree: &Node) -> u64 {
+    node_size(tree).saturating_add(1)
+}
+
+fn node_size(node: &Node) -> u64 {
+    match node {
+        Node::Set(_) | Node::Bol | Node::Eol => 1,
+        Node::Empty => 0,
+        Node::Group(inner) => node_size(inner).saturating_add(2),
+        Node::Cat(items) => items.iter().map(node_size).fold(0, u64::saturating_add),
+        Node::Alt(branches) => {
+            let body = branches.iter().map(node_size).fold(0, u64::saturating_add);
+            // Fork, one Goto per branch, and Join.
+            body.saturating_add(branches.len() as u64 + 2)
+        }
+        Node::Repeat(inner, lo, hi, minimal) => {
+            let mut body = node_size(inner);
+            if *minimal {
+                body = body.saturating_add(2);
+            }
+            let mut size = repeat_size(body, *lo, *hi);
+            if *minimal {
+                size = size.saturating_add(1);
+            }
+            size
+        }
+    }
+}
+
+fn repeat_size(body: u64, lo: u32, hi: Option<u32>) -> u64 {
+    match (lo, hi) {
+        (0, None) | (1, None) => body.saturating_add(2),
+        (0, Some(1)) => body.saturating_add(1),
+        (1, Some(1)) => body,
+        _ => braces_size(body, lo, hi),
+    }
+}
+
+fn braces_size(body: u64, m: u32, n: Option<u32>) -> u64 {
+    if n == Some(0) {
+        return 0;
+    }
+    if m == 0 && n == Some(1) {
+        return body.saturating_add(1);
+    }
+    if m == 0 && n.is_none() {
+        return body.saturating_add(2);
+    }
+    if m == 1 && n == Some(1) {
+        return body;
+    }
+    if m == 1 && n.is_none() {
+        return body.saturating_add(2);
+    }
+    let copies = u64::from(m.max(1));
+    let mut size = body.saturating_mul(copies);
+    let mut k = copies;
+    if let Some(limit) = n {
+        let limit = u64::from(limit);
+        if k < limit {
+            size = size.saturating_add((limit - k).saturating_mul(body.saturating_add(1)));
+            k = limit;
+        }
+    } else {
+        size = size.saturating_add(body.saturating_add(2));
+    }
+    let _ = k;
+    if m == 0 { size.saturating_add(1) } else { size }
+}
+
 /// Compile a grouped syntax tree into the MinRX automaton.
 pub fn compile(tree: &Node) -> Prog {
     let mut c = Compiler { nmin: 0 };

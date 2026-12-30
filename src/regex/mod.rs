@@ -129,6 +129,12 @@ impl Regex {
         // Compile the shortest-match program only after the size check, so a
         // pattern that is already too big is rejected before this allocation.
         let kept = if let Some(grouped) = grouped.as_ref().filter(|_| minimal) {
+            if minimal::program_size(grouped) > limit {
+                return Err(Error::Runtime(format!(
+                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    String::from_utf8_lossy(src)
+                )));
+            }
             let prog = minimal::compile(grouped);
             if prog.len() > limit {
                 return Err(Error::Runtime(format!(
