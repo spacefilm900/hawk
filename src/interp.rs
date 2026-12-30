@@ -32,7 +32,7 @@ use crate::io::{Io, strerror};
 use crate::lexer::{Builtin, process_escapes};
 use crate::rand::Random;
 use crate::regex::{Finder, Regex, Transcoding, nfa_limit};
-use crate::subst::{split_regex, split_regex_spans, substitute};
+use crate::subst::{split_regex, split_regex_spans, substitute_if_changed};
 use crate::value::{Value, compare, empty, looks_numeric, num_to_str, str_to_num};
 
 /// An array shared by reference: `Rc` lets several owners (a global and a
@@ -190,7 +190,6 @@ pub struct Config {
 
 pub struct Interp<'p> {
     prog: &'p Program,
-    globals: FxMap<String, Var>,
     frames: Vec<Frame<'p>>,
     /// The value of the last `return`.
     ret: Value,
@@ -289,16 +288,14 @@ pub struct Interp<'p> {
     fmt_len: usize,
     fmt_compiled: CompiledFormat,
 
-    /// The last ordinary global read or written, kept here so `s += $2`
-    /// does not hash the name on every record.  `sc_name` is the same
-    /// letters, remembered so the value can be written back to `globals`
-    /// when a *different* expression (a different copy of the name in the
-    /// syntax tree) uses it.  Specials and arrays are not cached.
-    sc_on: bool,
-    sc_ptr: *const u8,
-    sc_len: usize,
-    sc_name: String,
-    sc_val: Value,
+    /// Ordinary globals, one slot per name.  `None` means the name is
+    /// still untyped: it may yet become a scalar or an array.  Looking a
+    /// name up by the address of its spelling in the syntax tree avoids
+    /// hashing the letters on every `i`, `count` and `word` in a loop.
+    slot_names: Vec<String>,
+    slots: Vec<Option<Var>>,
+    name_slot: FxMap<String, usize>,
+    ptr_slot: FxMap<usize, usize>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -352,7 +349,6 @@ impl<'p> Interp<'p> {
     pub fn new(prog: &'p Program, config: &Config) -> R<Interp<'p>> {
         let mut it = Interp {
             prog,
-            globals: FxMap::default(),
             frames: Vec::new(),
             ret: Value::Uninit,
             exit_code: 0,
@@ -407,12 +403,14 @@ impl<'p> Interp<'p> {
             fmt_ptr: std::ptr::null(),
             fmt_len: 0,
             fmt_compiled: CompiledFormat::default(),
-            sc_on: false,
-            sc_ptr: std::ptr::null(),
-            sc_len: 0,
-            sc_name: String::new(),
-            sc_val: Value::Uninit,
+            slot_names: Vec::new(),
+            slots: Vec::new(),
+            name_slot: FxMap::default(),
+            ptr_slot: FxMap::default(),
         };
+        // Give every name in the program a slot before anything runs, so
+        // the first lookup of `i` or `word` can use the tree pointer.
+        it.intern_program_names();
         let s = |t: &str| Var::Scalar(Value::str(t.as_bytes()));
         let n = |x: f64| Var::Scalar(Value::Num(x));
         for (name, v) in [
@@ -421,22 +419,20 @@ impl<'p> Interp<'p> {
             ("FILENAME", s("")),
             ("ARGC", n(config.operands.len() as f64 + 1.0)),
         ] {
-            it.globals.insert(name.to_string(), v);
+            it.put_var(name, v);
         }
         let mut argv = Array::new();
         argv.set(&Rc::from(&b"0"[..]), Value::str(b"awk"));
         for (i, op) in config.operands.iter().enumerate() {
             argv.set(&Rc::from((i + 1).to_string().as_bytes()), Value::strnum(op));
         }
-        it.globals
-            .insert("ARGV".into(), Var::Array(Rc::new(RefCell::new(argv))));
+        it.put_var("ARGV", Var::Array(Rc::new(RefCell::new(argv))));
         let mut env = Array::new();
         for (k, v) in std::env::vars_os() {
             use std::os::unix::ffi::OsStrExt;
             env.set(&Rc::from(k.as_bytes()), Value::strnum(v.as_bytes()));
         }
-        it.globals
-            .insert("ENVIRON".into(), Var::Array(Rc::new(RefCell::new(env))));
+        it.put_var("ENVIRON", Var::Array(Rc::new(RefCell::new(env))));
         for (name, value) in &config.assignments {
             it.command_line_assign(name, value)?;
         }
@@ -1118,12 +1114,219 @@ impl<'p> Interp<'p> {
         Some(Rc::from(num_to_str(n, &fmt)))
     }
 
+    /// Give every name in the program a slot, and remember the address of
+    /// each spelling in the syntax tree.  Later lookups of those spellings
+    /// can then skip hashing the letters.
+    fn intern_program_names(&mut self) {
+        let prog = self.prog;
+        for block in &prog.begin {
+            self.intern_stmts(block);
+        }
+        for rule in &prog.rules {
+            if let Some(p) = &rule.pattern {
+                self.intern_expr(p);
+            }
+            if let Some(p) = &rule.end {
+                self.intern_expr(p);
+            }
+            if let Some(action) = &rule.action {
+                self.intern_stmts(action);
+            }
+        }
+        for block in &prog.end {
+            self.intern_stmts(block);
+        }
+        for func in &prog.functions {
+            self.intern_stmts(&func.body);
+        }
+        for name in ["RSTART", "RLENGTH", "FILENAME", "ARGC", "ARGV", "ENVIRON"] {
+            self.ensure_slot(name);
+        }
+    }
+
+    fn intern_stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
+            self.intern_stmt(s);
+        }
+    }
+
+    fn intern_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Block(b) => self.intern_stmts(b),
+            Stmt::Expr(e) => self.intern_expr(e),
+            Stmt::Print { args, redirect } | Stmt::Printf { args, redirect } => {
+                for a in args {
+                    self.intern_expr(a);
+                }
+                if let Some((_, dest)) = redirect {
+                    self.intern_expr(dest);
+                }
+            }
+            Stmt::If { test, then, orelse } => {
+                self.intern_expr(test);
+                self.intern_stmt(then);
+                if let Some(o) = orelse {
+                    self.intern_stmt(o);
+                }
+            }
+            Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
+                self.intern_expr(test);
+                self.intern_stmt(body);
+            }
+            Stmt::For {
+                init,
+                test,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    self.intern_stmt(i);
+                }
+                if let Some(t) = test {
+                    self.intern_expr(t);
+                }
+                if let Some(st) = step {
+                    self.intern_stmt(st);
+                }
+                self.intern_stmt(body);
+            }
+            Stmt::ForIn { var, array, body } => {
+                self.intern_ast_name(var);
+                self.intern_ast_name(array);
+                self.intern_stmt(body);
+            }
+            Stmt::Delete { array, subs } => {
+                self.intern_ast_name(array);
+                if let Some(subs) = subs {
+                    for e in subs {
+                        self.intern_expr(e);
+                    }
+                }
+            }
+            Stmt::Return(Some(e)) | Stmt::Exit(Some(e)) => self.intern_expr(e),
+            Stmt::Break
+            | Stmt::Continue
+            | Stmt::Next
+            | Stmt::NextFile
+            | Stmt::Return(None)
+            | Stmt::Exit(None) => {}
+        }
+    }
+
+    fn intern_expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Var(name) => self.intern_ast_name(name),
+            Expr::Index(name, subs) => {
+                self.intern_ast_name(name);
+                for s in subs {
+                    self.intern_expr(s);
+                }
+            }
+            Expr::Field(ix) | Expr::Unary(_, ix) => self.intern_expr(ix),
+            Expr::Group(es) => {
+                for x in es {
+                    self.intern_expr(x);
+                }
+            }
+            Expr::Assign(_, t, v) => {
+                self.intern_expr(t);
+                self.intern_expr(v);
+            }
+            Expr::Cond(a, b, c) => {
+                self.intern_expr(a);
+                self.intern_expr(b);
+                self.intern_expr(c);
+            }
+            Expr::Or(a, b)
+            | Expr::And(a, b)
+            | Expr::Concat(a, b)
+            | Expr::Binary(_, a, b)
+            | Expr::Compare(_, a, b) => {
+                self.intern_expr(a);
+                self.intern_expr(b);
+            }
+            Expr::In(subs, name) => {
+                for s in subs {
+                    self.intern_expr(s);
+                }
+                self.intern_ast_name(name);
+            }
+            Expr::Match { left, regex, .. } => {
+                self.intern_expr(left);
+                self.intern_expr(regex);
+            }
+            Expr::IncDec { target, .. } => self.intern_expr(target),
+            Expr::Call(_, args) | Expr::UserCall(_, args) => {
+                for a in args {
+                    self.intern_expr(a);
+                }
+            }
+            Expr::Getline { target, source, .. } => {
+                if let Some(t) = target {
+                    self.intern_expr(t);
+                }
+                if let Some(s) = source {
+                    self.intern_expr(s);
+                }
+            }
+            Expr::Num(_) | Expr::Str(_) | Expr::Regex(_) => {}
+        }
+    }
+
+    fn intern_ast_name(&mut self, name: &str) {
+        if name == "NF" || self.special_slot(name).is_some() {
+            return;
+        }
+        let slot = self.ensure_slot(name);
+        // The syntax tree lives for the whole run, so this address stays
+        // valid.  A later lookup still checks the letters: a temporary
+        // `-v` name can reuse an address after the temporary is dropped.
+        self.ptr_slot.insert(name.as_ptr() as usize, slot);
+    }
+
+    fn ensure_slot(&mut self, name: &str) -> usize {
+        if let Some(&s) = self.name_slot.get(name) {
+            return s;
+        }
+        let s = self.slots.len();
+        self.slot_names.push(name.to_string());
+        self.slots.push(None);
+        self.name_slot.insert(name.to_string(), s);
+        s
+    }
+
+    /// Slot for `name`.  A spelling from the syntax tree hits `ptr_slot`;
+    /// the letters are checked too, because a temporary name can reuse an
+    /// address (`-v aa=1 -v bb=2`).
+    fn slot_of(&mut self, name: &str) -> usize {
+        if let Some(&s) = self.ptr_slot.get(&(name.as_ptr() as usize))
+            && self.slot_names[s] == name
+        {
+            return s;
+        }
+        self.ensure_slot(name)
+    }
+
+    fn find_slot(&self, name: &str) -> Option<usize> {
+        if let Some(&s) = self.ptr_slot.get(&(name.as_ptr() as usize))
+            && self.slot_names[s] == name
+        {
+            return Some(s);
+        }
+        self.name_slot.get(name).copied()
+    }
+
+    fn put_var(&mut self, name: &str, v: Var) {
+        let s = self.ensure_slot(name);
+        self.slots[s] = Some(v);
+    }
+
     /// A global's string value (for FS, OFS, ORS, RS, SUBSEP, ...).
     fn var_str(&self, name: &str) -> Rc<[u8]> {
         if let Some(s) = self.special_str(name) {
             return s;
         }
-        match self.globals.get(name) {
+        match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
             Some(Var::Scalar(Value::Num(n))) => {
                 let fmt = if name == "CONVFMT" {
                     Rc::from(&b"%.6g"[..])
@@ -1141,7 +1344,7 @@ impl<'p> Interp<'p> {
         if let Some(v) = self.special_slot(name) {
             return v.to_num();
         }
-        match self.globals.get(name) {
+        match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
             Some(Var::Scalar(v)) => v.to_num(),
             _ => 0.0,
         }
@@ -1153,64 +1356,6 @@ impl<'p> Interp<'p> {
         frame.params.iter().position(|p| p == name)
     }
 
-    /// Write the cached global back into the map.  Cheap when the cache
-    /// is empty; otherwise one map update.  Called when a different name,
-    /// or the same name from a different expression, is about to be used,
-    /// and before any read of the map that bypasses the cache.
-    fn store_scalar(&mut self) {
-        if !self.sc_on {
-            return;
-        }
-        let v = self.sc_val.clone();
-        if let Some(Var::Scalar(slot)) = self.globals.get_mut(self.sc_name.as_str()) {
-            *slot = v;
-        }
-    }
-
-    /// True when `name` is the scalar already in the cache.
-    ///
-    /// The pointer and the length are not enough.  `-v aa=1 -v bb=2`
-    /// builds each name in a temporary, and the allocator can hand the
-    /// second name the same address as the first.  The letters have to
-    /// match too, or `bb` would be written into `aa`.
-    fn scalar_is_cached(&self, name: &str) -> bool {
-        self.sc_on
-            && self.sc_ptr == name.as_ptr()
-            && self.sc_len == name.len()
-            && self.sc_name == name
-    }
-
-    /// Point the cache at `name`, which is an ordinary scalar.  No work
-    /// when this expression's name is already the one cached.
-    fn touch_scalar(&mut self, name: &str) {
-        let p = name.as_ptr();
-        if self.scalar_is_cached(name) {
-            return;
-        }
-        self.store_scalar();
-        self.sc_on = false;
-        if self.special_slot(name).is_some() || name == "NF" {
-            return;
-        }
-        let v = match self.globals.get(name) {
-            Some(Var::Scalar(v)) => v.clone(),
-            // An array, or a missing name that might still become one:
-            // leave it to the caller.  A missing name used as a scalar is
-            // created below.
-            Some(Var::Array(_)) => return,
-            None => {
-                self.globals
-                    .insert(name.to_string(), Var::Scalar(Value::Uninit));
-                Value::Uninit
-            }
-        };
-        self.sc_ptr = p;
-        self.sc_len = name.len();
-        self.sc_name = name.to_string();
-        self.sc_val = v;
-        self.sc_on = true;
-    }
-
     fn get_global(&mut self, name: &str) -> R<Value> {
         if name == "NF" {
             return Ok(Value::Num(self.get_nf()?));
@@ -1218,16 +1363,14 @@ impl<'p> Interp<'p> {
         if let Some(v) = self.special_slot(name) {
             return Ok(v.clone());
         }
-        self.touch_scalar(name);
-        if self.scalar_is_cached(name) {
-            return Ok(self.sc_val.clone());
-        }
-        match self.globals.get(name) {
+        let slot = self.slot_of(name);
+        match &self.slots[slot] {
             Some(Var::Scalar(v)) => Ok(v.clone()),
             Some(Var::Array(_)) => rt(format!("can't use array {name} in scalar context")),
             None => {
-                self.globals
-                    .insert(name.to_string(), Var::Scalar(Value::Uninit));
+                // First scalar use decides the name: it becomes an
+                // uninitialized scalar, which reads as 0 and "".
+                self.slots[slot] = Some(Var::Scalar(Value::Uninit));
                 Ok(Value::Uninit)
             }
         }
@@ -1241,19 +1384,11 @@ impl<'p> Interp<'p> {
             *slot = v;
             return Ok(());
         }
-        self.touch_scalar(name);
-        if self.scalar_is_cached(name) {
-            self.sc_val = v;
-            return Ok(());
-        }
-        match self.globals.get_mut(name) {
+        let slot = self.slot_of(name);
+        match &self.slots[slot] {
             Some(Var::Array(_)) => rt(format!("can't assign to {name}; it's an array name")),
-            Some(Var::Scalar(old)) => {
-                *old = v;
-                Ok(())
-            }
-            None => {
-                self.globals.insert(name.to_string(), Var::Scalar(v));
+            Some(Var::Scalar(_)) | None => {
+                self.slots[slot] = Some(Var::Scalar(v));
                 Ok(())
             }
         }
@@ -1285,14 +1420,13 @@ impl<'p> Interp<'p> {
         if name == "NF" || self.special_slot(name).is_some() {
             return rt(format!("can't use scalar {name} as array"));
         }
-        // The cached scalar, if this is its name, is the current value.
-        self.store_scalar();
-        match self.globals.get(name) {
+        let slot = self.slot_of(name);
+        match &self.slots[slot] {
             Some(Var::Array(a)) => Ok(a.clone()),
             Some(Var::Scalar(_)) => rt(format!("can't use scalar {name} as array")),
             None => {
                 let a: ArrayRef = Rc::default();
-                self.globals.insert(name.to_string(), Var::Array(a.clone()));
+                self.slots[slot] = Some(Var::Array(a.clone()));
                 Ok(a)
             }
         }
@@ -1366,6 +1500,17 @@ impl<'p> Interp<'p> {
             return self.append_field_key(i);
         }
         let v = self.eval_keeping_key(e)?;
+        // An integer key is written straight into the buffer. Going
+        // through `to_str` would allocate a temporary string just to
+        // copy the digits and throw them away.
+        if let Value::Num(n) = v
+            && n.is_finite()
+            && n == n.trunc()
+            && n.abs() < 18446744073709551616.0
+        {
+            append_i128(&mut self.key_buf, n as i128);
+            return Ok(());
+        }
         let s = self.to_str(&v);
         self.key_buf.extend_from_slice(&s);
         Ok(())
@@ -1442,7 +1587,7 @@ impl<'p> Interp<'p> {
         if name == "NF" || self.special_slot(name).is_some() {
             return None; // a scalar, already decided
         }
-        match self.globals.get(name) {
+        match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
             Some(Var::Array(a)) => Some(Some(a.clone())),
             Some(Var::Scalar(_)) => None,
             None => Some(None),
@@ -1676,8 +1821,8 @@ impl<'p> Interp<'p> {
                 match subs {
                     None => arr.borrow_mut().clear(),
                     Some(subs) => {
-                        let key = self.subscript(subs)?;
-                        arr.borrow_mut().remove(&key);
+                        self.fill_key(subs)?;
+                        arr.borrow_mut().remove(&self.key_buf);
                     }
                 }
             }
@@ -1879,8 +2024,10 @@ impl<'p> Interp<'p> {
             },
             Expr::Index(name, subs) => {
                 let arr = self.array(name)?;
-                let key = self.subscript(subs)?;
-                arr.borrow_mut().get_or_create(&key).clone()
+                // Build the key in the reused buffer. `a[i]` used to
+                // allocate a fresh string for the subscript on every read.
+                self.fill_key(subs)?;
+                arr.borrow_mut().get_or_create(&self.key_buf).clone()
             }
             Expr::Field(index) => {
                 let v = self.eval(index)?;
@@ -1913,9 +2060,10 @@ impl<'p> Interp<'p> {
                 }
             }
             Expr::In(subs, name) => {
-                let key = self.subscript(subs)?;
+                // Subscripts first, then the array, as before.
+                self.fill_key(subs)?;
                 let arr = self.array(name)?;
-                let found = arr.borrow().contains(&key);
+                let found = arr.borrow().contains(&self.key_buf);
                 Self::bool_value(found)
             }
             Expr::Concat(l, r) => {
@@ -2026,12 +2174,13 @@ impl<'p> Interp<'p> {
             if let Some(v) = self.special_slot(name) {
                 return Ok(Cell::Scalar(v.clone()));
             }
-            self.store_scalar();
-            return Ok(match self.globals.get(name.as_str()) {
-                Some(Var::Array(a)) => Cell::Array(a.clone()),
-                Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
-                None => Cell::Untyped(Some(Link::Global(name.clone()))),
-            });
+            return Ok(
+                match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
+                    Some(Var::Array(a)) => Cell::Array(a.clone()),
+                    Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
+                    None => Cell::Untyped(Some(Link::Global(name.clone()))),
+                },
+            );
         }
         Ok(Cell::Scalar(self.eval(arg)?))
     }
@@ -2261,11 +2410,9 @@ impl<'p> Interp<'p> {
                         self.split_with_fs(&text, &fs, false)?
                     }
                 };
-                let mut a = arr.borrow_mut();
-                a.clear();
-                for (k, p) in pieces.iter().enumerate() {
-                    a.set(&Rc::from((k + 1).to_string().as_bytes()), Value::strnum(p));
-                }
+                // Reuse the `"1"` .. `"n"` keys when this array was last
+                // filled by split and nothing else has disturbed them.
+                arr.borrow_mut().replace_numbered(&pieces);
                 num(pieces.len() as f64)
             }
             Match => {
@@ -2295,11 +2442,13 @@ impl<'p> Interp<'p> {
                             Some(n) => n,
                             None => {
                                 let text = self.record.clone();
-                                let (out, n) = substitute(&re, &repl, &text, global);
-                                if n > 0 {
-                                    self.set_field(0, Value::Str(Rc::from(out)))?;
+                                match substitute_if_changed(&re, &repl, &text, global) {
+                                    Some((out, n)) => {
+                                        self.set_field(0, Value::Str(Rc::from(out)))?;
+                                        n
+                                    }
+                                    None => 0,
                                 }
-                                n
                             }
                         };
                         num(n as f64)
@@ -2310,16 +2459,24 @@ impl<'p> Interp<'p> {
                         let place = self.resolve_target(t)?;
                         let old = self.get_place(&place)?;
                         let text = self.to_str(&old);
-                        let (out, n) = substitute(&re, &repl, &text, global);
-                        if n > 0 {
-                            self.set_place(&place, Value::Str(Rc::from(out)))?;
-                        }
+                        // A miss leaves the original value in place, so a
+                        // numeric string stays a numeric string.
+                        let n = match substitute_if_changed(&re, &repl, &text, global) {
+                            Some((out, n)) => {
+                                self.set_place(&place, Value::Str(Rc::from(out)))?;
+                                n
+                            }
+                            None => 0,
+                        };
                         num(n as f64)
                     }
                     // Any other target: computed, and the result dropped.
                     Some(e) => {
                         let text = self.str_arg(e)?;
-                        num(substitute(&re, &repl, &text, global).1 as f64)
+                        num(
+                            substitute_if_changed(&re, &repl, &text, global).map_or(0, |(_, n)| n)
+                                as f64,
+                        )
                     }
                 }
             }
@@ -2437,6 +2594,28 @@ fn replace_literal(buf: &mut [u8], lit: &[u8], repl: &[u8], global: bool) -> usi
         }
     }
     count
+}
+
+/// Append the decimal spelling of `n` to `out`, matching `n.to_string()`.
+fn append_i128(out: &mut Vec<u8>, n: i128) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let neg = n < 0;
+    // `unsigned_abs` so i128::MIN does not overflow on negation.
+    let mut x = n.unsigned_abs();
+    let mut buf = [0u8; 40];
+    let mut i = buf.len();
+    while x > 0 {
+        i -= 1;
+        buf[i] = b'0' + (x % 10) as u8;
+        x /= 10;
+    }
+    if neg {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&buf[i..]);
 }
 
 /// Arithmetic with AWK's error rules: division by zero is fatal; `%` is

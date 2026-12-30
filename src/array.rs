@@ -104,6 +104,23 @@ impl std::fmt::Debug for FxBuildHasher {
     }
 }
 
+/// True when `key` is the decimal spelling of `n` (`n >= 1`), with no
+/// leading zeros. Used to recognise the keys `split` itself writes.
+fn key_is_index(key: &[u8], n: usize) -> bool {
+    let mut buf = [0u8; 20];
+    let mut x = n;
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (x % 10) as u8;
+        x /= 10;
+        if x == 0 {
+            break;
+        }
+    }
+    key == &buf[i..]
+}
+
 /// A seed the program text cannot predict.  The standard library's
 /// `RandomState` draws one from the operating system; hashing nothing
 /// still folds that secret in, so `finish` is a random `u64`.
@@ -202,6 +219,49 @@ impl Array {
         *self.get_or_create(key) = v;
     }
 
+    /// Replace the array with `split` results: keys `"1"` .. `"n"`.
+    ///
+    /// A later `split` into the same array often has a similar length.
+    /// When the old keys are already those numbers, in order, with no
+    /// holes, the key strings stay and only the values change. POSIX
+    /// still requires every old element to disappear, so a shorter split
+    /// drops the tail. Any other shape (a hole, a deleted key, a name
+    /// that is not `"1"`, `"2"`, ...) falls back to a full clear.
+    pub fn replace_numbered(&mut self, pieces: &[Vec<u8>]) {
+        let reusable = self.entries.len() == self.index.len()
+            && self
+                .entries
+                .iter()
+                .enumerate()
+                .all(|(i, e)| e.as_ref().is_some_and(|(k, _)| key_is_index(k, i + 1)));
+        if !reusable {
+            self.clear();
+            for (k, p) in pieces.iter().enumerate() {
+                self.set(&Rc::from((k + 1).to_string().as_bytes()), Value::strnum(p));
+            }
+            return;
+        }
+        let old = self.entries.len();
+        let n = pieces.len();
+        for (k, p) in pieces.iter().enumerate().take(old) {
+            self.entries[k].as_mut().unwrap().1 = Value::strnum(p);
+        }
+        if n > old {
+            for (k, p) in pieces.iter().enumerate().skip(old) {
+                self.set(&Rc::from((k + 1).to_string().as_bytes()), Value::strnum(p));
+            }
+        } else if n < old {
+            // Collect the tail keys first. `remove` may compact `entries`
+            // once holes pile up, which would invalidate later indices.
+            let tail: Vec<Key> = (n..old)
+                .map(|k| self.entries[k].as_ref().unwrap().0.clone())
+                .collect();
+            for key in tail {
+                self.remove(&key);
+            }
+        }
+    }
+
     pub fn remove(&mut self, key: &[u8]) {
         if let Some(i) = self.index.remove(key) {
             self.entries[i] = None;
@@ -263,6 +323,22 @@ mod tests {
         assert!(a.contains(b"99"));
         assert!(!a.contains(b"98"));
         assert_eq!(a.get(b"99").unwrap().to_num(), 99.0);
+        let mut split = Array::new();
+        split.replace_numbered(&[b"aa".to_vec(), b"bb".to_vec()]);
+        split.replace_numbered(&[b"c".to_vec()]);
+        assert_eq!(split.len(), 1);
+        assert_eq!(split.get(b"1").unwrap().to_str(b"").as_ref(), b"c");
+        assert!(split.get(b"2").is_none());
+        // Shrinking past the compaction threshold must not walk stale indices.
+        let many: Vec<Vec<u8>> = (0..40).map(|i| vec![b'a' + (i % 26) as u8]).collect();
+        split.replace_numbered(&many);
+        split.replace_numbered(&[b"z".to_vec()]);
+        assert_eq!(split.len(), 1);
+        assert_eq!(split.get(b"1").unwrap().to_str(b"").as_ref(), b"z");
+        split.set(&k("x"), Value::Num(1.0));
+        split.replace_numbered(&[b"q".to_vec()]);
+        assert_eq!(split.len(), 1);
+        assert!(split.get(b"x").is_none());
         let mut b = Array::new();
         assert_eq!(b.add_number(b"b", 1.0), 0.0);
         assert_eq!(b.add_number(b"a", 1.0), 0.0);

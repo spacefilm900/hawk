@@ -97,6 +97,81 @@ fn array_increment_keeps_field_text_and_insertion_order() {
 }
 
 #[test]
+fn untyped_scalar_and_array_rules_survive_across_spellings() {
+    // A name that is only mentioned stays untyped: length does not create
+    // it, and using it as an array later is still allowed. Once it is a
+    // scalar, using it as an array is an error, and the reverse as well.
+    assert_eq!(
+        out(&["BEGIN { print length(u), (\"x\" in u), length(u) }"], ""),
+        "0 0 0\n"
+    );
+    let (_, e, rc) = hawk(&["BEGIN { x = 1; print x[1] }"], "");
+    assert_eq!(rc, 2);
+    assert!(e.contains("can't use scalar x as array"), "{e}");
+    let (_, e, rc) = hawk(&["BEGIN { a[1] = 1; print a }"], "");
+    assert_eq!(rc, 2);
+    assert!(e.contains("can't use array a in scalar context"), "{e}");
+    // The action and END spell `s` separately; both must see the same slot.
+    assert_eq!(out(&["{ s += $1 } END { print s }"], "2\n3\n"), "5\n");
+}
+
+#[test]
+fn function_arguments_share_arrays_and_copy_scalars() {
+    assert_eq!(
+        out(
+            &["function setv(x) { x = 9 } \
+                 function fill(a) { a[1] = 4 } \
+                 function maybe(p) { p[1] = 5 } \
+                 BEGIN { v = 1; setv(v); print v; fill(g); print g[1]; maybe(h); print h[1] }"],
+            ""
+        ),
+        "1\n4\n5\n"
+    );
+}
+
+#[test]
+fn command_line_assignments_and_specials_stay_visible() {
+    assert_eq!(
+        out(&["-v", "n=10", "BEGIN { print n + 1, ARGC, ARGV[0] }"], ""),
+        "11 1 awk\n"
+    );
+    assert_eq!(out(&["BEGIN { print NR, NF, FS == \" \" }"], ""), "0 0 1\n");
+    // Set the variable in the child so a value in the developer's shell
+    // cannot change the expected output.
+    let output = Command::new(env!("CARGO_BIN_EXE_hawk"))
+        .env("LC_ALL", "C")
+        .env("HAWK_SLOT_TEST", "slot-ok")
+        .args(["{ print FILENAME, ENVIRON[\"HAWK_SLOT_TEST\"] }"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("hawk runs");
+    let mut output = output;
+    output.stdin.take().unwrap().write_all(b"x\n").unwrap();
+    let output = output.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "- slot-ok\n");
+}
+
+#[test]
+fn argc_assignment_operand_limits_the_files_that_are_read() {
+    // ARGC=2 leaves only ARGV[1], the assignment itself, so the file
+    // operands after it are not read. The old one-name cache could keep
+    // the original ARGC and open those files anyway.
+    let dir = std::env::temp_dir();
+    let a = dir.join("hawk_argc_a.txt");
+    let b = dir.join("hawk_argc_b.txt");
+    std::fs::write(&a, "a\n").unwrap();
+    std::fs::write(&b, "b\n").unwrap();
+    let prog = "{ print }";
+    let a = a.to_str().unwrap();
+    let b = b.to_str().unwrap();
+    assert_eq!(out(&[prog, "ARGC=2", a, b], ""), "");
+    assert_eq!(out(&[prog, a, b], ""), "a\nb\n");
+}
+
+#[test]
 fn command_line_assignments_of_the_same_length_stay_distinct() {
     // Two -v names of the same length are built in a temporary that the
     // allocator may reuse. Each assignment has to stick to its own name.
@@ -346,6 +421,39 @@ fn regex_matching_and_patterns() {
 }
 
 #[test]
+fn sub_miss_leaves_the_target_and_still_evaluates_the_replacement() {
+    // A miss must not rewrite the target: a numeric string stays a
+    // numeric string, and $0 keeps its fields. The replacement is still
+    // evaluated, and an indexed target still steps its subscript once.
+    assert_eq!(
+        out(
+            &[
+                "-v",
+                "x=10.0",
+                "BEGIN { print sub(/z/, \"Q\", x), x, (x == 10), (x == \"10.0\") }"
+            ],
+            ""
+        ),
+        "0 10.0 1 1\n"
+    );
+    assert_eq!(
+        out(&["{ print sub(/z/, \"Q\"), $0, NF, $1 }"], "ab cd\n"),
+        "0 ab cd 2 ab\n"
+    );
+    assert_eq!(
+        out(
+            &["BEGIN { i = 0; a[1] = \"aa\"; print sub(/z/, \"Q\" i++, a[1]), a[1], i }"],
+            ""
+        ),
+        "0 aa 1\n"
+    );
+    assert_eq!(
+        out(&["BEGIN { y = \"ab\"; print gsub(/z/, \"Q\", y), y }"], ""),
+        "0 ab\n"
+    );
+}
+
+#[test]
 fn sub_and_gsub() {
     let prog = r#"{ n = gsub(/o/, "<&>"); print n, $0, NF
                     x = "aaa"; sub(/a/, "\\&", x); print x
@@ -355,6 +463,46 @@ fn sub_and_gsub() {
     assert_eq!(
         out(&[prog], "foo bar\n"),
         "2 f<o><o> bar 2\n&aa\n-a-b-d-\nQ 2\n0 f<o><o> bar\n"
+    );
+}
+
+#[test]
+fn split_replaces_the_array_including_leftover_and_foreign_keys() {
+    // POSIX split deletes every old element first. A shorter split must
+    // drop the tail; a hole or a non-numeric key must not survive.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { split(\"a b c\", p); split(\"x y\", p); print length(p), p[1], p[2], (3 in p) }"
+            ],
+            ""
+        ),
+        "2 x y 0\n"
+    );
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { split(\"a b c\", p); delete p[2]; split(\"x y z\", p); print p[1], p[2], p[3], length(p) }"
+            ],
+            ""
+        ),
+        "x y z 3\n"
+    );
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { p[\"x\"] = 1; split(\"a b\", p); print length(p), p[1], p[2], (\"x\" in p) }"
+            ],
+            ""
+        ),
+        "2 a b 0\n"
+    );
+    assert_eq!(
+        out(
+            &["BEGIN { n = split(\"a b c d\", p); for (i = 1; i <= n; i++) s = s p[i]; print s }"],
+            ""
+        ),
+        "abcd\n"
     );
 }
 
@@ -546,6 +694,69 @@ fn environ_values_are_strnums_but_hex_is_a_string() {
         "1 1 0 1\na\\tb\n[ 42 ]\n"
     );
     assert!(out.status.success());
+}
+
+#[test]
+fn array_read_creates_a_missing_element_and_keeps_subscript_text() {
+    // Reading a[k] creates the element. The key is the subscript's text,
+    // so 1 and "1" are the same element, and "010" is not 10.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { print a[1], (1 in a), a[\"1\"]; print b[\"010\"], (10 in b), (\"010\" in b) }"
+            ],
+            ""
+        ),
+        " 1 \n 0 1\n"
+    );
+}
+
+#[test]
+fn array_read_in_and_delete_evaluate_subscripts_once() {
+    // The subscript is evaluated once, left to right for several indices,
+    // and a nested increment must not leak into the outer key.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { i = 1; a[1] = \"x\"; print a[i++], i; i = 1; print (i++ in a), i; \
+                 i = 1; delete a[i++]; print i, (1 in a) }"
+            ],
+            ""
+        ),
+        "x 2\n1 2\n2 0\n"
+    );
+    assert_eq!(
+        out(
+            &["function f(x) { c[$1]++; return x } \
+                 { a[\"bar\"] = 7; print a[f(\"bar\")]; for (k in c) print k, c[k] }"],
+            "foo\n"
+        ),
+        "7\nfoo 1\n"
+    );
+}
+
+#[test]
+fn integer_and_convfmt_subscripts_name_the_same_element() {
+    // 2 and 2.0 are the same key. A non-integer uses CONVFMT, so 1.5
+    // and 1.50 meet only when the format prints them the same way.
+    assert_eq!(
+        out(
+            &["BEGIN { a[2] = 9; print a[2.0]; CONVFMT = \"%.2f\"; b[1.5] = 3; print b[1.50] }"],
+            ""
+        ),
+        "9\n3\n"
+    );
+}
+
+#[test]
+fn multi_subscript_read_joins_with_subsep() {
+    assert_eq!(
+        out(
+            &["BEGIN { SUBSEP = \":\"; a[1, 2] = \"xy\"; print a[1, 2], ((1, 2) in a), a[1, 3] }"],
+            ""
+        ),
+        "xy 1 \n"
+    );
 }
 
 /// A directory operand cannot be opened: the same message as a missing

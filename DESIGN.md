@@ -139,9 +139,11 @@ spots that section names (variable lookup, a fresh string per field) were
 removed without changing what programs print. Compiling the tree to
 closures or bytecode was not done; that section says what it would take.
 
-* **Variables.** Globals live in a hash map from name to
-  `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing name is still
-  untyped. Function parameters live in the current `Frame` as `Cell`s; an
+* **Variables.** Each ordinary global has a numbered slot holding
+  `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing slot is still
+  untyped. Spellings in the syntax tree are interned at start-up, so a
+  lookup can use the address of that spelling and then check the letters.
+  Function parameters live in the current `Frame` as `Cell`s; an
   untyped parameter remembers (`Link`) which caller variable it came from,
   so that if the function uses it as an array the caller's variable becomes
   that same array (pyawk's binder rules, ported one-to-one).
@@ -699,6 +701,52 @@ field that moved (the others are in the commit message):
 * **`panic = "abort"` in the release profile.** Times did not move. The
   binary went from about 1.1 MiB to 993,000 bytes.
 
+### Shakespeare volume round (December 2026)
+
+The five small benchmarks were already close to mawk. The Shakespeare
+volume test was not: hawk took about 1.65 s on the body. gawk 5.4.1 with
+its default matcher took about 0.99 s; gawk 5.3.2, and gawk 5.4.1 with
+`GAWK_GNU_MATCHERS=1`, took about 0.62 s. gawk 5.4's default matcher is
+slower on this regex work than the matcher gawk 5.3 uses. The earlier
+tables in this section that name gawk were measured against that older
+matcher, so they are not comparable with a gawk 5.4 default timing.
+Callgrind and scratch programs showed the cost was the AWK loop over the
+split pieces, not the regex split itself. Four general changes followed,
+each keeping the printed results the same:
+
+* Array reads, `in` and `delete` build the key in the reused buffer.
+  Integer subscripts are written as digits into that buffer.
+* `sub` and `gsub` keep the original string when the pattern misses,
+  instead of copying it and throwing the copy away.
+* `split` reuses the keys `"1"` .. `"n"` when it fills the same array
+  again and nothing else has disturbed those keys.
+* Every ordinary global lives in a slot. The one-name cache is gone.
+
+Times below are interleaved medians on the investigation VM, `LC_ALL=C`,
+seconds. Absolute times differ on other machines.
+
+| awk | body | reversed |
+|---|---:|---:|
+| mawk | 0.251 | 0.241 |
+| gawk 5.3.2 | 0.615 | 0.590 |
+| gawk 5.4.1, `GAWK_GNU_MATCHERS=1` | 0.631 | 0.602 |
+| gawk 5.4.1 default | 0.995 | 0.956 |
+| hawk before | 1.656 | 1.563 |
+| hawk after | 0.836 | 0.792 |
+
+hawk after this round is faster than gawk 5.4.1 with the default matcher
+and slower than gawk 5.3.2 and than gawk 5.4.1 with the older matchers.
+
+On the same VM the five `tools/bench.py` programs stayed level with the
+previous hawk. Against gawk 5.3.2 hawk is still ahead on gsub (0.09
+against 0.21) and on regex FS (0.08 against 0.13), and close on the
+regex filter. Against
+gawk 5.4.1 default those gawk times are higher because of the new matcher
+(regex filter 0.28, gsub 0.34, regex FS 0.29) and should not be read as
+the old gawk column. UTF-8 mode on Shakespeare, measured earlier on this
+VM against gawk 5.4.1 default, was hawk 0.872 s and gawk 1.140 s on the
+body.
+
 ### What is left, and what a compiler would buy
 
 The programs that were allocation-bound are now close to mawk: regex FS
@@ -717,12 +765,9 @@ addition.
 
 Closing that means compiling the tree, which this round does not do.
 
-* **Slots for every variable**, not just the last one touched. A pass
-  over the tree gives each name a number. `get` and `set` index a `Vec`.
-  The one-name cache above is that idea for the single hot name. Doing
-  it for all names removes the write-back when `END` uses a different
-  copy of the same letters, and it is the storage a compiler wants
-  anyway.
+* **Slots for every variable** are now in place. A pass over the tree
+  gives each name a number, and `get` and `set` index a `Vec`. That is
+  the storage a compiler wants anyway.
 * **Closures or bytecode.** pyawk turns each expression into a Python
   function before running. The Rust equivalent is either a closure per
   node (awkward, because the closure has to hold a mutable interpreter)

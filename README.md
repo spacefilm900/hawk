@@ -64,21 +64,27 @@ Nothing is deferred at present.
 figures.
 
 Times from `tools/bench.py` (500,000 lines, best of 3, `LC_ALL=C`, seconds)
-on the Linux build box used for development, with mawk and gawk on the same
-box. Times will differ on other machines; the comparison between columns is
-the point.
+on one machine. Times will differ elsewhere; the comparison between
+columns is the point. gawk 5.4's default regular-expression matcher is
+slower on this regex work than gawk 5.3, and slower than gawk 5.4 with
+`GAWK_GNU_MATCHERS=1`, which selects the older matcher. The earlier README
+figures for gawk matched that older matcher, so they are not comparable
+with the gawk 5.4 default column below.
 
-| program | hawk | mawk | gawk |
-|---|---:|---:|---:|
-| field sum | 0.07 | 0.05 | 0.07 |
-| regex filter | 0.06 | 0.05 | 0.06 |
-| gsub | 0.09 | 0.05 | 0.20 |
-| regex FS + arrays | 0.08 | 0.08 | 0.12 |
-| printf | 0.21 | 0.22 | 0.34 |
+| program | hawk | mawk | gawk 5.3.2 | gawk 5.4.1 default | gawk 5.4.1 GNU matchers |
+|---|---:|---:|---:|---:|---:|
+| field sum | 0.07 | 0.05 | 0.08 | 0.08 | 0.07 |
+| regex filter | 0.05 | 0.05 | 0.06 | 0.28 | 0.05 |
+| gsub | 0.09 | 0.05 | 0.21 | 0.34 | 0.20 |
+| regex FS + arrays | 0.08 | 0.08 | 0.13 | 0.29 | 0.13 |
+| printf | 0.20 | 0.22 | 0.38 | 0.38 | 0.40 |
 
 UTF-8 mode (`--locale C.UTF-8`) is within a hundredth of those hawk
-numbers. DESIGN.md, "Performance", has the earlier figures, says what
-changed and what a compiler would still buy.
+numbers. On the Shakespeare volume test, on the same machine, hawk now
+takes about 0.84 s on the body. That is faster than gawk 5.4.1 with its
+default matcher (about 1.00 s) and slower than gawk 5.3.2 (about 0.62 s)
+and gawk 5.4.1 with the older matchers (about 0.63 s). DESIGN.md,
+"Performance", has the earlier figures and what changed.
 
 ## Building
 
@@ -88,11 +94,11 @@ package an older Rust that cannot build hawk.
 
 ## Tests
 
-Current results (`make check`, 24 Nov 2026):
+Current results (`make check`, 30 Dec 2026):
 
 | suite | result |
 |---|---|
-| Rust unit and integration tests | 201 passed |
+| Rust unit and integration tests | 211 passed |
 | golden corpus | 154 of 154 |
 | imported onetrue suite | 215 passed, 9 skipped |
 | imported gawk suite | 192 passed, 112 skipped |
