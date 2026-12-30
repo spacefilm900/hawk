@@ -166,6 +166,52 @@ fn invalid_bytes_survive_tolower_and_split() {
 }
 
 #[test]
+fn concat_ternary_and_in_match() {
+    same(
+        &[
+            "BEGIN { s = \"a\" \"b\"; print s; print (1 ? \"y\" : \"n\"); a[1]=1; print ((1) in a), ((2) in a) }",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn append_assignment_matches_and_sees_side_effects() {
+    same(
+        &["BEGIN { s = \"x\"; s = s \"y\"; print s; s = \"z\"; t = s; s = s \"q\"; print s, t }"],
+        "",
+    );
+}
+
+#[test]
+fn do_break_continue_match() {
+    same(
+        &[
+            "BEGIN { i = 0; do { i++; if (i == 2) continue; s = s i } while (i < 4); print s; for (j = 0; j < 5; j++) { if (j == 3) break; t = t j } print t }",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn user_function_and_array_ref_match() {
+    same(
+        &[
+            "function f(x) { return x + 1 } function fill(a) { a[1] = 7 } function rec(n) { return n <= 1 ? 1 : n * rec(n-1) } BEGIN { print f(41); fill(g); print g[1]; print rec(5); print f(1, 2+3) }",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn function_extra_argument_is_evaluated() {
+    same(
+        &["function f(x) { return x } BEGIN { i = 0; print f(1, i = 4); print i }"],
+        "",
+    );
+}
+
+#[test]
 fn while_and_else_match() {
     same(
         &["BEGIN { i = 0; while (i < 3) i++; if (i == 3) print \"yes\"; else print \"no\" }"],

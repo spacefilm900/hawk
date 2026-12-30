@@ -65,14 +65,14 @@ enum Var {
 /// Where an untyped function parameter came from, so that if the function
 /// uses it as an array the caller's variable becomes that same array.
 #[derive(Clone)]
-enum Link {
+pub(crate) enum Link {
     Global(String),
     /// Frame number and slot of a caller's untyped local.
     Local(usize, usize),
 }
 
 /// One local variable (parameter) of a running function call.
-enum Cell {
+pub(crate) enum Cell {
     Untyped(Option<Link>),
     Scalar(Value),
     Array(ArrayRef),
@@ -307,6 +307,11 @@ pub struct Interp<'p> {
     /// Compiled bytecode when `HAWK_VM` is set and the program is in the
     /// slice.  `None` means this run uses the tree walker.
     vm: Option<crate::vm::Compiled>,
+    /// Set when a compiled function executes `return`.
+    vm_return: Option<Value>,
+    /// One runner stack per compiled function.  A recursive call needs a
+    /// fresh runner, so each function keeps the runners it has entered.
+    vm_runners: Vec<Vec<crate::vm::Runner>>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -419,6 +424,8 @@ impl<'p> Interp<'p> {
             name_slot: FxMap::default(),
             ptr_slot: FxMap::default(),
             vm: None,
+            vm_return: None,
+            vm_runners: Vec::new(),
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
@@ -427,6 +434,9 @@ impl<'p> Interp<'p> {
         // compiles to nothing and keeps the tree walker.
         if std::env::var_os("HAWK_VM").is_some() {
             it.vm = crate::vm::compile(prog);
+            if let Some(compiled) = &it.vm {
+                it.vm_runners = compiled.functions.iter().map(|_| Vec::new()).collect();
+            }
             if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
                 let line = if it.vm.is_some() { "vm\n" } else { "walk\n" };
                 let _ = std::fs::OpenOptions::new()
@@ -2591,18 +2601,121 @@ impl<'p> Interp<'p> {
     // bytecode engine in `vm.rs` can call them with values it has already
     // computed.  They do not change the rules; they only skip the tree walk.
 
+    pub(crate) fn vm_get_local(&mut self, slot: usize) -> R<Value> {
+        let name = self.frames.last().unwrap().params[slot].clone();
+        self.get_local(slot, &name)
+    }
+
+    pub(crate) fn vm_set_local(&mut self, slot: usize, v: Value) -> R<()> {
+        let name = self.frames.last().unwrap().params[slot].clone();
+        self.set_local(slot, &name, v)
+    }
+
     pub(crate) fn vm_get(&mut self, name: &str) -> R<Value> {
+        if let Some(slot) = self.local_index(name) {
+            return self.get_local(slot, name);
+        }
         self.get_global(name)
     }
 
     pub(crate) fn vm_set(&mut self, name: &str, v: Value) -> R<()> {
+        if let Some(slot) = self.local_index(name) {
+            return self.set_local(slot, name, v);
+        }
         self.set_global(name, v)
+    }
+
+    pub(crate) fn vm_function(&self, index: usize) -> Option<Rc<crate::vm::FunctionChunk>> {
+        self.vm.as_ref()?.functions.get(index).cloned()
+    }
+
+    pub(crate) fn vm_take_runner(
+        &mut self,
+        index: usize,
+        chunk: &crate::vm::Chunk,
+    ) -> crate::vm::Runner {
+        if let Some(runner) = self.vm_runners.get_mut(index).and_then(|stack| stack.pop()) {
+            return runner;
+        }
+        crate::vm::Runner::new(self, chunk)
+    }
+
+    pub(crate) fn vm_put_runner(&mut self, index: usize, runner: crate::vm::Runner) {
+        if let Some(stack) = self.vm_runners.get_mut(index) {
+            stack.push(runner);
+        }
+    }
+
+    pub(crate) fn vm_set_return(&mut self, v: Value) {
+        self.vm_return = Some(v);
+    }
+
+    /// Bind one function argument.  A bare name is passed by the same
+    /// rules as the tree walker; any other argument is a value.
+    pub(crate) fn vm_bind_name(&mut self, name: &str) -> R<Cell> {
+        if let Some(slot) = self.local_index(name) {
+            let frame = self.frames.len() - 1;
+            return Ok(match &self.frames[frame].cells[slot] {
+                Cell::Array(a) => Cell::Array(a.clone()),
+                Cell::Scalar(v) => Cell::Scalar(v.clone()),
+                Cell::Untyped(_) => Cell::Untyped(Some(Link::Local(frame, slot))),
+            });
+        }
+        if name == "NF" {
+            return Ok(Cell::Scalar(Value::Num(self.get_nf()?)));
+        }
+        if let Some(v) = self.special_slot(name) {
+            return Ok(Cell::Scalar(v.clone()));
+        }
+        Ok(
+            match self.find_slot(name).and_then(|s| self.slots[s].as_ref()) {
+                Some(Var::Array(a)) => Cell::Array(a.clone()),
+                Some(Var::Scalar(v)) => Cell::Scalar(v.clone()),
+                None => Cell::Untyped(Some(Link::Global(name.to_string()))),
+            },
+        )
+    }
+
+    pub(crate) fn vm_enter(&mut self, name: &str, mut cells: Vec<Cell>) -> R<()> {
+        let prog = self.prog;
+        let func = prog.function(name).ok_or_else(|| {
+            Unwind::Err(Error::Runtime(format!("calling undefined function {name}")))
+        })?;
+        while cells.len() < func.params.len() {
+            cells.push(Cell::Untyped(None));
+        }
+        if self.stack_base.saturating_sub(stack_position()) > self.stack_budget {
+            return rt("function call nesting too deep (runaway recursion?)");
+        }
+        self.frames.push(Frame {
+            params: &func.params,
+            cells,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn vm_leave(&mut self) -> Value {
+        self.frames.pop();
+        self.vm_return.take().unwrap_or(Value::Uninit)
+    }
+
+    pub(crate) fn vm_concat(&self, left: &Value, right: &Value) -> Value {
+        let a = self.to_str(left);
+        let b = self.to_str(right);
+        let mut s = Vec::with_capacity(a.len() + b.len());
+        s.extend_from_slice(&a);
+        s.extend_from_slice(&b);
+        Value::Str(Rc::from(s))
+    }
+
+    pub(crate) fn vm_has_elem(&mut self, arr: &ArrayRef, key: &[u8]) -> bool {
+        arr.borrow().contains(key)
     }
 
     /// Slot number for an ordinary global, or `None` for NF and the
     /// built-in variables that do not live in `slots`.
     pub(crate) fn vm_slot(&mut self, name: &str) -> Option<usize> {
-        if name == "NF" || self.special_slot(name).is_some() {
+        if self.local_index(name).is_some() || name == "NF" || self.special_slot(name).is_some() {
             return None;
         }
         Some(self.slot_of(name))

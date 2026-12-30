@@ -37,6 +37,20 @@ pub enum Op {
     ToKey,
     /// Pop two keys and push them joined by SUBSEP.
     ConcatKey,
+    /// Pop two values and push their concatenation.
+    Concat,
+    /// `key in array`.  The key is on the stack.
+    In(u16),
+    /// Call a user function.  `refs` says which arguments were bare names.
+    CallUser {
+        func: u16,
+        argc: u8,
+    },
+    /// Push a reference to a variable, for a function argument.
+    Ref(u16),
+    Return,
+    /// Leave the current function with the uninitialized value.
+    ReturnNone,
     LoadElem(u16),
     StoreElem(u16),
     Dup,
@@ -75,6 +89,9 @@ pub enum Op {
     },
     /// `slot = slot + 1`.
     IncSlot(u16),
+    /// A function parameter or local, by index in the current frame.
+    LoadLocal(u16),
+    StoreLocal(u16),
     /// `split($0, array, /regex/)`.
     SplitRecord {
         array: u16,
@@ -131,16 +148,29 @@ pub struct Compiled {
     pub begin: Vec<Chunk>,
     pub rules: Vec<Chunk>,
     pub end: Vec<Chunk>,
+    pub functions: Vec<Rc<FunctionChunk>>,
+}
+
+/// One compiled user function.
+#[derive(Clone, Debug)]
+pub struct FunctionChunk {
+    pub name: String,
+    pub params: Vec<String>,
+    pub chunk: Chunk,
 }
 
 /// Compile `prog` when every construct is in the slice.
 pub fn compile(prog: &Program) -> Option<Compiled> {
-    if !prog.functions.is_empty() {
-        return None;
-    }
     let mut begin = Vec::new();
     for block in &prog.begin {
-        begin.push(compile_block(block)?);
+        begin.push(compile_block_with(
+            block,
+            &prog
+                .functions
+                .iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>(),
+        )?);
     }
     let mut rules = Vec::new();
     for rule in &prog.rules {
@@ -148,17 +178,56 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
             return None;
         }
         let body = rule.action.as_ref()?;
-        rules.push(compile_block(body)?);
+        rules.push(compile_block_with(
+            body,
+            &prog
+                .functions
+                .iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>(),
+        )?);
     }
     let mut end = Vec::new();
     for block in &prog.end {
-        end.push(compile_block(block)?);
+        end.push(compile_block_with(
+            block,
+            &prog
+                .functions
+                .iter()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>(),
+        )?);
     }
-    Some(Compiled { begin, rules, end })
+    let names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
+    let mut functions = Vec::new();
+    for f in &prog.functions {
+        functions.push(Rc::new(FunctionChunk {
+            name: f.name.clone(),
+            params: f.params.clone(),
+            chunk: compile_function(&f.body, &names, &f.params)?,
+        }));
+    }
+    Some(Compiled {
+        begin,
+        rules,
+        end,
+        functions,
+    })
 }
 
-fn compile_block(stmts: &[Stmt]) -> Option<Chunk> {
+fn compile_function(stmts: &[Stmt], functions: &[String], locals: &[String]) -> Option<Chunk> {
     let mut c = Compiler::fresh();
+    c.functions = functions.to_vec();
+    c.locals = locals.to_vec();
+    for s in stmts {
+        c.stmt(s)?;
+    }
+    Some(c.chunk)
+}
+
+fn compile_block_with(stmts: &[Stmt], functions: &[String]) -> Option<Chunk> {
+    let mut c = Compiler::fresh();
+    c.functions = functions.to_vec();
     for s in stmts {
         c.stmt(s)?;
     }
@@ -167,12 +236,31 @@ fn compile_block(stmts: &[Stmt]) -> Option<Chunk> {
 
 struct Compiler {
     chunk: Chunk,
+    functions: Vec<String>,
+    /// Parameter names of the function being compiled, if any.
+    locals: Vec<String>,
+    /// For each open loop: instruction indices of breaks to patch, and
+    /// the address `continue` jumps to.
+    loops: Vec<Loop>,
+    /// Compiler recursion depth.  A chain the parser accepts can be deep
+    /// enough to overflow a 2 MiB thread if the compiler recurses freely.
+    depth: u32,
+}
+
+struct Loop {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    continue_to: u32,
 }
 
 impl Compiler {
     fn fresh() -> Self {
         Compiler {
             chunk: Chunk::default(),
+            functions: Vec::new(),
+            locals: Vec::new(),
+            loops: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -184,6 +272,10 @@ impl Compiler {
                 strings: self.chunk.strings.clone(),
                 regexes: self.chunk.regexes.clone(),
             },
+            functions: self.functions.clone(),
+            locals: self.locals.clone(),
+            loops: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -191,6 +283,28 @@ impl Compiler {
         self.chunk.names = child.chunk.names.clone();
         self.chunk.strings = child.chunk.strings.clone();
         self.chunk.regexes = child.chunk.regexes.clone();
+    }
+
+    fn load_var(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::LoadLocal(i));
+        } else {
+            let i = self.name(name);
+            self.emit(Op::Load(i));
+        }
+    }
+
+    fn store_var(&mut self, name: &str) {
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreLocal(i));
+        } else {
+            let i = self.name(name);
+            self.emit(Op::Store(i));
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<u16> {
+        self.locals.iter().position(|n| n == name).map(|i| i as u16)
     }
 
     fn name(&mut self, name: &str) -> u16 {
@@ -229,6 +343,17 @@ impl Compiler {
     }
 
     fn stmt(&mut self, s: &Stmt) -> Option<()> {
+        self.depth += 1;
+        if self.depth > 400 {
+            self.depth -= 1;
+            return None;
+        }
+        let result = self.stmt_inner(s);
+        self.depth -= 1;
+        result
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) -> Option<()> {
         match s {
             Stmt::Block(body) => {
                 for s in body {
@@ -292,6 +417,11 @@ impl Compiler {
             }
             Stmt::While { test, body } => {
                 let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: start,
+                });
                 self.expr(test)?;
                 let jump = self.emit(Op::JumpIfFalse(0));
                 self.emit(Op::Pop);
@@ -299,6 +429,41 @@ impl Compiler {
                 self.emit(Op::Jump(start));
                 self.patch_end(jump, self.here());
                 self.emit(Op::Pop);
+                self.finish_loop();
+            }
+            Stmt::DoWhile { body, test } => {
+                let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: 0,
+                });
+                self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.emit(Op::Jump(start));
+                self.patch_end(jump, self.here());
+                self.emit(Op::Pop);
+                self.finish_loop();
+            }
+            Stmt::Break => {
+                let at = self.emit(Op::Jump(0));
+                self.loops.last_mut()?.breaks.push(at);
+            }
+            Stmt::Continue => {
+                let at = self.emit(Op::Jump(0));
+                self.loops.last_mut()?.continues.push(at);
+            }
+            Stmt::Return(value) => {
+                if let Some(e) = value {
+                    self.expr(e)?;
+                    self.emit(Op::Return);
+                } else {
+                    self.emit(Op::ReturnNone);
+                }
             }
             Stmt::For {
                 init,
@@ -310,6 +475,11 @@ impl Compiler {
                     self.stmt(i)?;
                 }
                 let start = self.here();
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: start,
+                });
                 let jump = if let Some(t) = test {
                     self.expr(t)?;
                     let j = self.emit(Op::JumpIfFalse(0));
@@ -319,6 +489,8 @@ impl Compiler {
                     None
                 };
                 self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
                 if let Some(st) = step {
                     self.stmt(st)?;
                 }
@@ -327,12 +499,20 @@ impl Compiler {
                     self.patch_end(j, self.here());
                     self.emit(Op::Pop);
                 }
+                self.finish_loop();
             }
             Stmt::ForIn { var, array, body } => {
                 let var = self.name(var);
                 let array = self.name(array);
                 let start = self.emit(Op::ForIn { var, array, end: 0 });
+                self.loops.push(Loop {
+                    breaks: Vec::new(),
+                    continues: Vec::new(),
+                    continue_to: 0,
+                });
                 self.stmt(body)?;
+                let cont = self.here();
+                self.loops.last_mut().unwrap().continue_to = cont;
                 self.emit(Op::ForInNext { var, end: 0 });
                 self.emit(Op::Jump(start as u32 + 1));
                 let end = self.here();
@@ -341,13 +521,38 @@ impl Compiler {
                 // it is the instruction before the Jump just emitted.
                 let next = self.chunk.code.len() - 2;
                 self.patch_end(next, end);
+                self.finish_loop();
             }
+            Stmt::Delete { .. } => return None,
             _ => return None,
         }
         Some(())
     }
 
+    fn finish_loop(&mut self) {
+        let done = self.here();
+        if let Some(lp) = self.loops.pop() {
+            for at in lp.breaks {
+                self.patch_end(at, done);
+            }
+            for at in lp.continues {
+                self.patch_end(at, lp.continue_to);
+            }
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<()> {
+        self.depth += 1;
+        if self.depth > 400 {
+            self.depth -= 1;
+            return None;
+        }
+        let result = self.expr_inner(e);
+        self.depth -= 1;
+        result
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Option<()> {
         match e {
             Expr::Num(n) => {
                 self.emit(Op::ConstNum(*n));
@@ -356,10 +561,7 @@ impl Compiler {
                 let i = self.string(s);
                 self.emit(Op::ConstStr(i));
             }
-            Expr::Var(name) => {
-                let i = self.name(name);
-                self.emit(Op::Load(i));
-            }
+            Expr::Var(name) => self.load_var(name),
             Expr::Field(index) => {
                 if matches!(index.as_ref(), Expr::Num(n) if *n == 0.0) {
                     self.emit(Op::Field0);
@@ -413,6 +615,42 @@ impl Compiler {
                 target,
             } => self.incdec(*incr, *prefix, target)?,
             Expr::Call(b, args) => self.call(*b, args)?,
+            Expr::Concat(l, r) => {
+                self.expr(l)?;
+                self.expr(r)?;
+                self.emit(Op::Concat);
+            }
+            Expr::Cond(test, yes, no) => {
+                self.expr(test)?;
+                let jump = self.emit(Op::JumpIfFalse(0));
+                self.emit(Op::Pop);
+                self.expr(yes)?;
+                let end = self.emit(Op::Jump(0));
+                self.patch_end(jump, self.here());
+                self.emit(Op::Pop);
+                self.expr(no)?;
+                self.patch_end(end, self.here());
+            }
+            Expr::In(subs, name) => {
+                self.key(subs)?;
+                let i = self.name(name);
+                self.emit(Op::In(i));
+            }
+            Expr::UserCall(name, args) => {
+                let func = self.functions.iter().position(|n| n == name)? as u16;
+                for a in args {
+                    if let Expr::Var(v) = a {
+                        let i = self.name(v);
+                        self.emit(Op::Ref(i));
+                    } else {
+                        self.expr(a)?;
+                    }
+                }
+                self.emit(Op::CallUser {
+                    func,
+                    argc: args.len() as u8,
+                });
+            }
             _ => return None,
         }
         Some(())
@@ -473,17 +711,16 @@ impl Compiler {
                 prefix: _,
                 target,
             } => match target.as_ref() {
-                Expr::Var(name) if *incr => {
+                Expr::Var(name) if *incr && self.local(name).is_none() => {
                     let i = self.name(name);
                     self.emit(Op::IncSlot(i));
                     Some(true)
                 }
                 Expr::Var(name) => {
-                    let i = self.name(name);
-                    self.emit(Op::Load(i));
+                    self.load_var(name);
                     self.emit(Op::ConstNum(1.0));
-                    self.emit(Op::Arith(BinOp::Sub));
-                    self.emit(Op::Store(i));
+                    self.emit(Op::Arith(if *incr { BinOp::Add } else { BinOp::Sub }));
+                    self.store_var(name);
                     Some(true)
                 }
                 Expr::Index(name, subs) => {
@@ -507,10 +744,7 @@ impl Compiler {
     fn assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Option<()> {
         self.assign_store(op, target, value)?;
         match target {
-            Expr::Var(name) => {
-                let i = self.name(name);
-                self.emit(Op::Load(i));
-            }
+            Expr::Var(name) => self.load_var(name),
             Expr::Index(name, subs) => {
                 self.index_key(subs)?;
                 let i = self.name(name);
@@ -525,28 +759,29 @@ impl Compiler {
     fn assign_store(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Option<()> {
         match target {
             Expr::Var(name) => {
-                let i = self.name(name);
                 match op.0 {
                     None => self.expr(value)?,
-                    Some(BinOp::Add) if matches!(value, Expr::Var(_)) => {
+                    Some(BinOp::Add)
+                        if self.local(name).is_none()
+                            && matches!(value, Expr::Var(src) if self.local(src).is_none()) =>
+                    {
                         let Expr::Var(src) = value else {
                             unreachable!()
                         };
+                        let dst = self.name(name);
                         let src = self.name(src);
-                        self.emit(Op::AddSlots { dst: i, src });
-                        // AddSlots stores the sum.  The caller that wants
-                        // the value will load it.
+                        self.emit(Op::AddSlots { dst, src });
                         return Some(());
                     }
                     Some(bin) => {
                         // Right-hand side first, then the current value.
                         self.expr(value)?;
-                        self.emit(Op::Load(i));
+                        self.load_var(name);
                         self.emit(Op::Swap);
                         self.emit(Op::Arith(bin));
                     }
                 }
-                self.emit(Op::Store(i));
+                self.store_var(name);
             }
             Expr::Index(name, subs) => {
                 if op.0.is_some() || !subs.iter().all(plain_subscript) {
@@ -575,19 +810,18 @@ impl Compiler {
                 });
             }
             Expr::Var(name) => {
-                let i = self.name(name);
                 if prefix {
-                    self.emit(Op::Load(i));
+                    self.load_var(name);
                     self.emit(Op::ConstNum(1.0));
                     self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
-                    self.emit(Op::Store(i));
-                    self.emit(Op::Load(i));
+                    self.store_var(name);
+                    self.load_var(name);
                 } else {
-                    self.emit(Op::Load(i));
+                    self.load_var(name);
                     self.emit(Op::Dup);
                     self.emit(Op::ConstNum(1.0));
                     self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
-                    self.emit(Op::Store(i));
+                    self.store_var(name);
                 }
             }
             _ => return None,
@@ -735,6 +969,8 @@ pub struct Runner {
     /// program often alternates two arrays, and a one-entry cache misses
     /// on every switch.
     arrays: Vec<Option<ArrayRef>>,
+    nums: Vec<Option<f64>>,
+    refs: Vec<Option<String>>,
 }
 
 impl Runner {
@@ -749,12 +985,19 @@ impl Runner {
                 .map(|name| interp.vm_slot(name))
                 .collect(),
             arrays: vec![None; chunk.names.len()],
+            nums: vec![None; chunk.names.len()],
+            refs: Vec::new(),
         }
     }
 
     pub fn run(&mut self, interp: &mut Interp<'_>, chunk: &Chunk) -> R<()> {
         self.stack.clear();
+        self.refs.clear();
         self.fors.clear();
+        // A reused function runner must not keep the previous call's
+        // arrays.  The same parameter name can refer to a different array
+        // on the next call, including an array created by this call.
+        self.arrays.fill(None);
         run_code(
             interp,
             &chunk.code,
@@ -765,6 +1008,8 @@ impl Runner {
                 regexes: &mut self.regexes,
                 bound: &self.bound,
                 arrays: &mut self.arrays,
+                nums: &mut self.nums,
+                refs: &mut self.refs,
             },
         )
     }
@@ -828,6 +1073,8 @@ struct Machine<'a> {
     regexes: &'a mut [Option<Rc<Regex>>],
     bound: &'a [Option<usize>],
     arrays: &'a mut [Option<ArrayRef>],
+    nums: &'a mut Vec<Option<f64>>,
+    refs: &'a mut Vec<Option<String>>,
 }
 
 fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> {
@@ -840,18 +1087,31 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
     // When a slot holds a number, keep the f64 here so the next load or
     // `+=` does not clone the `Value`.  `None` means the slot is not a
     // plain number, or has not been seen yet.
-    let mut nums: Vec<Option<f64>> = vec![None; bound.len()];
+    let nums = &mut *m.nums;
+    nums.fill(None);
+    // Parallel to `stack`.  `Some(name)` means that argument was a bare
+    // variable and must be passed by reference.
+    let refs = &mut *m.refs;
     let mut pc = 0usize;
     while pc < code.len() {
         let op = &code[pc];
         pc += 1;
         match op {
-            Op::ConstNum(n) => stack.push(Value::Num(*n)),
-            Op::ConstStr(i) => stack.push(Value::Str(chunk.strings[*i as usize].clone())),
+            Op::ConstNum(n) => push_val(stack, refs, Value::Num(*n)),
+            Op::ConstStr(i) => {
+                push_val(stack, refs, Value::Str(chunk.strings[*i as usize].clone()))
+            }
+            Op::LoadLocal(i) => {
+                push_val(stack, refs, interp.vm_get_local(*i as usize)?);
+            }
+            Op::StoreLocal(i) => {
+                let v = pop_val(stack, refs).expect("store local");
+                interp.vm_set_local(*i as usize, v)?;
+            }
             Op::Load(i) => {
                 let ix = *i as usize;
                 if let Some(n) = nums[ix] {
-                    stack.push(Value::Num(n));
+                    push_val(stack, refs, Value::Num(n));
                 } else {
                     let name = &chunk.names[ix];
                     let v = match bound[ix] {
@@ -861,11 +1121,11 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     if let Value::Num(n) = v {
                         nums[ix] = Some(n);
                     }
-                    stack.push(v);
+                    push_val(stack, refs, v);
                 }
             }
             Op::Store(i) => {
-                let v = stack.pop().expect("store");
+                let v = pop_val(stack, refs).expect("store");
                 let ix = *i as usize;
                 nums[ix] = match v {
                     Value::Num(n) => Some(n),
@@ -877,20 +1137,20 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     None => interp.vm_set(name, v)?,
                 }
             }
-            Op::Field0 => stack.push(interp.vm_field(0)?),
+            Op::Field0 => push_val(stack, refs, interp.vm_field(0)?),
             Op::Field => {
-                let n = stack.pop().expect("field");
+                let n = pop_val(stack, refs).expect("field");
                 let i = interp.vm_field_number(&n)?;
-                stack.push(interp.vm_field(i)?);
+                push_val(stack, refs, interp.vm_field(i)?);
             }
             Op::StoreField => {
-                let v = stack.pop().expect("store field");
-                let n = stack.pop().expect("field number");
+                let v = pop_val(stack, refs).expect("store field");
+                let n = pop_val(stack, refs).expect("field number");
                 let i = interp.vm_field_number(&n)?;
                 interp.vm_set_field(i, v)?;
             }
             Op::ToKey => {
-                let v = stack.pop().expect("key");
+                let v = pop_val(stack, refs).expect("key");
                 // An integer subscript is the common case (`parts[i]`).
                 // Writing its digits avoids a CONVFMT conversion.
                 if let Value::Num(n) = v
@@ -898,21 +1158,55 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     && n == n.trunc()
                     && (0.0..=1_000_000_000.0).contains(&n)
                 {
-                    stack.push(Value::Str(Rc::from(itoa(n as u64).as_slice())));
+                    push_val(stack, refs, Value::Str(Rc::from(itoa(n as u64).as_slice())));
                 } else {
-                    stack.push(Value::Str(interp.vm_to_str(&v)));
+                    push_val(stack, refs, Value::Str(interp.vm_to_str(&v)));
                 }
             }
+            Op::Concat => {
+                let right = pop_val(stack, refs).expect("concat right");
+                let left = pop_val(stack, refs).expect("concat left");
+                push_val(stack, refs, interp.vm_concat(&left, &right));
+            }
+            Op::In(i) => {
+                let key = pop_val(stack, refs).expect("in key");
+                let key = interp.vm_to_str(&key);
+                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
+                let found = interp.vm_has_elem(&arr, &key);
+                push_val(stack, refs, Value::Num(if found { 1.0 } else { 0.0 }));
+            }
+            Op::Ref(i) => {
+                push_val(stack, refs, Value::Uninit);
+                *refs.last_mut().expect("ref") = Some(chunk.names[*i as usize].clone());
+            }
+            Op::CallUser { func, argc } => {
+                let n = *argc as usize;
+                let start = stack.len() - n;
+                let values: Vec<Value> = stack.drain(start..).collect();
+                let arg_refs: Vec<Option<String>> = refs.drain(start..).collect();
+                let result = call_user(interp, *func, values, arg_refs)?;
+                push_val(stack, refs, result);
+                arrays.fill(None);
+            }
+            Op::Return => {
+                let v = pop_val(stack, refs).expect("return");
+                interp.vm_set_return(v);
+                return Ok(());
+            }
+            Op::ReturnNone => {
+                interp.vm_set_return(Value::Uninit);
+                return Ok(());
+            }
             Op::ConcatKey => {
-                let right = stack.pop().expect("right key");
-                let left = stack.pop().expect("left key");
+                let right = pop_val(stack, refs).expect("right key");
+                let left = pop_val(stack, refs).expect("left key");
                 let mut s = interp.vm_to_str(&left).to_vec();
                 s.extend_from_slice(&interp.vm_subsep());
                 s.extend_from_slice(&interp.vm_to_str(&right));
-                stack.push(Value::Str(Rc::from(s)));
+                push_val(stack, refs, Value::Str(Rc::from(s)));
             }
             Op::LoadElem(i) => {
-                let key = stack.pop().expect("elem key");
+                let key = pop_val(stack, refs).expect("elem key");
                 let arr = cached_array(interp, chunk, bound, arrays, *i)?;
                 let value = if let Some(n) = int_key(&key) {
                     interp.vm_elem_arr_index(&arr, n)
@@ -920,59 +1214,73 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     let key = interp.vm_to_str(&key);
                     arr.borrow_mut().get_or_create(&key).clone()
                 };
-                stack.push(value);
+                push_val(stack, refs, value);
             }
             Op::StoreElem(i) => {
-                let v = stack.pop().expect("elem value");
-                let key = stack.pop().expect("elem key");
+                let v = pop_val(stack, refs).expect("elem value");
+                let key = pop_val(stack, refs).expect("elem key");
                 let key = key_bytes(interp, &key);
                 let arr = cached_array(interp, chunk, bound, arrays, *i)?;
                 arr.borrow_mut().set(&key, v);
             }
-            Op::Dup => stack.push(stack.last().expect("dup").clone()),
+            Op::Dup => {
+                let v = stack.last().expect("dup").clone();
+                let r = refs.last().expect("dup").clone();
+                push_val(stack, refs, v);
+                *refs.last_mut().expect("dup") = r;
+            }
             Op::Swap => {
                 let n = stack.len();
                 stack.swap(n - 1, n - 2);
+                refs.swap(n - 1, n - 2);
             }
             Op::IncElem {
                 array,
                 incr,
                 prefix,
             } => {
-                let key = stack.pop().expect("inc key");
+                let key = pop_val(stack, refs).expect("inc key");
                 let key = key_bytes(interp, &key);
                 let delta = if *incr { 1.0 } else { -1.0 };
                 let arr = cached_array(interp, chunk, bound, arrays, *array)?;
                 let old = arr.borrow_mut().add_number(&key, delta);
-                stack.push(Value::Num(if *prefix { old + delta } else { old }));
+                push_val(
+                    stack,
+                    refs,
+                    Value::Num(if *prefix { old + delta } else { old }),
+                );
             }
             Op::Arith(op) => {
-                let b = stack.pop().expect("arith right");
-                let a = stack.pop().expect("arith left");
+                let b = pop_val(stack, refs).expect("arith right");
+                let a = pop_val(stack, refs).expect("arith left");
                 let x = number(&a);
                 let y = number(&b);
-                stack.push(Value::Num(interp.vm_arith(*op, x, y)?));
+                push_val(stack, refs, Value::Num(interp.vm_arith(*op, x, y)?));
             }
             Op::Compare(op) => {
-                let b = stack.pop().expect("compare right");
-                let a = stack.pop().expect("compare left");
+                let b = pop_val(stack, refs).expect("compare right");
+                let a = pop_val(stack, refs).expect("compare left");
                 let ord = match (&a, &b) {
                     (Value::Num(x), Value::Num(y)) => x.partial_cmp(y),
                     _ => compare(&a, &b, &interp.vm_convfmt()),
                 };
-                stack.push(Value::Num(if cmp_holds(*op, ord) { 1.0 } else { 0.0 }));
+                push_val(
+                    stack,
+                    refs,
+                    Value::Num(if cmp_holds(*op, ord) { 1.0 } else { 0.0 }),
+                );
             }
             Op::Not => {
-                let v = stack.pop().expect("not");
-                stack.push(Value::Num(if v.to_bool() { 0.0 } else { 1.0 }));
+                let v = pop_val(stack, refs).expect("not");
+                push_val(stack, refs, Value::Num(if v.to_bool() { 0.0 } else { 1.0 }));
             }
             Op::Neg => {
-                let v = stack.pop().expect("neg");
-                stack.push(Value::Num(-v.to_num()));
+                let v = pop_val(stack, refs).expect("neg");
+                push_val(stack, refs, Value::Num(-v.to_num()));
             }
             Op::ToNum => {
-                let v = stack.pop().expect("unary plus");
-                stack.push(Value::Num(v.to_num()));
+                let v = pop_val(stack, refs).expect("unary plus");
+                push_val(stack, refs, Value::Num(v.to_num()));
             }
             Op::Jump(d) => pc = *d as usize,
             Op::JumpIfFalse(d) => {
@@ -986,9 +1294,9 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 }
             }
             Op::Pop => {
-                stack.pop();
+                pop_val(stack, refs);
             }
-            Op::LengthRecord => stack.push(Value::Num(interp.vm_record_len())),
+            Op::LengthRecord => push_val(stack, refs, Value::Num(interp.vm_record_len())),
             Op::SlotCmpConst { slot, op, n } => {
                 let ix = *slot as usize;
                 let left = if let Some(v) = nums[ix] {
@@ -1005,13 +1313,17 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     Value::Num(x) => x.partial_cmp(n),
                     _ => compare(&left, &right, &interp.vm_convfmt()),
                 };
-                stack.push(Value::Num(if cmp_holds(*op, ord) { 1.0 } else { 0.0 }));
+                push_val(
+                    stack,
+                    refs,
+                    Value::Num(if cmp_holds(*op, ord) { 1.0 } else { 0.0 }),
+                );
             }
             Op::AddSlots { dst, src } => {
                 let d = *dst as usize;
                 let s = *src as usize;
-                let a = slot_num(interp, chunk, bound, &nums, d)?;
-                let b = slot_num(interp, chunk, bound, &nums, s)?;
+                let a = slot_num(interp, chunk, bound, nums, d)?;
+                let b = slot_num(interp, chunk, bound, nums, s)?;
                 let sum = a + b;
                 nums[d] = Some(sum);
                 let name = &chunk.names[d];
@@ -1022,7 +1334,7 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             }
             Op::IncSlot(i) => {
                 let ix = *i as usize;
-                let n = slot_num(interp, chunk, bound, &nums, ix)? + 1.0;
+                let n = slot_num(interp, chunk, bound, nums, ix)? + 1.0;
                 nums[ix] = Some(n);
                 let name = &chunk.names[ix];
                 match bound[ix] {
@@ -1034,30 +1346,32 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 let re = cached_regex(interp, chunk, regexes, *regex)?;
                 let arr = cached_array(interp, chunk, bound, arrays, *array)?;
                 let n = interp.vm_split_record(&arr, &re)?;
-                stack.push(Value::Num(n));
+                push_val(stack, refs, Value::Num(n));
             }
             Op::Length => {
-                let v = stack.pop().expect("length");
+                let v = pop_val(stack, refs).expect("length");
                 let s = interp.vm_to_str(&v);
-                stack.push(Value::Num(interp.vm_length(&s)));
+                push_val(stack, refs, Value::Num(interp.vm_length(&s)));
             }
             Op::LengthVar(i) => {
                 let n = interp.vm_length_var(&chunk.names[*i as usize])?;
-                stack.push(Value::Num(n));
+                push_val(stack, refs, Value::Num(n));
             }
             Op::Tolower | Op::Toupper => {
-                let v = stack.pop().expect("case");
+                let v = pop_val(stack, refs).expect("case");
                 let s = interp.vm_to_str(&v);
-                stack.push(Value::Str(Rc::from(
-                    interp.vm_case(&s, matches!(op, Op::Toupper)),
-                )));
+                push_val(
+                    stack,
+                    refs,
+                    Value::Str(Rc::from(interp.vm_case(&s, matches!(op, Op::Toupper)))),
+                );
             }
             Op::Split { array, regex } => {
-                let text = stack.pop().expect("split");
+                let text = pop_val(stack, refs).expect("split");
                 let re = cached_regex(interp, chunk, regexes, *regex)?;
                 let arr = cached_array(interp, chunk, bound, arrays, *array)?;
                 let n = interp.vm_split(&arr, &text, &re)?;
-                stack.push(Value::Num(n));
+                push_val(stack, refs, Value::Num(n));
             }
             Op::ForIn { var, array, end } => {
                 nums.fill(None);
@@ -1088,7 +1402,7 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             }
             Op::Sub { regex, target } => {
                 nums.fill(None);
-                let repl = stack.pop().expect("sub replacement");
+                let repl = pop_val(stack, refs).expect("sub replacement");
                 let re = cached_regex(interp, chunk, regexes, *regex)?;
                 let mut exec = Exec {
                     chunk,
@@ -1097,14 +1411,17 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                     regexes,
                     bound,
                     arrays,
+                    nums,
+                    refs,
                 };
                 let n = apply_sub(interp, &mut exec, target, &repl, &re)?;
-                stack.push(Value::Num(n));
+                push_val(stack, refs, Value::Num(n));
             }
             Op::PrintRecord => interp.vm_print_record()?,
             Op::Print(argc) => {
                 let start = stack.len() - *argc as usize;
                 let args: Vec<Value> = stack.drain(start..).collect();
+                refs.drain(start..);
                 interp.vm_print(&args)?;
             }
             Op::Printf(parts) => {
@@ -1118,12 +1435,55 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                         regexes,
                         bound,
                         arrays,
+                        nums,
+                        refs,
                     },
                 )?;
             }
         }
     }
     Ok(())
+}
+
+fn push_val(stack: &mut Vec<Value>, refs: &mut Vec<Option<String>>, v: Value) {
+    stack.push(v);
+    refs.push(None);
+}
+
+fn pop_val(stack: &mut Vec<Value>, refs: &mut Vec<Option<String>>) -> Option<Value> {
+    refs.pop();
+    stack.pop()
+}
+
+/// Call a compiled user function.  Arguments were evaluated left to right.
+fn call_user(
+    interp: &mut Interp<'_>,
+    func: u16,
+    values: Vec<Value>,
+    arg_refs: Vec<Option<String>>,
+) -> R<Value> {
+    let function = interp
+        .vm_function(func as usize)
+        .expect("compiled function");
+    let nparams = function.params.len();
+    let mut cells = Vec::new();
+    for (k, value) in values.into_iter().enumerate() {
+        if k < nparams {
+            if let Some(name) = &arg_refs[k] {
+                cells.push(interp.vm_bind_name(name)?);
+            } else {
+                cells.push(crate::interp::Cell::Scalar(value));
+            }
+        }
+        // Extra arguments were evaluated already and are dropped.
+    }
+    interp.vm_enter(&function.name, cells)?;
+    let mut runner = interp.vm_take_runner(func as usize, &function.chunk);
+    let ran = runner.run(interp, &function.chunk);
+    interp.vm_put_runner(func as usize, runner);
+    let result = interp.vm_leave();
+    ran?;
+    Ok(result)
 }
 
 /// Decimal digits of a non-negative integer, without a format string.
@@ -1192,6 +1552,8 @@ struct Exec<'a> {
     regexes: &'a mut [Option<Rc<Regex>>],
     bound: &'a [Option<usize>],
     arrays: &'a mut [Option<ArrayRef>],
+    nums: &'a mut Vec<Option<f64>>,
+    refs: &'a mut Vec<Option<String>>,
 }
 
 fn apply_sub(
@@ -1216,9 +1578,11 @@ fn apply_sub(
                     regexes: exec.regexes,
                     bound: exec.bound,
                     arrays: exec.arrays,
+                    nums: exec.nums,
+                    refs: exec.refs,
                 },
             )?;
-            let key = exec.stack.pop().expect("sub key");
+            let key = pop_val(exec.stack, exec.refs).expect("sub key");
             let key = interp.vm_to_str(&key);
             interp.vm_sub_elem(&exec.chunk.names[*array as usize], &key, re, &repl)
         }
@@ -1233,9 +1597,11 @@ fn apply_sub(
                     regexes: exec.regexes,
                     bound: exec.bound,
                     arrays: exec.arrays,
+                    nums: exec.nums,
+                    refs: exec.refs,
                 },
             )?;
-            let n = exec.stack.pop().expect("sub field");
+            let n = pop_val(exec.stack, exec.refs).expect("sub field");
             let i = interp.vm_field_number(&n)?;
             interp.vm_sub_field(i, re, &repl)
         }
