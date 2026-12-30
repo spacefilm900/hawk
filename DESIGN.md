@@ -446,8 +446,8 @@ These are rejected while parsing, so even code that never runs (`if (0)
   with exit status 2 (since stage 3 with pyawk's message, "program is
   nested too deeply"); a repeat count above 32767, or a regex
   needing more than `NFA_LIMIT` automaton states, is a bad regex; `[z-a]`
-  is invalid, `[a-c-e]` reads as mawk does (`a-c`, `-`, `e`) and `a+?` is
-  `(a+)?`.
+  is invalid, and `[a-c-e]` reads as mawk does (`a-c`, `-`, `e`).
+  `a+?` is a shortest `+` (see "Shortest matching" below).
 
 ### `nextfile` (stage 2)
 
@@ -822,9 +822,30 @@ day it was written into the notes.
   UTF-8 mode. It does not expand to glibc's class (`e`, `E`, `É`, ...).
   The same rule is in pyawk's "Locales and UTF-8".
 
-* **`a+?` is `(a+)?`; POSIX 2024 shortest match is not implemented**
-  (recorded with the regex decisions). A `?` after a repeat is read as
-  "the repeat, made optional", as in mawk and onetrue-awk, not as POSIX
-  2024's leftmost-shortest match. gawk (without `--posix`) does implement
-  shortest match. This is unchanged on purpose.
+* **Shortest matching follows POSIX.1-2024** (decision of 30 December 2026).
+  `*?`, `+?`, `??` and `{m,n}?` are shortest repetitions. A `?` after one
+  repeat is no longer read as "the repeat, made optional". Two repeat
+  operators in a row stay undefined and keep the older reading, so `a+??`
+  is still `((a+)?)?`. Mixed patterns and alternatives follow gawk 5.4.1
+  `--posix`. The matcher keeps one path per automaton node. Each iteration
+  of a shortest repetition is wrapped separately, one counter is kept per
+  nesting level, and competing paths are merged by the same ordering gawk
+  5.4.1 uses. The scan is unanchored: a match that starts later can be
+  found before the leftmost match has finished, and that earlier minimized
+  count stays in force. Ordinary patterns stay on the longest-match path.
+  In UTF-8 mode, match lengths and the minimized counts are in characters.
+  gawk 5.4.1 counts bytes here: `match("aé", /.*.+?/)` gives RLENGTH 1,
+  while the same pattern on the ASCII string `ae` gives 2, and hawk gives 2
+  for `aé`. An empty match still does not separate records when RS is a
+  regex. POSIX leaves a multi-character RS unspecified. Without `--posix`,
+  gawk 5.4.1 does treat RS as a regular expression, and hawk agrees with
+  it on the cases checked: `RS = "a*?"` on `abcabc` is one record,
+  `RS = "b+?"` on `abcabc` is `a`, `ca`, `c`, `RS = "bc"` on `xabcx` is
+  `xa`, `x`, and `RS = "a??"` on `aaa` is one record. With `--posix`,
+  gawk 5.4.1 does not compile a multi-character RS as a regular expression:
+  `set_RS` in `io.c` builds the RS regex only when `--posix` is off. Under
+  `--posix`, `RS = "a*?"` therefore separates on the first character `a`.
+  hawk keeps the same match `match()` uses, and an empty match does not
+  separate records. The shared table is `tests/corpus/shortest_match.json`.
+  `tools/shortest_fuzz.py` compares random patterns with gawk.
 

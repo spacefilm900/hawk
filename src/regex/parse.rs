@@ -8,8 +8,11 @@
 //!   of the text, and `.` / negated brackets also match a newline.
 //! * `{n}`, `{n,}`, `{n,m}` are intervals (counts up to 32767); a `{` not
 //!   followed by a digit is a literal `{`.
-//! * Each postfix operator applies to everything before it: `a+?` is
-//!   `(a+)?`.  An operator with nothing to repeat is an error, except
+//! * Each postfix operator applies to everything before it.  A single
+//!   repeat followed by `?` is a POSIX.1-2024 shortest repetition:
+//!   `a+?` matches as few `a`s as it can.  Two repeat operators in a
+//!   row stay undefined and keep the older reading, so `a+??` is still
+//!   `((a+)?)?`.  An operator with nothing to repeat is an error, except
 //!   right after `^`, where `^*` and `^?` vanish and `^+` is just `^`.
 //! * An empty alternative (`a||b`, `|a`) is an error, but `()` is allowed.
 //!   An unmatched `)` is a literal; an unmatched `(` is an error.
@@ -110,13 +113,20 @@ pub enum Node {
     /// Any one of the branches.
     Alt(Vec<Node>),
     /// `node` repeated `min` to `max` times (`None`: no upper bound).
-    Repeat(Box<Node>, u32, Option<u32>),
+    /// The last field is true for a POSIX.1-2024 shortest repetition:
+    /// `*?`, `+?`, `??`, or `{m,n}?`.
+    Repeat(Box<Node>, u32, Option<u32>, bool),
     /// `^`: start of the text.
     Bol,
     /// `$`: end of the text.
     Eol,
     /// Matches the empty string.
     Empty,
+    /// A parenthesized group. The ordinary parser drops these, because
+    /// the longest-match automata do not need them. The shortest-match
+    /// compiler keeps them: gawk's matcher gives each group a stack slot,
+    /// and that slot changes which path wins.
+    Group(Box<Node>),
 }
 
 /// A parsed pattern.
@@ -142,6 +152,7 @@ pub fn parse_mode(src: &[u8], utf8: bool) -> Result<Parsed, Error> {
         depth: 0,
         utf8,
         raw: false,
+        keep_groups: false,
     };
     let r = p.alt();
     match r {
@@ -158,6 +169,24 @@ fn bad(src: &[u8], why: &str) -> Error {
         "bad regular expression /{}/: {why}",
         String::from_utf8_lossy(src)
     ))
+}
+
+/// Parse `src` and keep each parenthesized group as [`Node::Group`].
+/// Used only by the shortest-match compiler.
+pub fn parse_grouped(src: &[u8], utf8: bool) -> Result<Node, Error> {
+    let mut p = Parser {
+        s: src,
+        i: 0,
+        depth: 0,
+        utf8,
+        raw: false,
+        keep_groups: true,
+    };
+    match p.alt() {
+        Ok((node, _)) if p.i == src.len() => Ok(node),
+        Ok(_) => Err(bad(src, "unexpected )")),
+        Err(why) => Err(bad(src, &why)),
+    }
 }
 
 /// The POSIX character class `[:name:]` in the C locale as byte ranges,
@@ -383,6 +412,8 @@ struct Parser<'a> {
     utf8: bool,
     /// Some set can match an escaped byte (see [`Parsed::raw`]).
     raw: bool,
+    /// Keep a [`Node::Group`] around each parenthesized expression.
+    keep_groups: bool,
 }
 
 /// `Result<T, String>`: either a value or an error reason.
@@ -475,40 +506,10 @@ impl Parser<'_> {
         let c = self.s[self.i];
         let leaf = |node| Ok(Some((node, 1)));
         match c {
-            b'(' => {
-                self.i += 1;
-                // A group adds no node of its own, but each level of
-                // parsing recurses, so it counts toward the limit too.
-                if self.depth >= MAX_DEPTH {
-                    return Err("too deeply nested".into());
-                }
-                self.depth += 1;
-                let node = if self.peek() == Some(b')') {
-                    (Node::Empty, 1)
-                } else {
-                    self.alt()?
-                };
-                if self.peek() != Some(b')') {
-                    return Err("unmatched (".into());
-                }
-                self.i += 1;
-                self.depth -= 1;
-                Ok(Some(node))
-            }
+            b'(' => self.group_atom(),
             b'*' | b'+' | b'?' => Err(format!("{} with nothing to repeat", c as char)),
             b'{' if self.interval_at(self.i)?.is_some() => Err("{ with nothing to repeat".into()),
-            b'^' => {
-                self.i += 1;
-                // Operators right after ^: `^*` and `^?` vanish, `^+` is ^.
-                let mut node = Some((Node::Bol, 1));
-                while let Some(op @ (b'*' | b'+' | b'?')) = self.peek() {
-                    self.i += 1;
-                    if op != b'+' {
-                        node = None;
-                    }
-                }
-                Ok(node)
-            }
+            b'^' => self.caret_atom(),
             b'$' => {
                 self.i += 1;
                 leaf(Node::Eol)
@@ -524,6 +525,54 @@ impl Parser<'_> {
                 leaf(Node::Set(ByteSet::single(c)))
             }
         }
+    }
+
+    /// A parenthesized group. Separate from `atom` so the recursive frame
+    /// stays small enough for the depth limit on an 8 MiB stack.
+    #[inline(never)]
+    fn group_atom(&mut self) -> P<Option<Tree>> {
+        self.i += 1;
+        // A group adds no node of its own, but each level of
+        // parsing recurses, so it counts toward the limit too.
+        if self.depth >= MAX_DEPTH {
+            return Err("too deeply nested".into());
+        }
+        self.depth += 1;
+        let node = if self.peek() == Some(b')') {
+            (Node::Empty, 1)
+        } else {
+            self.alt()?
+        };
+        if self.peek() != Some(b')') {
+            return Err("unmatched (".into());
+        }
+        self.i += 1;
+        self.depth -= 1;
+        if self.keep_groups {
+            let (inner, h) = node;
+            Ok(Some((Node::Group(Box::new(inner)), h + 1)))
+        } else {
+            Ok(Some(node))
+        }
+    }
+
+    /// `^`, and the operators the ordinary parser swallows after it.
+    #[inline(never)]
+    fn caret_atom(&mut self) -> P<Option<Tree>> {
+        self.i += 1;
+        // Operators right after ^: `^*` and `^?` vanish, `^+` is ^.
+        // The shortest-match parser leaves those operators for the
+        // postfix step, so `^??` stays a repeated anchor.
+        let mut node = Some((Node::Bol, 1));
+        if !self.keep_groups {
+            while let Some(op @ (b'*' | b'+' | b'?')) = self.peek() {
+                self.i += 1;
+                if op != b'+' {
+                    node = None;
+                }
+            }
+        }
+        Ok(node)
     }
 
     /// The atoms that are a set of characters: `.` (UTF-8 mode), a bracket,
@@ -555,7 +604,13 @@ impl Parser<'_> {
     }
 
     /// Apply any postfix operators after an atom.
+    ///
+    /// A single repeat followed by `?` is a shortest repetition:
+    /// `a*?`, `a+?`, `a??`, `a{1,3}?`. Two repeat operators in a row
+    /// stay undefined, and keep the older reading: `a+??` is still
+    /// `((a+)?)?`, not a shortest `a+` followed by another `?`.
     fn postfix(&mut self, (mut node, mut height): Tree) -> P<Tree> {
+        let mut repeats = 0;
         loop {
             let (lo, hi) = match self.peek() {
                 Some(b'*') => {
@@ -566,6 +621,14 @@ impl Parser<'_> {
                     self.i += 1;
                     (1, None)
                 }
+                Some(b'?')
+                    if repeats == 1
+                        && matches!(node, Node::Repeat(..))
+                        && !self.repeat_follows(self.i + 1) =>
+                {
+                    // Leave this `?` for the shortest-match check below.
+                    break;
+                }
                 Some(b'?') => {
                     self.i += 1;
                     (0, Some(1))
@@ -575,14 +638,39 @@ impl Parser<'_> {
                         self.i = end;
                         (lo, hi)
                     }
-                    None => return Ok((node, height)),
+                    None => break,
                 },
-                _ => return Ok((node, height)),
+                _ => break,
             };
-            node = repeat(node, lo, hi);
+            node = if self.keep_groups {
+                Node::Repeat(Box::new(node), lo, hi, false)
+            } else {
+                repeat(node, lo, hi)
+            };
+            repeats += 1;
             if matches!(node, Node::Repeat(..)) {
                 height = above(height)?;
             }
+        }
+        // The `?` is a shortest-match modifier only when it follows one
+        // repeat and is not itself followed by another repeat operator.
+        if repeats == 1
+            && self.peek() == Some(b'?')
+            && !self.repeat_follows(self.i + 1)
+            && let Node::Repeat(inner, lo, hi, _) = node
+        {
+            self.i += 1;
+            node = Node::Repeat(inner, lo, hi, true);
+        }
+        Ok((node, height))
+    }
+
+    /// True when a repeat operator starts at `at`.
+    fn repeat_follows(&self, at: usize) -> bool {
+        match self.s.get(at) {
+            Some(b'*' | b'+' | b'?') => true,
+            Some(b'{') => self.interval_at(at).ok().flatten().is_some(),
+            _ => false,
         }
     }
 
@@ -895,7 +983,7 @@ fn repeat(node: Node, lo: u32, hi: Option<u32>) -> Node {
                 Node::Empty
             }
         }
-        _ => Node::Repeat(Box::new(node), lo, hi),
+        _ => Node::Repeat(Box::new(node), lo, hi, false),
     }
 }
 
@@ -928,14 +1016,14 @@ mod tests {
         }
     }
     fn rep(n: Node, lo: u32, hi: Option<u32>) -> Node {
-        Node::Repeat(Box::new(n), lo, hi)
+        Node::Repeat(Box::new(n), lo, hi, false)
     }
 
     #[test]
     fn literals_and_operators() {
         assert_eq!(p("abc"), lit("abc"));
         assert_eq!(p("a*"), rep(lit("a"), 0, None));
-        assert_eq!(p("a+?"), rep(rep(lit("a"), 1, None), 0, Some(1)));
+        assert_eq!(p("a+?"), Node::Repeat(Box::new(lit("a")), 1, None, true));
         assert_eq!(p("a{2,3}"), rep(lit("a"), 2, Some(3)));
         assert_eq!(p("a{2,}"), rep(lit("a"), 2, None));
         assert_eq!(p("a{02}"), rep(lit("a"), 2, Some(2)));
@@ -955,6 +1043,10 @@ mod tests {
         assert_eq!(p("^*a"), lit("a"));
         assert_eq!(p("^+a"), Node::Cat(vec![Node::Bol, lit("a")]));
         assert_eq!(p("a$?"), Node::Cat(vec![lit("a"), Node::Empty]));
+        // A repeated anchor or empty group is simplified away, so the
+        // following `?` is an ordinary optional, not a shortest modifier.
+        assert_eq!(p("$*?"), Node::Empty);
+        assert_eq!(p("()*?"), Node::Empty);
     }
 
     #[test]
@@ -1017,6 +1109,10 @@ mod tests {
             Ok(true)
         );
         assert_eq!(compile(format!("a{}", "*".repeat(n))), Ok(true));
+        // Grouped parse keeps a node per parenthesis, and still has to
+        // reach the depth limit on the same 8 MiB stack.
+        let grouped = format!("{}a*?{}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(compile(grouped), Ok(true));
     }
 
     #[test]

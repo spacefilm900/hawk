@@ -38,6 +38,7 @@
 //! writer at a time" check from compile time to run time.
 
 mod dfa;
+mod minimal;
 mod nfa;
 mod parse;
 
@@ -71,6 +72,11 @@ pub struct Regex {
     size: u64,
     /// Compiled in UTF-8 mode (callers step by characters).
     utf8: bool,
+    /// The pattern contains a shortest repetition, so the match comes
+    /// from the shortest-match program rather than from the longest DFA.
+    minimal: bool,
+    /// The compiled shortest-match program, kept only when the pattern needs it.
+    minimal_prog: Option<minimal::Prog>,
     /// UTF-8 mode: can match an invalid byte (see [`Transcoded`]).
     raw: bool,
 }
@@ -86,6 +92,16 @@ impl Regex {
     pub fn with_mode(src: &[u8], utf8: bool) -> Result<Regex, Error> {
         let parsed = parse_mode(src, utf8)?;
         let tree = parsed.node;
+        // A repeated anchor can lose its shortest marker in the ordinary
+        // tree, so those patterns are parsed again with the groups kept.
+        let grouped = if minimal::has_minimal(&tree)
+            || (minimal::source_has_minimal(src) && src.iter().any(|b| matches!(b, b'^' | b'$')))
+        {
+            Some(parse::parse_grouped(src, utf8)?)
+        } else {
+            None
+        };
+        let minimal = grouped.as_ref().is_some_and(minimal::has_minimal);
         let size = nfa::size(&tree);
         let limit = nfa::limit(utf8);
         if size > limit {
@@ -94,6 +110,26 @@ impl Regex {
                 String::from_utf8_lossy(src)
             )));
         }
+        // Compile the shortest-match program only after the size check, so a
+        // pattern that is already too big is rejected before this allocation.
+        let kept = if let Some(grouped) = grouped.as_ref().filter(|_| minimal) {
+            if minimal::program_size(grouped) > limit {
+                return Err(Error::Runtime(format!(
+                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    String::from_utf8_lossy(src)
+                )));
+            }
+            let prog = minimal::compile(grouped);
+            if prog.len() > limit {
+                return Err(Error::Runtime(format!(
+                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    String::from_utf8_lossy(src)
+                )));
+            }
+            Some(prog)
+        } else {
+            None
+        };
         let literal = literal_of(&tree);
         let repeat_set = repeated_set(&tree);
         let mut fwd = Dfa::new(nfa::Nfa::new(&tree, false), false);
@@ -109,6 +145,8 @@ impl Regex {
             size,
             utf8,
             raw: parsed.raw,
+            minimal,
+            minimal_prog: kept,
         })
     }
 
@@ -162,17 +200,37 @@ impl Regex {
         self.size
     }
 
+    /// States charged to the regex cache: the NFA, plus the shortest-match
+    /// program when the pattern has one. An empty body can make the NFA
+    /// tiny and the program large.
+    pub fn cache_size(&self) -> u64 {
+        self.size
+            + self
+                .minimal_prog
+                .as_ref()
+                .map(minimal::Prog::len)
+                .unwrap_or(0)
+    }
+
     /// Does the regex match anywhere in `text`?
     pub fn is_match(&self, text: &[u8]) -> bool {
         match self.transcode(text) {
-            Some(t) => self.scan_for_match(&t.text),
-            None => self.scan_for_match(text),
+            Some(t) => self.scan_for_match(&t.text, true),
+            None => self.scan_for_match(text, false),
         }
     }
 
     /// `is_match` on the text to search (already transcoded if need be):
     /// one forward pass of the DFA, stopping at the first accepting state.
-    fn scan_for_match(&self, text: &[u8]) -> bool {
+    fn scan_for_match(&self, text: &[u8], escaped: bool) -> bool {
+        if self.minimal {
+            // `~` and `match()` must agree, including when a repeated
+            // anchor dropped its shortest marker from the ordinary tree.
+            return self
+                .minimal_prog
+                .as_ref()
+                .is_some_and(|prog| minimal::found(prog, text, 0, 0, self.utf8, escaped));
+        }
         if let Some(lit) = &self.literal {
             return find_bytes(text, lit, 0).is_some();
         }
@@ -222,6 +280,13 @@ impl Regex {
     }
 
     /// End of the longest match starting exactly at `start`, if any
+    /// (`text` is already transcoded if need be). Shortest patterns do
+    /// not use this path: [`Finder::find_in`] searches them directly.
+    fn match_end(&self, text: &[u8], start: usize) -> Option<usize> {
+        self.longest(text, start)
+    }
+
+    /// End of the longest match starting exactly at `start`, if any
     /// (`text` is already transcoded if need be).
     fn longest(&self, text: &[u8], start: usize) -> Option<usize> {
         let mut dfa = self.fwd.borrow_mut();
@@ -258,6 +323,10 @@ pub struct Finder<'r, 't> {
     budget: usize,
     /// `marks[p]`: a match starts at p (computed when the budget runs out).
     marks: Option<Vec<bool>>,
+    /// UTF-8: byte offset and character index of the last search start.
+    /// Kept so a later search does not rescan the text from the beginning.
+    char_byte: usize,
+    char_index: usize,
 }
 
 impl<'r, 't> Finder<'r, 't> {
@@ -287,6 +356,8 @@ impl<'r, 't> Finder<'r, 't> {
             trans,
             budget: 2 * n + 64,
             marks: None,
+            char_byte: 0,
+            char_index: 0,
         }
     }
 
@@ -309,6 +380,19 @@ impl<'r, 't> Finder<'r, 't> {
     /// direct search for a literal, then probes from each start within
     /// the budget, and past it the precomputed start marks.
     fn find_in(&mut self, text: &[u8], pos: usize) -> Option<(usize, usize)> {
+        if self.re.minimal {
+            let char_pos = self.char_index_at(text, pos);
+            return self.re.minimal_prog.as_ref().and_then(|prog| {
+                minimal::search(
+                    prog,
+                    text,
+                    pos,
+                    char_pos,
+                    self.re.utf8,
+                    self.trans.is_some(),
+                )
+            });
+        }
         if let Some(lit) = &self.re.literal {
             return find_bytes(text, lit, pos).map(|s| (s, s + lit.len()));
         }
@@ -320,8 +404,31 @@ impl<'r, 't> Finder<'r, 't> {
         }
         let marks = self.marks.as_ref().unwrap();
         let start = (pos..=text.len()).find(|&p| marks[p])?;
-        let end = self.re.longest(text, start)?;
+        let end = self.re.match_end(text, start)?;
         Some((start, end))
+    }
+
+    /// Character index of byte `pos` in `text`. In the C locale this is `pos`.
+    /// Searches usually move forward, so the count continues from the last
+    /// start instead of rescanning from byte 0.
+    fn char_index_at(&mut self, text: &[u8], pos: usize) -> usize {
+        if !self.re.utf8 {
+            return pos;
+        }
+        if pos < self.char_byte {
+            self.char_byte = 0;
+            self.char_index = 0;
+        }
+        while self.char_byte < pos && self.char_byte < text.len() {
+            let width = if self.trans.is_some() {
+                transcoded_width(text, self.char_byte)
+            } else {
+                crate::charset::char_len(text, self.char_byte)
+            };
+            self.char_byte += width.max(1);
+            self.char_index += 1;
+        }
+        self.char_index
     }
 
     /// Try candidate starts left to right with the anchored DFA.
@@ -426,6 +533,19 @@ impl Transcoding {
     }
 }
 
+/// Width of one character in transcoded text. An invalid byte is stored
+/// as `ED B2/B3 xx`, and that form is still one character.
+fn transcoded_width(text: &[u8], at: usize) -> usize {
+    if text.get(at) == Some(&0xED)
+        && matches!(text.get(at + 1), Some(0xB2 | 0xB3))
+        && text.get(at + 2).is_some_and(|b| b & 0xC0 == 0x80)
+    {
+        3
+    } else {
+        crate::charset::char_len(text, at)
+    }
+}
+
 /// UTF-8 mode: a text that is not valid UTF-8, rewritten for a raw regex
 /// with each invalid byte b as the three bytes that encode U+DC00+b
 /// (`ED B2 80`..`ED B3 BF`), which is what the pattern's escaped bytes
@@ -491,7 +611,10 @@ const MAX_LITERAL: usize = 32;
 /// `set{min,}` (no upper bound), if the whole pattern is that.
 fn repeated_set(tree: &Node) -> Option<(parse::ByteSet, u32)> {
     match tree {
-        Node::Repeat(inner, min, None) => match inner.as_ref() {
+        // A shortest repeat is not a simple run: `a+?` separates on each
+        // `a`, and `a*?` does not separate at all, because its shortest
+        // match is empty. The general splitter handles both.
+        Node::Repeat(inner, min, None, false) => match inner.as_ref() {
             Node::Set(set) => Some((*set, *min)),
             _ => None,
         },
@@ -725,9 +848,11 @@ mod tests {
         assert_eq!(find("[a-c-e]", "d"), None);
         assert_eq!(find("[a-c-e]", "-"), Some((0, 1)));
         assert_eq!(find("[a-c-e]", "e"), Some((0, 1)));
-        // a+? is (a+)?, not a lazy a+.
-        assert_eq!(find("^a+?$", ""), Some((0, 0)));
+        // a+? is a shortest +, so ^a+?$ still needs every a, and a+? alone
+        // takes one a. The older reading, (a+)?, is no longer used.
+        assert_eq!(find("^a+?$", ""), None);
         assert_eq!(find("^a+?$", "aa"), Some((0, 2)));
+        assert_eq!(find("a+?", "aa"), Some((0, 1)));
         assert!(Regex::new(b"[z-a]").is_err());
     }
 

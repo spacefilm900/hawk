@@ -49,6 +49,8 @@ printf '3\n4\n' | target/release/hawk -f sum.awk            # prints: 7
 The exit status is the value of `exit expr` (0 by default). It is 2 for
 syntax and runtime errors.
 
+hawk is based on POSIX.1-2024 (IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8), including `nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`). The few places where it deliberately differs are recorded in DESIGN.md.
+
 **Deliberate choices.** hawk makes the same choices as pyawk: POSIX first,
 then the majority of onetrue-awk, `gawk --posix` and mawk. They are written
 down in [DESIGN.md](DESIGN.md) ("Where hawk deliberately differs from pyawk
@@ -204,8 +206,9 @@ The workflow uses no third-party crates and no secrets.
 
 MIT, copyright (c) 2026 Keith Haviland; see [LICENSE](LICENSE).
 
-The interpreter code is MIT. The imported test suites under
-`tests/corpus/` have their own licences:
+The interpreter code is MIT. The shortest-match code adapts MinRX
+under BSD-2-Clause; see [MINRX-LICENSE](MINRX-LICENSE). The imported
+test suites under `tests/corpus/` have their own licences:
 
 - `tests/corpus/gawk/` — GNU Awk (gawk) 5.4.1 tests, GPL v3 or later;
   see [tests/corpus/gawk/NOTICE.md](tests/corpus/gawk/NOTICE.md) and
