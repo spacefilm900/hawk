@@ -392,6 +392,46 @@ fn sub_and_gsub() {
 }
 
 #[test]
+fn split_replaces_the_array_including_leftover_and_foreign_keys() {
+    // POSIX split deletes every old element first. A shorter split must
+    // drop the tail; a hole or a non-numeric key must not survive.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { split(\"a b c\", p); split(\"x y\", p); print length(p), p[1], p[2], (3 in p) }"
+            ],
+            ""
+        ),
+        "2 x y 0\n"
+    );
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { split(\"a b c\", p); delete p[2]; split(\"x y z\", p); print p[1], p[2], p[3], length(p) }"
+            ],
+            ""
+        ),
+        "x y z 3\n"
+    );
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { p[\"x\"] = 1; split(\"a b\", p); print length(p), p[1], p[2], (\"x\" in p) }"
+            ],
+            ""
+        ),
+        "2 a b 0\n"
+    );
+    assert_eq!(
+        out(
+            &["BEGIN { n = split(\"a b c d\", p); for (i = 1; i <= n; i++) s = s p[i]; print s }"],
+            ""
+        ),
+        "abcd\n"
+    );
+}
+
+#[test]
 fn regex_split_fs_and_rs() {
     assert_eq!(
         out(&["-F", ":+", "{ print $2, NF }"], "a::b:::c\n"),

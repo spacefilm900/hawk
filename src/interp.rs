@@ -2275,11 +2275,9 @@ impl<'p> Interp<'p> {
                         self.split_with_fs(&text, &fs, false)?
                     }
                 };
-                let mut a = arr.borrow_mut();
-                a.clear();
-                for (k, p) in pieces.iter().enumerate() {
-                    a.set(&Rc::from((k + 1).to_string().as_bytes()), Value::strnum(p));
-                }
+                // Reuse the `"1"` .. `"n"` keys when this array was last
+                // filled by split and nothing else has disturbed them.
+                arr.borrow_mut().replace_numbered(&pieces);
                 num(pieces.len() as f64)
             }
             Match => {
