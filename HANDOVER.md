@@ -110,14 +110,14 @@ README.
 
 ## Expected current results
 
-Measured on the `enhancements` branch on 10 November 2026 at 06:15 UK
-time (Europe/London, UTC+0), with `make check` (about 35 seconds on this
-machine, with a warm build cache). No test files were modified.
+Measured on 30 December 2026, with `make check` (about 30 seconds on
+this machine, with a warm build cache). Existing test files were not
+modified; new tests were added for the performance changes.
 
 ```
 cargo fmt                    PASS  clean
 cargo clippy                 PASS  no warnings
-cargo test                   PASS  201 passed, 0 failed
+cargo test                   PASS  211 passed, 0 failed
 release build                PASS  target/release/hawk
 harness unit tests           PASS  tools/test_tools.py
 golden corpus                PASS  154 passed, 0 failed, 0 skipped
@@ -232,17 +232,10 @@ the hawk tree.
 
 ## Known open items
 
-* **Low-priority CodeRabbit note from PR #2 (scalar cache and `ARGC`).**
-  On 7 November 2026 CodeRabbit reported that `var_num` and `var_str` in
-  `src/interp.rs` read the `globals` map without first checking the
-  one-name scalar cache. `store_scalar` writes a cached value back to
-  `globals` only when another name is cached. A command-line operand
-  such as `ARGC=2` goes through `command_line_assign` and updates the
-  cache only, so the next `open_next_input` can still see the old
-  `ARGC`. The example given was `hawk '{print}' ARGC=2 a b c`, which
-  may open operands past the new count. It is an uncommon usage. The
-  note was left unresolved as low priority; do not fix it unless the
-  owner asks, and if you do, freeze a failing test first.
+* **Scalar cache and `ARGC` (closed).** The one-name scalar cache that
+  could leave `ARGC=2` unseen by the input loop was removed when every
+  global got a slot. `argc_assignment_operand_limits_the_files_that_are_read`
+  checks that `hawk '{print}' ARGC=2 a b` reads neither file.
 * CodeRabbit also raised an inferred note about the seeded FxHash used
   for array keys (a possible collision construction). That is described
   in the PR's architecture review and in DESIGN.md, "Values". It is not

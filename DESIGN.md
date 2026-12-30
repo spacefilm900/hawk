@@ -139,9 +139,11 @@ spots that section names (variable lookup, a fresh string per field) were
 removed without changing what programs print. Compiling the tree to
 closures or bytecode was not done; that section says what it would take.
 
-* **Variables.** Globals live in a hash map from name to
-  `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing name is still
-  untyped. Function parameters live in the current `Frame` as `Cell`s; an
+* **Variables.** Each ordinary global has a numbered slot holding
+  `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing slot is still
+  untyped. Spellings in the syntax tree are interned at start-up, so a
+  lookup can use the address of that spelling and then check the letters.
+  Function parameters live in the current `Frame` as `Cell`s; an
   untyped parameter remembers (`Link`) which caller variable it came from,
   so that if the function uses it as an array the caller's variable becomes
   that same array (pyawk's binder rules, ported one-to-one).
@@ -699,6 +701,38 @@ field that moved (the others are in the commit message):
 * **`panic = "abort"` in the release profile.** Times did not move. The
   binary went from about 1.1 MiB to 993,000 bytes.
 
+### Shakespeare volume round (December 2026)
+
+The five small benchmarks were already close to mawk. The Shakespeare
+volume test was not: hawk took about 1.65 s on the body, gawk 5.4.1 about
+0.98 s. Callgrind and scratch programs showed the cost was the AWK loop
+over the split pieces, not the regex split itself. Four general changes
+followed, each keeping the printed results the same:
+
+* Array reads, `in` and `delete` build the key in the reused buffer.
+  Integer subscripts are written as digits into that buffer.
+* `sub` and `gsub` keep the original string when the pattern misses,
+  instead of copying it and throwing the copy away.
+* `split` reuses the keys `"1"` .. `"n"` when it fills the same array
+  again and nothing else has disturbed those keys.
+* Every ordinary global lives in a slot. The one-name cache is gone.
+
+Times below are interleaved medians on the investigation VM, `LC_ALL=C`,
+seconds. Absolute times differ on other machines.
+
+| awk | body | reversed |
+|---|---:|---:|
+| mawk | 0.249 | 0.239 |
+| gawk 5.4.1 | 0.979 | 0.939 |
+| gawk --posix | 0.990 | 0.954 |
+| hawk before | 1.650 | 1.554 |
+| hawk after | 0.834 | 0.789 |
+
+On the same VM the five `tools/bench.py` programs stayed level with the
+previous hawk (field sum 0.07, regex filter 0.05, gsub 0.09, regex FS
+0.07, printf 0.20). UTF-8 mode on Shakespeare is the same story: hawk
+after 0.872 s on the body, gawk 1.140 s.
+
 ### What is left, and what a compiler would buy
 
 The programs that were allocation-bound are now close to mawk: regex FS
@@ -717,12 +751,9 @@ addition.
 
 Closing that means compiling the tree, which this round does not do.
 
-* **Slots for every variable**, not just the last one touched. A pass
-  over the tree gives each name a number. `get` and `set` index a `Vec`.
-  The one-name cache above is that idea for the single hot name. Doing
-  it for all names removes the write-back when `END` uses a different
-  copy of the same letters, and it is the storage a compiler wants
-  anyway.
+* **Slots for every variable** are now in place. A pass over the tree
+  gives each name a number, and `get` and `set` index a `Vec`. That is
+  the storage a compiler wants anyway.
 * **Closures or bytecode.** pyawk turns each expression into a Python
   function before running. The Rust equivalent is either a closure per
   node (awkward, because the closure has to hold a mutable interpreter)

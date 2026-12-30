@@ -145,6 +145,23 @@ fn command_line_assignments_and_specials_stay_visible() {
 }
 
 #[test]
+fn argc_assignment_operand_limits_the_files_that_are_read() {
+    // ARGC=2 leaves only ARGV[1], the assignment itself, so the file
+    // operands after it are not read. The old one-name cache could keep
+    // the original ARGC and open those files anyway.
+    let dir = std::env::temp_dir();
+    let a = dir.join("hawk_argc_a.txt");
+    let b = dir.join("hawk_argc_b.txt");
+    std::fs::write(&a, "a\n").unwrap();
+    std::fs::write(&b, "b\n").unwrap();
+    let prog = "{ print }";
+    let a = a.to_str().unwrap();
+    let b = b.to_str().unwrap();
+    assert_eq!(out(&[prog, "ARGC=2", a, b], ""), "");
+    assert_eq!(out(&[prog, a, b], ""), "a\nb\n");
+}
+
+#[test]
 fn command_line_assignments_of_the_same_length_stay_distinct() {
     // Two -v names of the same length are built in a temporary that the
     // allocator may reuse. Each assignment has to stick to its own name.
