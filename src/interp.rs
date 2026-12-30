@@ -2695,7 +2695,10 @@ impl<'p> Interp<'p> {
         }
         // VM calls stay in one Rust frame, so the stack pointer does not
         // grow.  Count AWK frames as well, using a conservative 1 KiB each.
-        let too_deep = self.frames.len().saturating_mul(1024) > self.stack_budget
+        // VM frames live on the heap, so the Rust stack pointer does not
+        // grow.  3000 nested calls is a normal corpus case; stop only a
+        // runaway recursion.
+        let too_deep = self.frames.len() > 100_000
             || self.stack_base.saturating_sub(stack_position()) > self.stack_budget;
         if too_deep {
             return rt("function call nesting too deep (runaway recursion?)");

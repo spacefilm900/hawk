@@ -28,10 +28,11 @@ fn run(vm: bool, args: &[&str], input: &str) -> (Vec<u8>, Vec<u8>, i32) {
 
 fn same(args: &[&str], input: &str) {
     let walk = run(false, args, input);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stats = std::env::temp_dir().join(format!(
         "hawk-vm-{}-{}.stats",
         std::process::id(),
-        args[0].len()
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_file(&stats);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawk"));
@@ -286,6 +287,23 @@ fn subsep_is_captured_before_subscripts() {
 }
 
 #[test]
+fn concat_and_call_side_effects_match() {
+    same(
+        &["BEGIN { CONVFMT=\"%.2f\"; s=1.25 (CONVFMT=\"%.1f\"); print s }"],
+        "",
+    );
+    same(&["function f(a) { print a } BEGIN { x=1; f(x, x=2) }"], "");
+    same(
+        &["function f(x) {} BEGIN { f(1,u); u[1]=7; print u[1] }"],
+        "",
+    );
+    same(
+        &["function f() { print \"side\"; return 1 } BEGIN { a=1; print a[f()] }"],
+        "",
+    );
+}
+
+#[test]
 fn printf_side_effect_updates_the_next_read() {
     same(&["BEGIN { x=1; printf \"%d\\n\", x++; print x }"], "");
 }
@@ -355,8 +373,16 @@ fn argument_side_effects_and_errors_match() {
 
 #[test]
 fn generated_side_effect_programs_match() {
-    // Section 5 style: assignment, increment, and subscript order.
-    same(&["BEGIN { i=1; print (a[i]=(i=2)), length(a), i }"], "");
-    same(&["BEGIN { i=1; a[i]=i++; print a[1], i }"], "");
-    same(&["BEGIN { i=2; print i, i=i+1, i }"], "");
+    // Section 5: generated programs with side effects in assignments and calls.
+    let mut n = 0usize;
+    for i in 1..8 {
+        for j in 1..6 {
+            let prog = format!(
+                "function f(a, b) {{ a = a + b; return a }} BEGIN {{ i={i}; print (a[i]=(i={j})), i, f(i, i++), i; a[i]+=i; print a[1], a[2], length(a) }}"
+            );
+            same(&[&prog], "");
+            n += 1;
+        }
+    }
+    assert_eq!(n, 35);
 }

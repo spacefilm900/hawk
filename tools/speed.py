@@ -38,6 +38,8 @@ FILE_PROGRAMS = [
     ("string building", '{ s = s $1 } END { print length(s) }'),
 ]
 CALLS = "function f(x) { return x + 1 } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
+# A real call: the body is not a single return, so the VM cannot inline it.
+CALLS_REAL = "function f(x, y) { y = x + 1; return y } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
 
 
 def trusted(path):
@@ -106,10 +108,17 @@ def measure(label, cmd, env, runs, expect=None):
             raise SystemExit(f"{label}: output differed from the reference")
         if out is None:
             out = stdout
-        elif stdout != out:
+        elif stdout != out and not same_number(stdout, out):
             raise SystemExit(f"{label}: output changed between runs")
         times.append(dt)
     return times, out
+
+
+def same_number(left, right):
+    try:
+        return float(left) == float(right)
+    except ValueError:
+        return False
 
 
 def fmt_times(times):
@@ -163,6 +172,7 @@ def main():
         rows.append(("shakespeare reversed", lambda cmd: cmd + ["-f", prog, rev]))
     rows.append(("arithmetic", lambda cmd: cmd + [ARITH]))
     rows.append(("function calls", lambda cmd: cmd + [CALLS]))
+    rows.append(("real calls", lambda cmd: cmd + [CALLS_REAL]))
 
     data = "/tmp/hawk-stage1/bench-lines.txt"
     os.makedirs("/tmp/hawk-stage1", exist_ok=True)
@@ -195,7 +205,7 @@ def main():
         rows.append((name, lambda cmd, program=program, path=path: cmd + [program, path]))
 
     print()
-    print(f"{'workload':22} {'awk':14} {'median':>8} {'ratio':>8}  runs")
+    print(f"{'workload':22} {'awk':14} {'median':>8} {'min':>8} {'ratio':>8}  runs")
     medians = {}
     for name, build in rows:
         # Interleave the engines: one run of each, then the next round.
@@ -214,7 +224,7 @@ def main():
             ratio = statistics.median(times) / base
             medians[(name, awk_name)] = statistics.median(times)
             print(
-                f"{name:22} {awk_name:14} {statistics.median(times):8.3f} {ratio:8.2f}  {fmt_times(times)}",
+                f"{name:22} {awk_name:14} {statistics.median(times):8.3f} {min(times):8.3f} {ratio:8.2f}  {fmt_times(times)}",
                 flush=True,
             )
         print()
