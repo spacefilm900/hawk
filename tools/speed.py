@@ -237,7 +237,11 @@ def main():
                 except SystemExit as err:
                     # mawk's UTF-8 Shakespeare output differs from gawk.
                     # That is not a hawk failure; skip that awk for this row.
-                    if awk_name == "hawk" or awk_name.startswith("hawk "):
+                    if (
+                        awk_name == "hawk"
+                        or awk_name.startswith("hawk ")
+                        or awk_name == "gawk 5.3.2"
+                    ):
                         raise
                     print(err, flush=True)
                     samples[awk_name] = None

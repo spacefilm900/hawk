@@ -275,6 +275,9 @@ impl<'a> Compiler<'a> {
 
     fn fuse_return(&mut self) {
         // `y = expr; return y` can return the value already on the stack.
+        // A branch may land on the store, the load, or the return.  Removing
+        // those instructions would leave that jump past the end of the
+        // function, and the call would return an uninitialized value.
         let n = self.code.len();
         if n >= 3
             && matches!(self.code[n - 1], Op::Return)
@@ -282,6 +285,15 @@ impl<'a> Compiler<'a> {
             && let Op::StoreLocal(b) = self.code[n - 3]
             && a == b
         {
+            let first = (n - 3) as u32;
+            let targeted = self.code.iter().any(|op| match op {
+                Op::Jump(d) | Op::JumpIfFalse(d) | Op::JumpIfTrue(d) => *d >= first,
+                Op::ForIn { end, .. } | Op::ForInNext { end, .. } => *end >= first,
+                _ => false,
+            });
+            if targeted {
+                return;
+            }
             self.code.truncate(n - 3);
             self.emit(Op::Return);
         }
@@ -1554,9 +1566,10 @@ impl<'a> Compiler<'a> {
                     self.emit(Op::SubStoreElemGlobal(i));
                 }
             }
-            Some(other) => {
-                self.expr(other)?;
-                self.emit(Op::SubDyn { global });
+            Some(_) => {
+                // The parser accepts only a variable, element, or field.
+                // Anything else stays on the tree walker.
+                return Err(Fallback::Other);
             }
         }
         Ok(())

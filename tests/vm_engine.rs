@@ -504,6 +504,32 @@ fn manual_review_control_and_aliasing_match() {
 }
 
 #[test]
+fn review_fused_return_keeps_branch_targets() {
+    // The true branch jumps to the load that `fuse_return` would remove.
+    // Both calls must return the local, not an uninitialized value.
+    same(
+        &["function f(x,y) { if (x) y=1; else y=2; return y } BEGIN { print f(1), f(0) }"],
+        "",
+    );
+    same(
+        &["function f(x,y) { if (x) y=1; return y } BEGIN { y=9; print f(1), f(0) }"],
+        "",
+    );
+    same(
+        &["function f(x,y) { while (x) { y=1; break } return y } BEGIN { print f(1), f(0) }"],
+        "",
+    );
+    same(
+        &["function f(x,y) { y = x ? 1 : 2; return y } BEGIN { print f(1), f(0) }"],
+        "",
+    );
+    same(
+        &["function f(x,y) { y = x && 1; return y } BEGIN { print f(1), f(0) }"],
+        "",
+    );
+}
+
+#[test]
 fn review_next_and_exit_drop_function_frames() {
     // A function that leaves through `next` or `exit` must not keep its
     // parameters.  END would otherwise read the parameter instead of the
@@ -612,10 +638,13 @@ fn regression_getline_creates_array_element_at_eof() {
 fn documented_recursion_depth_still_runs() {
     // DESIGN.md documents about 300 000 levels on the release walker.
     // 5000 is the differential stress depth and must succeed on both engines.
-    same(
-        &["function depth(n) { return n == 0 ? 0 : 1 + depth(n - 1) } BEGIN { print depth(5000) }"],
-        "",
-    );
+    let prog =
+        "function depth(n) { return n == 0 ? 0 : 1 + depth(n - 1) } BEGIN { print depth(5000) }";
+    same(&[prog], "");
+    let vm = run(true, &[prog], "");
+    assert_eq!(vm.2, 0, "depth(5000) must succeed");
+    assert!(vm.1.is_empty(), "depth(5000) wrote stderr: {:?}", vm.1);
+    assert_eq!(vm.0, b"5000\n");
 }
 
 #[test]

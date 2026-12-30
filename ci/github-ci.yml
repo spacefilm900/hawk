@@ -58,6 +58,10 @@ jobs:
         # Committed .out files; no reference awk needed. Fails on a regression
         # against tests/corpus/PASSING.
         run: python3 tools/run_corpus.py
+      - name: Corpus on the tree walker
+        # The bytecode engine is the default.  HAWK_VM=0 keeps the walker
+        # covered; the corpus takes a few seconds.
+        run: HAWK_VM=0 python3 tools/run_corpus.py
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 

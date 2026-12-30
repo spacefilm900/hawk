@@ -329,6 +329,9 @@ class Gen:
             self.mark("match-op")
             # The walker evaluates the regex operand first.
             left = self.side(depth - 1) if self.maybe(0.4) else self.expr(depth - 1)
+            # A numeric regex is converted before the left operand runs.
+            if self.maybe(0.25):
+                return f'(({left}) {op} 1.234)'
             return f"({left} {op} {self.regex_operand(depth)})"
         if kind == 19:
             return self.regex()
@@ -441,14 +444,23 @@ class Gen:
         if name in ("sub", "gsub"):
             return self.sub_call(name, depth)
         if name == "substr":
+            # A later argument may change CONVFMT.  The text is converted first.
+            if self.maybe(0.35):
+                return 'substr(1.234, ((CONVFMT = "%.1g") ? 1 : 1))'
             if self.maybe():
                 return f"substr({self.expr(depth - 1)}, 1, 2)"
             return f"substr({self.expr(depth - 1)}, {self.side_index(depth - 1)})"
         if name == "index":
+            if self.maybe(0.35):
+                return 'index(1.234, ((CONVFMT = "%.1g") ? "23" : "2"))'
             return f"index({self.expr(depth - 1)}, {self.string()})"
         if name == "match":
+            if self.maybe(0.35):
+                return 'match(1.234, ((CONVFMT = "%.1g") ? "23" : "2"))'
             return f"match({self.expr(depth - 1)}, {self.regex_operand(depth)})"
         if name == "sprintf":
+            if self.maybe(0.3):
+                return 'sprintf(1.234, ((CONVFMT = "%.1g") ? "" : ""))'
             fmt = self.pick(
                 [
                     '"%s"',
@@ -465,7 +477,11 @@ class Gen:
 
     def sub_call(self, name: str, depth: int) -> str:
         pattern = self.regex() if self.maybe(0.55) else self.regex_operand(depth)
-        if self.maybe(0.35):
+        if name == "gsub":
+            # Replacing every match with a longer string grows the record.
+            # A short replacement keeps a later gsub from exhausting memory.
+            repl = self.pick(['"Z"', '""', '"<"'])
+        elif self.maybe(0.35):
             # A numeric replacement is converted with CONVFMT.  If the
             # target then changes CONVFMT, the conversion must already
             # have happened.
@@ -563,7 +579,11 @@ class Gen:
             return f'(getline G[1] < "{path}")'
         if form == 4:
             # Source is evaluated first; the side effect must be visible.
-            return f'(getline {self.scalar_name()} < (("{path}") (k = k)))'
+            # The side effect runs, and the source is still the prepared file.
+            if self.maybe(0.5):
+                return f'(getline {self.scalar_name()} < (((k = k) != "") ? "{path}" : "{path}"))'
+            # The target may change RS after the source has been chosen.
+            return f'(getline G[(RS = RS)] < "{path}")'
         if form == 5:
             return f'(("echo hi") | getline {self.scalar_name()})'
         if form == 6:
@@ -578,9 +598,9 @@ class Gen:
         self.mark("redirect")
         path = self.pick(OUT_FILES)
         # A destination expression with a side effect that still names a
-        # real file: concatenating the empty string keeps the path.
+        # tracked file.  The comparison reads out1, out2, and pipe1.
         if self.maybe(0.4):
-            dest = f'(("{path}") ((k = k) ""))'
+            dest = f'(((k = k) != "") ? "{path}" : "{path}")'
         else:
             dest = f'"{path}"'
         form = self.rng.randrange(5)
@@ -774,10 +794,11 @@ class Gen:
         # even when the function later returns or the program exits.
         bits = [
             "_ncall++",
+            # printf keeps the marker on its own line even when OFS or ORS changed.
+            f'printf "@call %s %d\\n", "{name}", _ncall',
             # Hard stop so a generator bug cannot recurse until the engines
             # disagree about the depth limit.
             "if (_ncall > 40) return",
-            f'print "@call", "{name}", _ncall, {", ".join(self.scalar_params)}',
             self.param_work(),
             self.block(2),
         ]
@@ -787,7 +808,13 @@ class Gen:
             # `_d` starts at 0 and grows by 1 on every nested call, so this
             # stops after two levels even when functions call each other.
             bits.append(f'if (_d < 2) print "r", ({self.call(2)})')
-        if self.maybe(0.45):
+        # A branch that assigns a local and then returns it.  This is last
+        # so the compiler's return fusion has to keep the branch target.
+        if self.maybe(0.35):
+            p = self.pick(self.scalar_params) if self.scalar_params else "p"
+            bits.append(f"if ({p}) {p} = {p}; else {p} = {p} + 0")
+            bits.append(f"return {p}")
+        elif self.maybe(0.45):
             bits.append(f"return {self.pick(self.scalar_params)} + _d")
         body = "{ " + "; ".join(bits) + " }"
         (
@@ -918,6 +945,27 @@ class Gen:
             parts.append(self.rule())
             if self.maybe(0.35):
                 parts.append(self.rule())
+        # `next` or `exit` inside a function must drop that function's
+        # frame.  END then reads the global of the same name.
+        if self.maybe(0.16):
+            how = self.pick(["next", "exit"])
+            self.mark("leave-frame")
+            parts.append(f"function leave(a) {{ {how} }}")
+            if how == "next":
+                parts.append("{ leave(7) }")
+            else:
+                parts.append("BEGIN { leave(7) }")
+        if self.maybe(0.08):
+            self.mark("nextfile")
+            parts.append("{ nextfile }")
+        # An invalid dynamic pattern must fail before a later side effect.
+        if self.maybe(0.08):
+            self.mark("bad-regex")
+            parts.append("function badside() { print \"badside\"; return \"z\" }")
+            if self.maybe(0.5):
+                parts.append('BEGIN { w = "a"; sub("(", badside(), w) }')
+            else:
+                parts.append('BEGIN { print (badside() ~ "(") }')
         parts.append(self.dump())
         return "\n".join(parts)
 
@@ -965,11 +1013,8 @@ def run(hawk, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
 
 
 def count_calls(stdout: bytes) -> int:
-    n = 0
-    for line in stdout.splitlines():
-        if line.startswith(b"@call "):
-            n += 1
-    return n
+    # The marker is written with printf, so OFS and ORS cannot hide it.
+    return stdout.count(b"@call ")
 
 
 def prepare_work(work: str) -> None:
