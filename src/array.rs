@@ -227,7 +227,21 @@ impl Array {
     /// still requires every old element to disappear, so a shorter split
     /// drops the tail. Any other shape (a hole, a deleted key, a name
     /// that is not `"1"`, `"2"`, ...) falls back to a full clear.
+    ///
+    /// Like [`replace_numbered`], but each piece is a span of `text`.
+    /// The bytes are copied once, into the array element, instead of
+    /// first into a temporary `Vec` and then into the element.
+    pub fn replace_numbered_spans(&mut self, text: &[u8], spans: &[(usize, usize)]) {
+        let pieces: Vec<&[u8]> = spans.iter().map(|&(a, b)| &text[a..b]).collect();
+        self.replace_numbered_refs(&pieces);
+    }
+
     pub fn replace_numbered(&mut self, pieces: &[Vec<u8>]) {
+        let refs: Vec<&[u8]> = pieces.iter().map(|p| p.as_slice()).collect();
+        self.replace_numbered_refs(&refs);
+    }
+
+    fn replace_numbered_refs(&mut self, pieces: &[&[u8]]) {
         let reusable = self.entries.len() == self.index.len()
             && self
                 .entries

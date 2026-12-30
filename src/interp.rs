@@ -2659,29 +2659,26 @@ impl<'p> Interp<'p> {
         self.array(name)
     }
 
+    /// The array in `slot`, creating it on first use.  The caller has
+    /// already resolved the name to this slot.
+    pub(crate) fn vm_array_slot(&mut self, slot: usize, name: &str) -> R<ArrayRef> {
+        match &self.slots[slot] {
+            Some(Var::Array(a)) => Ok(a.clone()),
+            Some(Var::Scalar(_)) => rt(format!("can't use scalar {name} as array")),
+            None => {
+                let a: ArrayRef = Rc::default();
+                self.slots[slot] = Some(Var::Array(a.clone()));
+                Ok(a)
+            }
+        }
+    }
+
     /// `array[n]` for a non-negative integer subscript, using the reused
     /// key buffer instead of allocating the digits.
-    pub(crate) fn vm_elem_index(&mut self, name: &str, n: u64) -> R<Value> {
+    pub(crate) fn vm_elem_arr_index(&mut self, arr: &ArrayRef, n: u64) -> Value {
         self.key_buf.clear();
         push_u64(&mut self.key_buf, n);
-        let arr = self.array(name)?;
-        Ok(arr.borrow_mut().get_or_create(&self.key_buf).clone())
-    }
-
-    pub(crate) fn vm_elem(&mut self, name: &str, key: &[u8]) -> R<Value> {
-        let arr = self.array(name)?;
-        Ok(arr.borrow_mut().get_or_create(key).clone())
-    }
-
-    pub(crate) fn vm_set_elem(&mut self, name: &str, key: &[u8], v: Value) -> R<()> {
-        let arr = self.array(name)?;
-        arr.borrow_mut().set(&Rc::from(key), v);
-        Ok(())
-    }
-
-    pub(crate) fn vm_add_elem(&mut self, name: &str, key: &[u8], delta: f64) -> R<f64> {
-        let arr = self.array(name)?;
-        Ok(arr.borrow_mut().add_number(key, delta))
+        arr.borrow_mut().get_or_create(&self.key_buf).clone()
     }
 
     pub(crate) fn vm_arith(&self, op: BinOp, a: f64, b: f64) -> R<f64> {
@@ -2716,19 +2713,18 @@ impl<'p> Interp<'p> {
         self.regex(src)
     }
 
-    pub(crate) fn vm_split_record(&mut self, name: &str, re: &Regex) -> R<f64> {
-        let arr = self.array(name)?;
-        let pieces = split_regex(re, &self.record);
-        arr.borrow_mut().replace_numbered(&pieces);
-        Ok(pieces.len() as f64)
+    pub(crate) fn vm_split_record(&mut self, arr: &ArrayRef, re: &Regex) -> R<f64> {
+        let spans = split_regex_spans(re, &self.record);
+        arr.borrow_mut()
+            .replace_numbered_spans(&self.record, &spans);
+        Ok(spans.len() as f64)
     }
 
-    pub(crate) fn vm_split(&mut self, name: &str, text: &Value, re: &Regex) -> R<f64> {
-        let arr = self.array(name)?;
+    pub(crate) fn vm_split(&mut self, arr: &ArrayRef, text: &Value, re: &Regex) -> R<f64> {
         let text = self.to_str(text);
-        let pieces = split_regex(re, &text);
-        arr.borrow_mut().replace_numbered(&pieces);
-        Ok(pieces.len() as f64)
+        let spans = split_regex_spans(re, &text);
+        arr.borrow_mut().replace_numbered_spans(&text, &spans);
+        Ok(spans.len() as f64)
     }
 
     pub(crate) fn vm_sub_record(&mut self, re: &Regex, repl: &[u8]) -> R<f64> {
@@ -2751,7 +2747,7 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_sub_var(&mut self, name: &str, re: &Regex, repl: &[u8]) -> R<f64> {
         // A string slot is shared by cloning its `Rc`, which does not copy
         // the bytes.  A miss then leaves the original value in place.
-        let slot = self.slot_of(name);
+        let slot = self.find_slot(name).unwrap_or_else(|| self.slot_of(name));
         let text = match &self.slots[slot] {
             Some(Var::Scalar(Value::Str(s) | Value::StrNum(s, _))) => s.clone(),
             _ => {

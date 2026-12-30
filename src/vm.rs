@@ -731,6 +731,10 @@ pub struct Runner {
     fors: Vec<ForState>,
     regexes: Vec<Option<Rc<Regex>>>,
     bound: Vec<Option<usize>>,
+    /// Array references resolved on first use.  The inner loop of a
+    /// program often alternates two arrays, and a one-entry cache misses
+    /// on every switch.
+    arrays: Vec<Option<ArrayRef>>,
 }
 
 impl Runner {
@@ -744,6 +748,7 @@ impl Runner {
                 .iter()
                 .map(|name| interp.vm_slot(name))
                 .collect(),
+            arrays: vec![None; chunk.names.len()],
         }
     }
 
@@ -752,12 +757,15 @@ impl Runner {
         self.fors.clear();
         run_code(
             interp,
-            chunk,
             &chunk.code,
-            &mut self.stack,
-            &mut self.fors,
-            &mut self.regexes,
-            &self.bound,
+            &mut Machine {
+                chunk,
+                stack: &mut self.stack,
+                fors: &mut self.fors,
+                regexes: &mut self.regexes,
+                bound: &self.bound,
+                arrays: &mut self.arrays,
+            },
         )
     }
 }
@@ -766,6 +774,26 @@ impl Runner {
 pub fn run_chunk(interp: &mut Interp<'_>, chunk: &Chunk) -> R<()> {
     let mut runner = Runner::new(interp, chunk);
     runner.run(interp, chunk)
+}
+
+fn cached_array(
+    interp: &mut Interp<'_>,
+    chunk: &Chunk,
+    bound: &[Option<usize>],
+    arrays: &mut [Option<ArrayRef>],
+    index: u16,
+) -> R<ArrayRef> {
+    let ix = index as usize;
+    if let Some(arr) = &arrays[ix] {
+        return Ok(arr.clone());
+    }
+    let name = &chunk.names[ix];
+    let arr = match bound[ix] {
+        Some(slot) => interp.vm_array_slot(slot, name)?,
+        None => interp.vm_array(name)?,
+    };
+    arrays[ix] = Some(arr.clone());
+    Ok(arr)
 }
 
 fn cached_regex(
@@ -793,15 +821,22 @@ fn next_key(state: &mut ForState) -> Option<Key> {
     None
 }
 
-fn run_code(
-    interp: &mut Interp<'_>,
-    chunk: &Chunk,
-    code: &[Op],
-    stack: &mut Vec<Value>,
-    fors: &mut Vec<ForState>,
-    regexes: &mut [Option<Rc<Regex>>],
-    bound: &[Option<usize>],
-) -> R<()> {
+struct Machine<'a> {
+    chunk: &'a Chunk,
+    stack: &'a mut Vec<Value>,
+    fors: &'a mut Vec<ForState>,
+    regexes: &'a mut [Option<Rc<Regex>>],
+    bound: &'a [Option<usize>],
+    arrays: &'a mut [Option<ArrayRef>],
+}
+
+fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> {
+    let chunk = m.chunk;
+    let stack = &mut *m.stack;
+    let fors = &mut *m.fors;
+    let regexes = &mut *m.regexes;
+    let bound = m.bound;
+    let arrays = &mut *m.arrays;
     // When a slot holds a number, keep the f64 here so the next load or
     // `+=` does not clone the `Value`.  `None` means the slot is not a
     // plain number, or has not been seen yet.
@@ -878,12 +913,12 @@ fn run_code(
             }
             Op::LoadElem(i) => {
                 let key = stack.pop().expect("elem key");
-                let name = &chunk.names[*i as usize];
+                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
                 let value = if let Some(n) = int_key(&key) {
-                    interp.vm_elem_index(name, n)?
+                    interp.vm_elem_arr_index(&arr, n)
                 } else {
                     let key = interp.vm_to_str(&key);
-                    interp.vm_elem(name, &key)?
+                    arr.borrow_mut().get_or_create(&key).clone()
                 };
                 stack.push(value);
             }
@@ -891,7 +926,8 @@ fn run_code(
                 let v = stack.pop().expect("elem value");
                 let key = stack.pop().expect("elem key");
                 let key = key_bytes(interp, &key);
-                interp.vm_set_elem(&chunk.names[*i as usize], &key, v)?;
+                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
+                arr.borrow_mut().set(&key, v);
             }
             Op::Dup => stack.push(stack.last().expect("dup").clone()),
             Op::Swap => {
@@ -906,7 +942,8 @@ fn run_code(
                 let key = stack.pop().expect("inc key");
                 let key = key_bytes(interp, &key);
                 let delta = if *incr { 1.0 } else { -1.0 };
-                let old = interp.vm_add_elem(&chunk.names[*array as usize], &key, delta)?;
+                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let old = arr.borrow_mut().add_number(&key, delta);
                 stack.push(Value::Num(if *prefix { old + delta } else { old }));
             }
             Op::Arith(op) => {
@@ -995,7 +1032,8 @@ fn run_code(
             }
             Op::SplitRecord { array, regex } => {
                 let re = cached_regex(interp, chunk, regexes, *regex)?;
-                let n = interp.vm_split_record(&chunk.names[*array as usize], &re)?;
+                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let n = interp.vm_split_record(&arr, &re)?;
                 stack.push(Value::Num(n));
             }
             Op::Length => {
@@ -1017,12 +1055,13 @@ fn run_code(
             Op::Split { array, regex } => {
                 let text = stack.pop().expect("split");
                 let re = cached_regex(interp, chunk, regexes, *regex)?;
-                let n = interp.vm_split(&chunk.names[*array as usize], &text, &re)?;
+                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let n = interp.vm_split(&arr, &text, &re)?;
                 stack.push(Value::Num(n));
             }
             Op::ForIn { var, array, end } => {
                 nums.fill(None);
-                let arr = interp.vm_array(&chunk.names[*array as usize])?;
+                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
                 let keys = arr.borrow().keys();
                 fors.push(ForState {
                     keys,
@@ -1057,6 +1096,7 @@ fn run_code(
                     fors,
                     regexes,
                     bound,
+                    arrays,
                 };
                 let n = apply_sub(interp, &mut exec, target, &repl, &re)?;
                 stack.push(Value::Num(n));
@@ -1068,7 +1108,18 @@ fn run_code(
                 interp.vm_print(&args)?;
             }
             Op::Printf(parts) => {
-                printf(interp, chunk, parts, stack, fors, regexes)?;
+                printf(
+                    interp,
+                    parts,
+                    &mut Machine {
+                        chunk,
+                        stack,
+                        fors,
+                        regexes,
+                        bound,
+                        arrays,
+                    },
+                )?;
             }
         }
     }
@@ -1140,6 +1191,7 @@ struct Exec<'a> {
     fors: &'a mut Vec<ForState>,
     regexes: &'a mut [Option<Rc<Regex>>],
     bound: &'a [Option<usize>],
+    arrays: &'a mut [Option<ArrayRef>],
 }
 
 fn apply_sub(
@@ -1156,12 +1208,15 @@ fn apply_sub(
         SubTarget::Elem { array, key } => {
             run_code(
                 interp,
-                exec.chunk,
                 key,
-                exec.stack,
-                exec.fors,
-                exec.regexes,
-                exec.bound,
+                &mut Machine {
+                    chunk: exec.chunk,
+                    stack: exec.stack,
+                    fors: exec.fors,
+                    regexes: exec.regexes,
+                    bound: exec.bound,
+                    arrays: exec.arrays,
+                },
             )?;
             let key = exec.stack.pop().expect("sub key");
             let key = interp.vm_to_str(&key);
@@ -1170,12 +1225,15 @@ fn apply_sub(
         SubTarget::Field(index) => {
             run_code(
                 interp,
-                exec.chunk,
                 index,
-                exec.stack,
-                exec.fors,
-                exec.regexes,
-                exec.bound,
+                &mut Machine {
+                    chunk: exec.chunk,
+                    stack: exec.stack,
+                    fors: exec.fors,
+                    regexes: exec.regexes,
+                    bound: exec.bound,
+                    arrays: exec.arrays,
+                },
             )?;
             let n = exec.stack.pop().expect("sub field");
             let i = interp.vm_field_number(&n)?;
@@ -1187,17 +1245,9 @@ fn apply_sub(
 /// `printf`.  The format is evaluated first.  Each later argument is
 /// evaluated only when the formatter asks for it, then any argument the
 /// format did not use is evaluated and dropped, as the tree walker does.
-fn printf(
-    interp: &mut Interp<'_>,
-    chunk: &Chunk,
-    parts: &[Vec<Op>],
-    stack: &mut Vec<Value>,
-    fors: &mut Vec<ForState>,
-    regexes: &mut [Option<Rc<Regex>>],
-) -> R<()> {
-    let bound: Vec<Option<usize>> = chunk.names.iter().map(|n| interp.vm_slot(n)).collect();
-    run_code(interp, chunk, &parts[0], stack, fors, regexes, &bound)?;
-    let fmt = stack.pop().expect("printf format");
+fn printf(interp: &mut Interp<'_>, parts: &[Vec<Op>], m: &mut Machine<'_>) -> R<()> {
+    run_code(interp, &parts[0], m)?;
+    let fmt = m.stack.pop().expect("printf format");
     let fmt = interp.vm_to_str(&fmt);
     let compiled = crate::format::compile_format(&fmt);
     let convfmt = interp.vm_convfmt();
@@ -1206,9 +1256,9 @@ fn printf(
     let utf8 = interp.vm_utf8();
     let formatted = crate::format::format_compiled(&mut out, &compiled, &convfmt, utf8, |kind| {
         let value = if next < parts.len() {
-            run_code(interp, chunk, &parts[next], stack, fors, regexes, &bound)?;
+            run_code(interp, &parts[next], m)?;
             next += 1;
-            stack.pop().expect("printf arg")
+            m.stack.pop().expect("printf arg")
         } else {
             next += 1;
             Value::Str(crate::value::empty())
@@ -1218,8 +1268,8 @@ fn printf(
     });
     formatted?;
     while next < parts.len() {
-        run_code(interp, chunk, &parts[next], stack, fors, regexes, &bound)?;
-        stack.pop();
+        run_code(interp, &parts[next], m)?;
+        m.stack.pop();
         next += 1;
     }
     interp.vm_write(&out)

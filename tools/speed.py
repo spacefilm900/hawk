@@ -176,12 +176,19 @@ def main():
     print(f"{'workload':22} {'awk':14} {'median':>8} {'ratio':>8}  runs")
     medians = {}
     for name, build in rows:
+        # Interleave the engines: one run of each, then the next round.
+        # A slow patch of machine load then hits every awk, not just one.
+        samples = {awk_name: [] for awk_name, _ in awks}
         expect = None
-        for awk_name, cmd in awks:
-            times, out = measure(f"{awk_name} {name}", build(cmd), env, opts.runs, expect)
-            if awk_name == "gawk 5.3.2":
-                expect = out
-                base = statistics.median(times)
+        for _ in range(opts.runs):
+            for awk_name, cmd in awks:
+                times, out = measure(f"{awk_name} {name}", build(cmd), env, 1, expect)
+                samples[awk_name].extend(times)
+                if awk_name == "gawk 5.3.2" and expect is None:
+                    expect = out
+        base = statistics.median(samples["gawk 5.3.2"])
+        for awk_name, _ in awks:
+            times = samples[awk_name]
             ratio = statistics.median(times) / base
             medians[(name, awk_name)] = statistics.median(times)
             print(

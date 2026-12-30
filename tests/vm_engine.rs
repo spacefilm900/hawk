@@ -113,6 +113,59 @@ fn unary_plus_converts_a_numeric_string() {
 }
 
 #[test]
+fn two_arrays_in_one_loop_match() {
+    // The inner loop alternates `parts` and `frequency`.  A one-entry
+    // array cache misses on every switch; the result must still match.
+    same(
+        &[
+            "BEGIN { n = split(\"a b a\", parts, \" \"); for (i = 1; i <= n; i++) frequency[parts[i]]++; print frequency[\"a\"], frequency[\"b\"] }",
+        ],
+        "",
+    );
+}
+
+#[test]
+fn scalar_used_as_array_matches() {
+    same(&["BEGIN { x = 1; print x[1] }"], "");
+}
+
+#[test]
+fn split_keeps_numeric_strings() {
+    same(
+        &["BEGIN { split(\"01 2\", a, \" \"); print (a[1] == 1), a[1], (a[2] == 2) }"],
+        "",
+    );
+}
+
+#[test]
+fn sub_miss_keeps_a_numeric_string() {
+    same(
+        &["BEGIN { x = \"01\"; print sub(/z/, \"\", x), x, (x == 1) }"],
+        "",
+    );
+}
+
+#[test]
+fn sub_hit_and_utf8_case_match() {
+    same(
+        &["BEGIN { w = \"'Hi\"; print sub(/^'+/, \"\", w), w; print tolower(\"CAFÉ\") }"],
+        "",
+    );
+}
+
+#[test]
+fn invalid_bytes_survive_tolower_and_split() {
+    // A stray 0x80 is one character and is not a letter.  The engines
+    // must agree on the split and on the unchanged byte.
+    same(
+        &[
+            "BEGIN { s = \"A\\x80B\"; print tolower(s); n = split(s, p, /[^a-z]+/); print n, p[1], p[2] }",
+        ],
+        "",
+    );
+}
+
+#[test]
 fn while_and_else_match() {
     same(
         &["BEGIN { i = 0; while (i < 3) i++; if (i == 3) print \"yes\"; else print \"no\" }"],
