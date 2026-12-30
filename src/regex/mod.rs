@@ -93,7 +93,6 @@ impl Regex {
         let parsed = parse_mode(src, utf8)?;
         let tree = parsed.node;
         let minimal = minimal::has_minimal(&tree);
-        let kept = minimal.then(|| minimal::compile(&tree));
         let size = nfa::size(&tree);
         let limit = nfa::limit(utf8);
         if size > limit {
@@ -102,6 +101,9 @@ impl Regex {
                 String::from_utf8_lossy(src)
             )));
         }
+        // Compile the shortest-match program only after the size check, so a
+        // pattern that is already too big is rejected before this allocation.
+        let kept = minimal.then(|| minimal::compile(&tree));
         let literal = literal_of(&tree);
         let repeat_set = repeated_set(&tree);
         let mut fwd = Dfa::new(nfa::Nfa::new(&tree, false), false);

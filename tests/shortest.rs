@@ -131,6 +131,18 @@ fn empty_shortest_match_does_not_separate_records() {
 }
 
 #[test]
+fn empty_alternative_inside_a_repeat_terminates() {
+    // `(a|())*` can loop without consuming text. The shortest-match walk
+    // must still finish, and `b+?` then takes one `b`.
+    let out = hawk(
+        "C",
+        r#"BEGIN { print match("aaab", /(a|())*b+?/), RLENGTH }"#,
+        "",
+    );
+    assert_eq!(out, "1 4\n");
+}
+
+#[test]
 fn stacked_repeat_keeps_the_older_reading() {
     // `a+??` is undefined. hawk still reads it as ((a+)? )?.
     let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");

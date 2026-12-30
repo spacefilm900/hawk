@@ -258,15 +258,25 @@ fn closure_many(prog: &Prog, text: &[u8], pos: usize, seeds: Vec<(usize, Thread)
     let mut stack = seeds;
     // A `*` loop is an epsilon cycle. Remember the paths already expanded
     // so the closure cannot run forever.
+    // Priority grows when an alternative is re-entered inside a `*` loop,
+    // so it cannot be part of the visit key. Remember the best priority
+    // seen for each (position, counts, minvalid) and expand a state again
+    // only when a better priority arrives.
     let mut seen: Vec<(usize, Vec<u32>, bool, u32)> = Vec::new();
     // The bucket keeps the best path at each byte instruction, and every
     // path that reaches Match.
     while let Some((pc, thread)) = stack.pop() {
-        let key = (pc, thread.counts.clone(), thread.minvalid, thread.pri);
-        if seen.iter().any(|s| s == &key) {
-            continue;
+        if let Some(prev) = seen
+            .iter_mut()
+            .find(|s| s.0 == pc && s.1 == thread.counts && s.2 == thread.minvalid)
+        {
+            if thread.pri >= prev.3 {
+                continue;
+            }
+            prev.3 = thread.pri;
+        } else {
+            seen.push((pc, thread.counts.clone(), thread.minvalid, thread.pri));
         }
-        seen.push(key);
         match &prog.insts[pc] {
             Inst::Split(left, right, alt) => {
                 let mut right_thread = thread.clone();
