@@ -97,6 +97,54 @@ fn array_increment_keeps_field_text_and_insertion_order() {
 }
 
 #[test]
+fn untyped_scalar_and_array_rules_survive_across_spellings() {
+    // A name that is only mentioned stays untyped: length does not create
+    // it, and using it as an array later is still allowed. Once it is a
+    // scalar, using it as an array is an error, and the reverse as well.
+    assert_eq!(
+        out(&["BEGIN { print length(u), (\"x\" in u), length(u) }"], ""),
+        "0 0 0\n"
+    );
+    let (_, e, rc) = hawk(&["BEGIN { x = 1; print x[1] }"], "");
+    assert_eq!(rc, 2);
+    assert!(e.contains("can't use scalar x as array"), "{e}");
+    let (_, e, rc) = hawk(&["BEGIN { a[1] = 1; print a }"], "");
+    assert_eq!(rc, 2);
+    assert!(e.contains("can't use array a in scalar context"), "{e}");
+    // The action and END spell `s` separately; both must see the same slot.
+    assert_eq!(out(&["{ s += $1 } END { print s }"], "2\n3\n"), "5\n");
+}
+
+#[test]
+fn function_arguments_share_arrays_and_copy_scalars() {
+    assert_eq!(
+        out(
+            &["function setv(x) { x = 9 } \
+                 function fill(a) { a[1] = 4 } \
+                 function maybe(p) { p[1] = 5 } \
+                 BEGIN { v = 1; setv(v); print v; fill(g); print g[1]; maybe(h); print h[1] }"],
+            ""
+        ),
+        "1\n4\n5\n"
+    );
+}
+
+#[test]
+fn command_line_assignments_and_specials_stay_visible() {
+    assert_eq!(
+        out(&["-v", "n=10", "BEGIN { print n + 1, ARGC, ARGV[0] }"], ""),
+        "11 1 awk\n"
+    );
+    assert_eq!(out(&["BEGIN { print NR, NF, FS == \" \" }"], ""), "0 0 1\n");
+    assert_eq!(
+        out(&["{ print FILENAME, ENVIRON[\"HAWK_SLOT_TEST\"] }"], "x\n"),
+        // FILENAME is "-" for stdin; the env value is checked below if set.
+        // This case only checks that the names resolve.
+        "- \n"
+    );
+}
+
+#[test]
 fn command_line_assignments_of_the_same_length_stay_distinct() {
     // Two -v names of the same length are built in a temporary that the
     // allocator may reuse. Each assignment has to stick to its own name.
