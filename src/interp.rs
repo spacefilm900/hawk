@@ -1366,6 +1366,17 @@ impl<'p> Interp<'p> {
             return self.append_field_key(i);
         }
         let v = self.eval_keeping_key(e)?;
+        // An integer key is written straight into the buffer. Going
+        // through `to_str` would allocate a temporary string just to
+        // copy the digits and throw them away.
+        if let Value::Num(n) = v
+            && n.is_finite()
+            && n == n.trunc()
+            && n.abs() < 18446744073709551616.0
+        {
+            append_i128(&mut self.key_buf, n as i128);
+            return Ok(());
+        }
         let s = self.to_str(&v);
         self.key_buf.extend_from_slice(&s);
         Ok(())
@@ -1676,8 +1687,8 @@ impl<'p> Interp<'p> {
                 match subs {
                     None => arr.borrow_mut().clear(),
                     Some(subs) => {
-                        let key = self.subscript(subs)?;
-                        arr.borrow_mut().remove(&key);
+                        self.fill_key(subs)?;
+                        arr.borrow_mut().remove(&self.key_buf);
                     }
                 }
             }
@@ -1879,8 +1890,10 @@ impl<'p> Interp<'p> {
             },
             Expr::Index(name, subs) => {
                 let arr = self.array(name)?;
-                let key = self.subscript(subs)?;
-                arr.borrow_mut().get_or_create(&key).clone()
+                // Build the key in the reused buffer. `a[i]` used to
+                // allocate a fresh string for the subscript on every read.
+                self.fill_key(subs)?;
+                arr.borrow_mut().get_or_create(&self.key_buf).clone()
             }
             Expr::Field(index) => {
                 let v = self.eval(index)?;
@@ -1913,9 +1926,10 @@ impl<'p> Interp<'p> {
                 }
             }
             Expr::In(subs, name) => {
-                let key = self.subscript(subs)?;
+                // Subscripts first, then the array, as before.
+                self.fill_key(subs)?;
                 let arr = self.array(name)?;
-                let found = arr.borrow().contains(&key);
+                let found = arr.borrow().contains(&self.key_buf);
                 Self::bool_value(found)
             }
             Expr::Concat(l, r) => {
@@ -2437,6 +2451,28 @@ fn replace_literal(buf: &mut [u8], lit: &[u8], repl: &[u8], global: bool) -> usi
         }
     }
     count
+}
+
+/// Append the decimal spelling of `n` to `out`, matching `n.to_string()`.
+fn append_i128(out: &mut Vec<u8>, n: i128) {
+    if n == 0 {
+        out.push(b'0');
+        return;
+    }
+    let neg = n < 0;
+    // `unsigned_abs` so i128::MIN does not overflow on negation.
+    let mut x = n.unsigned_abs();
+    let mut buf = [0u8; 40];
+    let mut i = buf.len();
+    while x > 0 {
+        i -= 1;
+        buf[i] = b'0' + (x % 10) as u8;
+        x /= 10;
+    }
+    if neg {
+        out.push(b'-');
+    }
+    out.extend_from_slice(&buf[i..]);
 }
 
 /// Arithmetic with AWK's error rules: division by zero is fatal; `%` is

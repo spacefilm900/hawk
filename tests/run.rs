@@ -548,6 +548,69 @@ fn environ_values_are_strnums_but_hex_is_a_string() {
     assert!(out.status.success());
 }
 
+#[test]
+fn array_read_creates_a_missing_element_and_keeps_subscript_text() {
+    // Reading a[k] creates the element. The key is the subscript's text,
+    // so 1 and "1" are the same element, and "010" is not 10.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { print a[1], (1 in a), a[\"1\"]; print b[\"010\"], (10 in b), (\"010\" in b) }"
+            ],
+            ""
+        ),
+        " 1 \n 0 1\n"
+    );
+}
+
+#[test]
+fn array_read_in_and_delete_evaluate_subscripts_once() {
+    // The subscript is evaluated once, left to right for several indices,
+    // and a nested increment must not leak into the outer key.
+    assert_eq!(
+        out(
+            &[
+                "BEGIN { i = 1; a[1] = \"x\"; print a[i++], i; i = 1; print (i++ in a), i; \
+                 i = 1; delete a[i++]; print i, (1 in a) }"
+            ],
+            ""
+        ),
+        "x 2\n1 2\n2 0\n"
+    );
+    assert_eq!(
+        out(
+            &["function f(x) { c[$1]++; return x } \
+                 { a[\"bar\"] = 7; print a[f(\"bar\")]; for (k in c) print k, c[k] }"],
+            "foo\n"
+        ),
+        "7\nfoo 1\n"
+    );
+}
+
+#[test]
+fn integer_and_convfmt_subscripts_name_the_same_element() {
+    // 2 and 2.0 are the same key. A non-integer uses CONVFMT, so 1.5
+    // and 1.50 meet only when the format prints them the same way.
+    assert_eq!(
+        out(
+            &["BEGIN { a[2] = 9; print a[2.0]; CONVFMT = \"%.2f\"; b[1.5] = 3; print b[1.50] }"],
+            ""
+        ),
+        "9\n3\n"
+    );
+}
+
+#[test]
+fn multi_subscript_read_joins_with_subsep() {
+    assert_eq!(
+        out(
+            &["BEGIN { SUBSEP = \":\"; a[1, 2] = \"xy\"; print a[1, 2], ((1, 2) in a), a[1, 3] }"],
+            ""
+        ),
+        "xy 1 \n"
+    );
+}
+
 /// A directory operand cannot be opened: the same message as a missing
 /// file, exit 2 (pyawk, mawk, gawk; onetrue skips it).
 #[test]
