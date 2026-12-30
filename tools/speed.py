@@ -174,8 +174,9 @@ def main():
     rows.append(("function calls", lambda cmd: cmd + [CALLS]))
     rows.append(("real calls", lambda cmd: cmd + [CALLS_REAL]))
 
-    data = "/tmp/hawk-stage1/bench-lines.txt"
-    os.makedirs("/tmp/hawk-stage1", exist_ok=True)
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "hawk-stage1")
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    data = os.path.join(cache, "bench-lines.txt")
     def line_count(path):
         if not os.path.isfile(path):
             return -1
@@ -187,14 +188,18 @@ def main():
         rng = random.Random(1)
         words = ["alpha", "beta", "gamma", "delta", "abc123x", "foo", "bar", "zeta99"]
         tmp = data + ".tmp"
-        with open(tmp, "w") as f:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        with open(tmp, "x") as f:
             for _ in range(500_000):
                 f.write(f"{rng.choice(words)} {rng.randint(1, 1000)} {rng.random() * 100:.4f} {rng.choice(words)}\n")
         os.replace(tmp, data)
-    small = "/tmp/hawk-stage1/bench-lines-20k.txt"
+    small = os.path.join(cache, "bench-lines-20k.txt")
     if line_count(small) != 20_000:
         tmp = small + ".tmp"
-        with open(data) as src, open(tmp, "w") as dst:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        with open(data) as src, open(tmp, "x") as dst:
             for i, line in enumerate(src):
                 if i >= 20_000:
                     break

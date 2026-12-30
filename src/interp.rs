@@ -1494,6 +1494,19 @@ impl<'p> Interp<'p> {
     /// created *there* and shared, so `function f(a) { a[1] = 7 }` fills
     /// the caller's `x` in `f(x)`.
     fn cell_array(&mut self, frame: usize, slot: usize, name: &str) -> R<ArrayRef> {
+        self.cell_array_depth(frame, slot, name, 0)
+    }
+
+    fn cell_array_depth(
+        &mut self,
+        frame: usize,
+        slot: usize,
+        name: &str,
+        depth: usize,
+    ) -> R<ArrayRef> {
+        if depth > 10_000 {
+            return rt("function call nesting too deep (runaway recursion?)");
+        }
         let link = match &self.frames[frame].cells[slot] {
             Cell::Array(a) => return Ok(a.clone()),
             Cell::Scalar(_) => return rt(format!("can't use scalar {name} as array")),
@@ -1502,7 +1515,7 @@ impl<'p> Interp<'p> {
         let arr = match link {
             None => Rc::default(),
             Some(Link::Global(g)) => self.global_array(&g)?,
-            Some(Link::Local(f, s)) => self.cell_array(f, s, name)?,
+            Some(Link::Local(f, s)) => self.cell_array_depth(f, s, name, depth + 1)?,
         };
         self.frames[frame].cells[slot] = Cell::Array(arr.clone());
         Ok(arr)
@@ -2824,8 +2837,11 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_length_var(&mut self, name: &str) -> R<f64> {
         if let Some(slot) = self.local_index(name) {
             let frame = self.frames.len() - 1;
-            if let Cell::Array(arr) = &self.frames[frame].cells[slot] {
-                return Ok(arr.borrow().len() as f64);
+            match &self.frames[frame].cells[slot] {
+                Cell::Array(arr) => return Ok(arr.borrow().len() as f64),
+                // Length does not decide an untyped parameter.
+                Cell::Untyped(_) => return Ok(0.0),
+                Cell::Scalar(_) => {}
             }
             let v = self.get_local_slot(slot)?;
             let s = self.to_str(&v);
