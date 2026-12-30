@@ -314,6 +314,18 @@ pub enum Op {
         has_status: bool,
     },
     CallUndefined(u16),
+    /// Remember `RS` for the file or command `getline` that follows.
+    /// The source and the target are evaluated after this, and either
+    /// one may change `RS`.
+    CaptureRs,
+    /// Convert a dynamic regex to text and reject a bad pattern now,
+    /// before a later operand runs.
+    PrepRegex,
+    /// Resolve a `split` destination before the separator runs.
+    SplitCheck {
+        array: u16,
+        local: bool,
+    },
 }
 
 /// Where a compiled `getline` stores its record.

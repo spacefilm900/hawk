@@ -2738,6 +2738,25 @@ impl<'p> Interp<'p> {
         self.frames.pop().map(|f| f.cells).unwrap_or_default()
     }
 
+    /// How many function frames are active.  The VM records this before a
+    /// slice runs, so an unwind can drop only the frames that slice added.
+    pub(crate) fn vm_frame_len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Drop frames pushed after `base`.  Used when `next`, `exit`, or a
+    /// runtime error leaves a function without a normal return.
+    pub(crate) fn vm_unwind_frames(&mut self, base: usize) {
+        while self.frames.len() > base {
+            self.frames.pop();
+        }
+    }
+
+    /// Current `RS`, copied so a later assignment cannot change it.
+    pub(crate) fn vm_rs(&mut self) -> Rc<[u8]> {
+        self.var_str("RS")
+    }
+
     pub(crate) fn vm_concat(&self, left: &Value, right: &Value) -> Value {
         let a = self.to_str(left);
         let b = self.to_str(right);
@@ -3315,8 +3334,14 @@ impl<'p> Interp<'p> {
         kind: crate::ast::GetlineKind,
         source: Option<&[u8]>,
         target: Option<VmPlace>,
+        rs: Option<&[u8]>,
     ) -> R<f64> {
-        let rs = self.var_str("RS");
+        // File and command forms pass the `RS` captured before their
+        // source and target.  Simple `getline` still reads the current `RS`.
+        let rs: Rc<[u8]> = match rs {
+            Some(rs) => Rc::from(rs),
+            None => self.var_str("RS"),
+        };
         let rec = match kind {
             crate::ast::GetlineKind::Simple => {
                 if target.is_none() {

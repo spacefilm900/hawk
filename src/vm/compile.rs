@@ -678,8 +678,9 @@ impl<'a> Compiler<'a> {
                 left,
                 regex,
             } => {
-                // The tree walker evaluates the regex operand first.
+                // The tree walker evaluates and compiles the regex first.
                 self.regex_operand(regex)?;
+                self.emit(Op::PrepRegex);
                 self.expr(left)?;
                 self.emit(Op::MatchOp { negate: *negate });
             }
@@ -1182,6 +1183,10 @@ impl<'a> Compiler<'a> {
                         (self.global(name), false)
                     };
                     self.expr(text)?;
+                    // The walker resolves the destination, then converts
+                    // the text, before the separator runs.
+                    self.emit(Op::SplitCheck { array, local });
+                    self.emit(Op::ToStr);
                     if let Some(sep) = pattern {
                         self.expr(sep)?;
                     }
@@ -1243,10 +1248,12 @@ impl<'a> Compiler<'a> {
             Builtin::Substr => {
                 if args.len() == 2 {
                     self.expr(&args[0])?;
+                    self.emit(Op::ToStr);
                     self.expr(&args[1])?;
                     self.emit(Op::Substr { three: false });
                 } else if args.len() == 3 {
                     self.expr(&args[0])?;
+                    self.emit(Op::ToStr);
                     self.expr(&args[1])?;
                     self.expr(&args[2])?;
                     self.emit(Op::Substr { three: true });
@@ -1259,6 +1266,7 @@ impl<'a> Compiler<'a> {
                     return Err(Fallback::Builtin);
                 };
                 self.expr(a)?;
+                self.emit(Op::ToStr);
                 self.expr(b)?;
                 self.emit(Op::Index);
             }
@@ -1267,6 +1275,7 @@ impl<'a> Compiler<'a> {
                     return Err(Fallback::Builtin);
                 };
                 self.expr(text)?;
+                self.emit(Op::ToStr);
                 self.regex_operand(regex)?;
                 self.emit(Op::MatchBuiltin);
             }
@@ -1275,9 +1284,13 @@ impl<'a> Compiler<'a> {
                     return Err(Fallback::Builtin);
                 }
                 let mut parts = Vec::new();
-                for a in args {
+                for (i, a) in args.iter().enumerate() {
                     let mut sub = self.child();
                     sub.expr(a)?;
+                    // The format is converted before later arguments run.
+                    if i == 0 {
+                        sub.emit(Op::ToStr);
+                    }
                     parts.push(sub.code);
                 }
                 self.emit(Op::Sprintf(parts));
@@ -1396,7 +1409,11 @@ impl<'a> Compiler<'a> {
         if !matches!(kind, GetlineKind::Simple)
             && let Some(src) = source
         {
+            // Capture `RS` first.  Then convert the source before the
+            // target runs, because the target may change `CONVFMT`.
+            self.emit(Op::CaptureRs);
             self.expr(src)?;
+            self.emit(Op::ToStr);
         }
         let target = match target {
             None => GetlineTarget::None,
@@ -1484,6 +1501,8 @@ impl<'a> Compiler<'a> {
         };
         // Pattern, then replacement, then the target.
         self.regex_operand(pattern)?;
+        // Compile the pattern before the replacement or the target runs.
+        self.emit(Op::PrepRegex);
         self.expr(repl)?;
         // The walker converts the replacement before it resolves the target.
         self.emit(Op::ToStr);

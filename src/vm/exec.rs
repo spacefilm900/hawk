@@ -99,6 +99,9 @@ struct Vm {
     /// reused on every record.
     fmt_text: Vec<u8>,
     fmt_compiled: Rc<crate::format::CompiledFormat>,
+    /// `RS` snapshots for file and command `getline`.  A nested
+    /// `getline` pushes its own snapshot and pops it when it reads.
+    rs_snap: Vec<Rc<[u8]>>,
 }
 
 impl Vm {
@@ -134,6 +137,7 @@ impl Vm {
             functions: compiled.functions.clone(),
             fmt_text: Vec::new(),
             fmt_compiled: Rc::new(crate::format::CompiledFormat::default()),
+            rs_snap: Vec::new(),
         }
     }
 
@@ -147,6 +151,7 @@ impl Vm {
         self.subsep.clear();
         self.prints.clear();
         self.print_line.clear();
+        self.rs_snap.clear();
     }
 
     fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, top: &[Op]) -> R<()> {
@@ -157,6 +162,26 @@ impl Vm {
     /// Printf arguments use this so a nested slice does not unwind the
     /// caller.
     fn run_depth(
+        &mut self,
+        interp: &mut Interp<'_>,
+        compiled: &Compiled,
+        top: &[Op],
+        depth: usize,
+    ) -> R<()> {
+        // A `next`, `exit`, or error can leave this slice while a
+        // function frame is still on the interpreter.  Drop every frame
+        // this slice pushed, including frames from nested calls.
+        let frame_base = interp.vm_frame_len();
+        let rs_base = self.rs_snap.len();
+        let result = self.run_ops(interp, compiled, top, depth);
+        if result.is_err() {
+            interp.vm_unwind_frames(frame_base);
+            self.rs_snap.truncate(rs_base);
+        }
+        result
+    }
+
+    fn run_ops(
         &mut self,
         interp: &mut Interp<'_>,
         compiled: &Compiled,
@@ -950,6 +975,9 @@ impl Vm {
                     } else {
                         None
                     };
+                    // File and command forms captured `RS` before the
+                    // source and the target ran.
+                    let rs = if *kind != 0 { self.rs_snap.pop() } else { None };
                     let n = interp.vm_getline(
                         match kind {
                             1 => crate::ast::GetlineKind::File,
@@ -958,8 +986,23 @@ impl Vm {
                         },
                         source.as_deref(),
                         place,
+                        rs.as_deref(),
                     )?;
                     self.stack.push(Value::Num(n));
+                }
+                Op::CaptureRs => {
+                    self.rs_snap.push(interp.vm_rs());
+                }
+                Op::SplitCheck { array, local } => {
+                    // A scalar destination is an error before the
+                    // separator expression is evaluated.
+                    self.array_of(interp, *array, *local)?;
+                }
+                Op::PrepRegex => {
+                    let src = self.stack.pop().expect("regex");
+                    let src = interp.vm_to_str(&src);
+                    interp.vm_regex_text(&src)?;
+                    self.stack.push(Value::Str(src));
                 }
                 Op::Next => return Err(crate::interp::Unwind::Next),
                 Op::NextFile => return Err(crate::interp::Unwind::NextFile),

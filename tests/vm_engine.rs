@@ -504,6 +504,95 @@ fn manual_review_control_and_aliasing_match() {
 }
 
 #[test]
+fn review_next_and_exit_drop_function_frames() {
+    // A function that leaves through `next` or `exit` must not keep its
+    // parameters.  END would otherwise read the parameter instead of the
+    // global of the same name.
+    same(
+        &["function skip(x) { next } { skip(7) } END { print x + 0 }"],
+        "a\n",
+    );
+    same(
+        &["function skip(x) { exit } BEGIN { skip(7) } END { print x + 0 }"],
+        "",
+    );
+}
+
+#[test]
+fn review_builtin_conversion_order_matches() {
+    same(
+        &["BEGIN { CONVFMT=\"%.3f\"; print substr(1.234, (CONVFMT=\"%.1f\") ? 1 : 1) }"],
+        "",
+    );
+    same(
+        &["BEGIN { CONVFMT=\"%.3f\"; print index(1.234, (CONVFMT=\"%.1f\") ? \"23\" : \"23\") }"],
+        "",
+    );
+    same(
+        &["BEGIN { CONVFMT=\"%.3f\"; print match(1.234, (CONVFMT=\"%.1f\") ? \"23\" : \"23\") }"],
+        "",
+    );
+    same(
+        &[
+            "BEGIN { CONVFMT=\"%.3f\"; print split(1.234, a, (CONVFMT=\"%.1f\") ? \"x\" : \"x\"), a[1] }",
+        ],
+        "",
+    );
+    same(
+        &["BEGIN { CONVFMT=\"%.3f\"; print sprintf(1.234, (CONVFMT=\"%.1f\")) }"],
+        "",
+    );
+    same(
+        &[
+            "function text() { CONVFMT=\"%.1f\"; return \"1x2\" } BEGIN { CONVFMT=\"%.3f\"; print text() ~ 1.234 }",
+        ],
+        "",
+    );
+    same(
+        &["function boom() { print \"side\"; return \"x\" } BEGIN { print sub(\"(\", boom()) }"],
+        "",
+    );
+    same(
+        &["function sep() { print \"side\"; return \" \" } BEGIN { a=1; split(\"x\", a, sep()) }"],
+        "",
+    );
+}
+
+#[test]
+fn review_getline_snapshots_rs_and_source() {
+    let dir = std::env::temp_dir().join(format!("hawk-getline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("data"), b"one:two\n").unwrap();
+    std::fs::write(dir.join("1.234"), b"AAA\n").unwrap();
+    std::fs::write(dir.join("1.2"), b"BBB\n").unwrap();
+    let data = dir.join("data");
+    let prog = format!(
+        "BEGIN {{ RS=\":\"; getline a[(RS=\"\\n\")] < \"{}\"; print a[\"\\n\"] }}",
+        data.display()
+    );
+    // The source is converted before the target changes CONVFMT.
+    let conv = "BEGIN { CONVFMT=\"%.3f\"; getline a[(CONVFMT=\"%.1f\")] < 1.234; for (k in a) print a[k] }";
+    for p in [prog.as_str(), conv] {
+        let walk = run_in(false, p, &dir);
+        let vm = run_in(true, p, &dir);
+        assert_eq!(walk, vm, "getline differed for {p}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn run_in(vm: bool, prog: &str, dir: &std::path::Path) -> (Vec<u8>, Vec<u8>, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hawk"))
+        .env("LC_ALL", "C")
+        .env("HAWK_VM", if vm { "1" } else { "0" })
+        .current_dir(dir)
+        .arg(prog)
+        .output()
+        .unwrap();
+    (out.stdout, out.stderr, out.status.code().unwrap_or(-1))
+}
+
+#[test]
 fn regression_printf_inside_printf_argument() {
     same(
         &["function f() { printf \"%s\\n\", 4 } BEGIN { printf \"%s\\n\", f() }"],
