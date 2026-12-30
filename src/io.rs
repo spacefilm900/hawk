@@ -396,17 +396,8 @@ impl Io {
     pub fn close_all(&mut self) -> Result<(), Error> {
         let mut first_error = None;
         // Collect the names first: closing changes the maps being walked.
-        // Pipes are closed before files so a command's output is written
-        // before a later file write is flushed.  Hash order would make
-        // that race visible.
         let mut names: Vec<Vec<u8>> = self.outputs.keys().cloned().collect();
-        names.sort_by(|a, b| {
-            let pipe = |n: &Vec<u8>| matches!(self.outputs.get(n), Some(Output::Pipe(_, _)));
-            pipe(b).cmp(&pipe(a)).then_with(|| a.cmp(b))
-        });
-        let mut inputs: Vec<Vec<u8>> = self.inputs.keys().cloned().collect();
-        inputs.sort();
-        names.extend(inputs);
+        names.extend(self.inputs.keys().cloned());
         for name in names {
             if let Err(e) = self.close(&name) {
                 // `get_or_insert` keeps the first error and ignores later ones.
