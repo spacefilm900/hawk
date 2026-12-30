@@ -40,6 +40,18 @@ FILE_PROGRAMS = [
 CALLS = "function f(x) { return x + 1 } BEGIN { s = 0; for (i = 1; i <= 1000000; i++) s += f(i); print s }"
 
 
+def trusted(path):
+    """Accept a discovered path only when this user owns it and others cannot write it."""
+    # The file itself must belong to this user and must not be writable
+    # by anyone else.  Parent directories such as /tmp are sticky and
+    # world-writable, so the walk stops at the file.
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.getuid() and not (st.st_mode & 0o022)
+
+
 def volume_root():
     candidates = [
         os.environ.get("HAWK_VOLUME_TESTS"),
@@ -47,7 +59,7 @@ def volume_root():
         "/tmp/awk-volume-tests",
     ]
     for path in candidates:
-        if path and os.path.isfile(os.path.join(path, "volume.awk")):
+        if path and os.path.isfile(os.path.join(path, "volume.awk")) and trusted(path):
             return os.path.abspath(path)
     return None
 
@@ -114,15 +126,15 @@ def main():
 
     awks = []
     gawk532 = "/tmp/gawk-5.3.2/bin/gawk"
-    if not os.path.isfile(gawk532):
+    if not os.path.isfile(gawk532) or not trusted(gawk532):
         print("speed.py: gawk 5.3.2 is not at /tmp/gawk-5.3.2/bin/gawk", file=sys.stderr)
         return 2
     awks.append(("gawk 5.3.2", [gawk532]))
-    if os.path.isfile(opts.baseline):
+    if os.path.isfile(opts.baseline) and trusted(opts.baseline):
         awks.append(("hawk 08ccc6e", [opts.baseline]))
     awks.append(("hawk", [os.path.abspath(opts.hawk)]))
     gawk541 = "/tmp/src/gawk-5.4.1/gawk"
-    if os.path.isfile(gawk541):
+    if os.path.isfile(gawk541) and trusted(gawk541):
         awks.append(("gawk 5.4.1", [gawk541]))
     if os.path.isfile("/usr/bin/mawk"):
         awks.append(("mawk", ["/usr/bin/mawk"]))
@@ -154,20 +166,30 @@ def main():
 
     data = "/tmp/hawk-stage1/bench-lines.txt"
     os.makedirs("/tmp/hawk-stage1", exist_ok=True)
-    if not os.path.isfile(data):
+    def line_count(path):
+        if not os.path.isfile(path):
+            return -1
+        with open(path) as f:
+            return sum(1 for _ in f)
+
+    if line_count(data) != 500_000:
         import random
         rng = random.Random(1)
         words = ["alpha", "beta", "gamma", "delta", "abc123x", "foo", "bar", "zeta99"]
-        with open(data, "w") as f:
+        tmp = data + ".tmp"
+        with open(tmp, "w") as f:
             for _ in range(500_000):
                 f.write(f"{rng.choice(words)} {rng.randint(1, 1000)} {rng.random() * 100:.4f} {rng.choice(words)}\n")
+        os.replace(tmp, data)
     small = "/tmp/hawk-stage1/bench-lines-20k.txt"
-    if not os.path.isfile(small):
-        with open(data) as src, open(small, "w") as dst:
+    if line_count(small) != 20_000:
+        tmp = small + ".tmp"
+        with open(data) as src, open(tmp, "w") as dst:
             for i, line in enumerate(src):
                 if i >= 20_000:
                     break
                 dst.write(line)
+        os.replace(tmp, small)
     for name, program in FILE_PROGRAMS:
         path = small if name == "string building" else data
         rows.append((name, lambda cmd, program=program, path=path: cmd + [program, path]))

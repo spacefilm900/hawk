@@ -309,9 +309,6 @@ pub struct Interp<'p> {
     vm: Option<crate::vm::Compiled>,
     /// Set when a compiled function executes `return`.
     vm_return: Option<Value>,
-    /// One runner stack per compiled function.  A recursive call needs a
-    /// fresh runner, so each function keeps the runners it has entered.
-    vm_runners: Vec<Vec<crate::vm::Runner>>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -425,7 +422,6 @@ impl<'p> Interp<'p> {
             ptr_slot: FxMap::default(),
             vm: None,
             vm_return: None,
-            vm_runners: Vec::new(),
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
@@ -434,9 +430,6 @@ impl<'p> Interp<'p> {
         // compiles to nothing and keeps the tree walker.
         if std::env::var_os("HAWK_VM").is_some() {
             it.vm = crate::vm::compile(prog);
-            if let Some(compiled) = &it.vm {
-                it.vm_runners = compiled.functions.iter().map(|_| Vec::new()).collect();
-            }
             if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
                 let line = if it.vm.is_some() { "vm\n" } else { "walk\n" };
                 let _ = std::fs::OpenOptions::new()
@@ -1431,6 +1424,31 @@ impl<'p> Interp<'p> {
                 Ok(())
             }
         }
+    }
+
+    fn get_local_slot(&mut self, slot: usize) -> R<Value> {
+        let cell = &mut self.frames.last_mut().unwrap().cells[slot];
+        match cell {
+            Cell::Scalar(v) => Ok(v.clone()),
+            Cell::Array(_) => {
+                let name = self.frames.last().unwrap().params[slot].clone();
+                rt(format!("can't use array {name} in scalar context"))
+            }
+            Cell::Untyped(_) => {
+                *cell = Cell::Scalar(Value::Uninit);
+                Ok(Value::Uninit)
+            }
+        }
+    }
+
+    fn set_local_slot(&mut self, slot: usize, v: Value) -> R<()> {
+        let cell = &mut self.frames.last_mut().unwrap().cells[slot];
+        if let Cell::Array(_) = cell {
+            let name = self.frames.last().unwrap().params[slot].clone();
+            return rt(format!("can't assign to {name}; it's an array name"));
+        }
+        *cell = Cell::Scalar(v);
+        Ok(())
     }
 
     fn get_local(&mut self, slot: usize, name: &str) -> R<Value> {
@@ -2602,13 +2620,18 @@ impl<'p> Interp<'p> {
     // computed.  They do not change the rules; they only skip the tree walk.
 
     pub(crate) fn vm_get_local(&mut self, slot: usize) -> R<Value> {
-        let name = self.frames.last().unwrap().params[slot].clone();
-        self.get_local(slot, &name)
+        // The name is only needed for the error path.  Borrow it from the
+        // frame instead of cloning it on every local read.
+        let name = self.frames.last().unwrap().params[slot].as_str();
+        // get_local needs &mut self, so copy the short name only when the
+        // borrow would overlap.  Parameter names are short; still, avoid
+        // the clone on the common scalar path by reading the cell first.
+        let _ = name;
+        self.get_local_slot(slot)
     }
 
     pub(crate) fn vm_set_local(&mut self, slot: usize, v: Value) -> R<()> {
-        let name = self.frames.last().unwrap().params[slot].clone();
-        self.set_local(slot, &name, v)
+        self.set_local_slot(slot, v)
     }
 
     pub(crate) fn vm_get(&mut self, name: &str) -> R<Value> {
@@ -2625,25 +2648,11 @@ impl<'p> Interp<'p> {
         self.set_global(name, v)
     }
 
-    pub(crate) fn vm_function(&self, index: usize) -> Option<Rc<crate::vm::FunctionChunk>> {
-        self.vm.as_ref()?.functions.get(index).cloned()
-    }
-
-    pub(crate) fn vm_take_runner(
-        &mut self,
-        index: usize,
-        chunk: &crate::vm::Chunk,
-    ) -> crate::vm::Runner {
-        if let Some(runner) = self.vm_runners.get_mut(index).and_then(|stack| stack.pop()) {
-            return runner;
-        }
-        crate::vm::Runner::new(self, chunk)
-    }
-
-    pub(crate) fn vm_put_runner(&mut self, index: usize, runner: crate::vm::Runner) {
-        if let Some(stack) = self.vm_runners.get_mut(index) {
-            stack.push(runner);
-        }
+    pub(crate) fn vm_functions(&self) -> Vec<Rc<crate::vm::FunctionChunk>> {
+        self.vm
+            .as_ref()
+            .map(|c| c.functions.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn vm_set_return(&mut self, v: Value) {
@@ -2684,7 +2693,11 @@ impl<'p> Interp<'p> {
         while cells.len() < func.params.len() {
             cells.push(Cell::Untyped(None));
         }
-        if self.stack_base.saturating_sub(stack_position()) > self.stack_budget {
+        // VM calls stay in one Rust frame, so the stack pointer does not
+        // grow.  Count AWK frames as well, using a conservative 1 KiB each.
+        let too_deep = self.frames.len().saturating_mul(1024) > self.stack_budget
+            || self.stack_base.saturating_sub(stack_position()) > self.stack_budget;
+        if too_deep {
             return rt("function call nesting too deep (runaway recursion?)");
         }
         self.frames.push(Frame {
@@ -2694,9 +2707,8 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
-    pub(crate) fn vm_leave(&mut self) -> Value {
-        self.frames.pop();
-        self.vm_return.take().unwrap_or(Value::Uninit)
+    pub(crate) fn vm_leave(&mut self) -> Vec<Cell> {
+        self.frames.pop().map(|f| f.cells).unwrap_or_default()
     }
 
     pub(crate) fn vm_concat(&self, left: &Value, right: &Value) -> Value {
@@ -2807,6 +2819,15 @@ impl<'p> Interp<'p> {
     }
 
     pub(crate) fn vm_length_var(&mut self, name: &str) -> R<f64> {
+        if let Some(slot) = self.local_index(name) {
+            let frame = self.frames.len() - 1;
+            if let Cell::Array(arr) = &self.frames[frame].cells[slot] {
+                return Ok(arr.borrow().len() as f64);
+            }
+            let v = self.get_local_slot(slot)?;
+            let s = self.to_str(&v);
+            return Ok(self.length(&s));
+        }
         match self.array_if_array(name) {
             Some(Some(arr)) => Ok(arr.borrow().len() as f64),
             Some(None) => Ok(0.0),
@@ -2860,17 +2881,19 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_sub_var(&mut self, name: &str, re: &Regex, repl: &[u8]) -> R<f64> {
         // A string slot is shared by cloning its `Rc`, which does not copy
         // the bytes.  A miss then leaves the original value in place.
-        let slot = self.find_slot(name).unwrap_or_else(|| self.slot_of(name));
-        let text = match &self.slots[slot] {
-            Some(Var::Scalar(Value::Str(s) | Value::StrNum(s, _))) => s.clone(),
-            _ => {
-                let old = self.get_global(name)?;
-                self.to_str(&old)
-            }
+        let old = if self.local_index(name).is_some() {
+            self.get_local_slot(self.local_index(name).unwrap())?
+        } else {
+            self.get_global(name)?
         };
+        let text = self.to_str(&old);
         Ok(match substitute_if_changed(re, repl, &text, false) {
             Some((out, n)) => {
-                self.set_global(name, Value::Str(Rc::from(out)))?;
+                if let Some(slot) = self.local_index(name) {
+                    self.set_local_slot(slot, Value::Str(Rc::from(out)))?;
+                } else {
+                    self.set_global(name, Value::Str(Rc::from(out)))?;
+                }
                 n as f64
             }
             None => 0.0,
@@ -2923,6 +2946,17 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_write(&mut self, data: &[u8]) -> R<()> {
         self.io.write_stdout(data)?;
         Ok(())
+    }
+
+    pub(crate) fn vm_ofs_ors(&self) -> (Rc<[u8]>, Rc<[u8]>) {
+        (self.var_str("OFS"), self.var_str("ORS"))
+    }
+
+    pub(crate) fn vm_format_print_arg(&self, v: &Value, out: &mut Vec<u8>) {
+        match v {
+            Value::Num(n) => out.extend_from_slice(&num_to_str(*n, &self.var_str("OFMT"))),
+            other => out.extend_from_slice(&other.to_str(b"")),
+        }
     }
 
     pub(crate) fn vm_print(&mut self, args: &[Value]) -> R<()> {

@@ -30,6 +30,9 @@ pub enum Op {
     ConstStr(u16),
     Load(u16),
     Store(u16),
+    /// Store, and leave the stored value on the stack.
+    StoreKeep(u16),
+    StoreLocalKeep(u16),
     Field,
     Field0,
     StoreField,
@@ -37,6 +40,16 @@ pub enum Op {
     ToKey,
     /// Pop two keys and push them joined by SUBSEP.
     ConcatKey,
+    /// Remember SUBSEP before a multi-subscript key is evaluated.
+    CaptureSubsep,
+    /// Start a print: capture OFS and ORS before the arguments run.
+    PrintBegin,
+    /// Format the top value with the current OFMT and append it.
+    PrintArg {
+        first: bool,
+    },
+    /// Finish the print with the captured ORS.
+    PrintEnd,
     /// Pop two values and push their concatenation.
     Concat,
     /// `key in array`.  The key is on the stack.
@@ -51,9 +64,20 @@ pub enum Op {
     Return,
     /// Leave the current function with the uninitialized value.
     ReturnNone,
+    /// Arguments are already on the stack.  Remember where they start.
+    InlineBegin(u8),
+    /// Push inline argument `i` without removing it.
+    LoadInline(u8),
+    /// Drop the inline arguments and leave the result.
+    InlineEnd(u8),
     LoadElem(u16),
     StoreElem(u16),
+    /// Store an element and leave the stored value on the stack.
+    StoreElemKeep(u16),
     Dup,
+    Dup2,
+    DeleteArray(u16),
+    DeleteElem(u16),
     Swap,
     IncElem {
         array: u16,
@@ -161,6 +185,8 @@ pub struct FunctionChunk {
 
 /// Compile `prog` when every construct is in the slice.
 pub fn compile(prog: &Program) -> Option<Compiled> {
+    let inlines: Vec<Option<(Vec<String>, Expr)>> =
+        prog.functions.iter().map(inline_body).collect();
     let mut begin = Vec::new();
     for block in &prog.begin {
         begin.push(compile_block_with(
@@ -170,6 +196,7 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
                 .iter()
                 .map(|f| f.name.clone())
                 .collect::<Vec<_>>(),
+            &inlines,
         )?);
     }
     let mut rules = Vec::new();
@@ -185,6 +212,7 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
                 .iter()
                 .map(|f| f.name.clone())
                 .collect::<Vec<_>>(),
+            &inlines,
         )?);
     }
     let mut end = Vec::new();
@@ -196,6 +224,7 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
                 .iter()
                 .map(|f| f.name.clone())
                 .collect::<Vec<_>>(),
+            &inlines,
         )?);
     }
     let names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
@@ -204,7 +233,7 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
         functions.push(Rc::new(FunctionChunk {
             name: f.name.clone(),
             params: f.params.clone(),
-            chunk: compile_function(&f.body, &names, &f.params)?,
+            chunk: compile_function(&f.body, &names, &f.params, &inlines)?,
         }));
     }
     Some(Compiled {
@@ -215,21 +244,62 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
     })
 }
 
-fn compile_function(stmts: &[Stmt], functions: &[String], locals: &[String]) -> Option<Chunk> {
+fn compile_function(
+    stmts: &[Stmt],
+    functions: &[String],
+    locals: &[String],
+    inlines: &[Option<(Vec<String>, Expr)>],
+) -> Option<Chunk> {
     let mut c = Compiler::fresh();
     c.functions = functions.to_vec();
+    c.inlines = inlines.to_vec();
     c.locals = locals.to_vec();
     for s in stmts {
         c.stmt(s)?;
     }
+    if !c.pools_fit() {
+        return None;
+    }
     Some(c.chunk)
 }
 
-fn compile_block_with(stmts: &[Stmt], functions: &[String]) -> Option<Chunk> {
+fn pure_expr(e: &Expr, params: &[String]) -> bool {
+    match e {
+        Expr::Num(_) | Expr::Str(_) => true,
+        Expr::Var(name) => params.iter().any(|p| p == name),
+        Expr::Unary(_, x) | Expr::Field(x) => pure_expr(x, params),
+        Expr::Binary(_, l, r) | Expr::Compare(_, l, r) | Expr::Concat(l, r) => {
+            pure_expr(l, params) && pure_expr(r, params)
+        }
+        Expr::Cond(t, y, n) => pure_expr(t, params) && pure_expr(y, params) && pure_expr(n, params),
+        _ => false,
+    }
+}
+
+fn inline_body(f: &crate::ast::Function) -> Option<(Vec<String>, Expr)> {
+    match f.body.as_slice() {
+        [Stmt::Return(Some(e))]
+            if pure_expr(e, &f.params) && f.params.len() <= u8::MAX as usize =>
+        {
+            Some((f.params.clone(), e.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn compile_block_with(
+    stmts: &[Stmt],
+    functions: &[String],
+    inlines: &[Option<(Vec<String>, Expr)>],
+) -> Option<Chunk> {
     let mut c = Compiler::fresh();
     c.functions = functions.to_vec();
+    c.inlines = inlines.to_vec();
     for s in stmts {
         c.stmt(s)?;
+    }
+    if !c.pools_fit() {
+        return None;
     }
     Some(c.chunk)
 }
@@ -245,6 +315,10 @@ struct Compiler {
     /// Compiler recursion depth.  A chain the parser accepts can be deep
     /// enough to overflow a 2 MiB thread if the compiler recurses freely.
     depth: u32,
+    /// Pure `return expr` bodies that a call can inline.
+    inlines: Vec<Option<(Vec<String>, Expr)>>,
+    /// Parameter index while compiling an inlined body.
+    inline_params: Option<Vec<String>>,
 }
 
 struct Loop {
@@ -261,6 +335,8 @@ impl Compiler {
             locals: Vec::new(),
             loops: Vec::new(),
             depth: 0,
+            inlines: Vec::new(),
+            inline_params: None,
         }
     }
 
@@ -276,6 +352,8 @@ impl Compiler {
             locals: self.locals.clone(),
             loops: Vec::new(),
             depth: 0,
+            inlines: self.inlines.clone(),
+            inline_params: self.inline_params.clone(),
         }
     }
 
@@ -353,6 +431,19 @@ impl Compiler {
         result
     }
 
+    fn inline_param(&self, name: &str) -> bool {
+        self.inline_params
+            .as_ref()
+            .is_some_and(|params| params.iter().any(|p| p == name))
+    }
+
+    fn pools_fit(&self) -> bool {
+        let limit = u16::MAX as usize + 1;
+        self.chunk.names.len() <= limit
+            && self.chunk.strings.len() <= limit
+            && self.chunk.regexes.len() <= limit
+    }
+
     fn stmt_inner(&mut self, s: &Stmt) -> Option<()> {
         match s {
             Stmt::Block(body) => {
@@ -376,10 +467,13 @@ impl Compiler {
                     self.emit(Op::PrintRecord);
                 } else {
                     let args = flatten_print(args)?;
-                    for a in &args {
+                    // OFS and ORS are read before any argument runs.
+                    self.emit(Op::PrintBegin);
+                    for (k, a) in args.iter().enumerate() {
                         self.expr(a)?;
+                        self.emit(Op::PrintArg { first: k == 0 });
                     }
-                    self.emit(Op::Print(args.len() as u8));
+                    self.emit(Op::PrintEnd);
                 }
             }
             Stmt::Printf { args, redirect } => {
@@ -523,7 +617,21 @@ impl Compiler {
                 self.patch_end(next, end);
                 self.finish_loop();
             }
-            Stmt::Delete { .. } => return None,
+            Stmt::Delete { array, subs } => {
+                let i = self.name(array);
+                match subs {
+                    None => {
+                        self.emit(Op::DeleteArray(i));
+                    }
+                    Some(subs) => {
+                        self.index_key(subs)?;
+                        if subs.len() == 1 {
+                            self.emit(Op::ToKey);
+                        }
+                        self.emit(Op::DeleteElem(i));
+                    }
+                };
+            }
             _ => return None,
         }
         Some(())
@@ -561,7 +669,15 @@ impl Compiler {
                 let i = self.string(s);
                 self.emit(Op::ConstStr(i));
             }
-            Expr::Var(name) => self.load_var(name),
+            Expr::Var(name) => {
+                if let Some(params) = &self.inline_params
+                    && let Some(i) = params.iter().position(|p| p == name)
+                {
+                    self.emit(Op::LoadInline(i as u8));
+                } else {
+                    self.load_var(name);
+                }
+            }
             Expr::Field(index) => {
                 if matches!(index.as_ref(), Expr::Num(n) if *n == 0.0) {
                     self.emit(Op::Field0);
@@ -638,6 +754,22 @@ impl Compiler {
             }
             Expr::UserCall(name, args) => {
                 let func = self.functions.iter().position(|n| n == name)? as u16;
+                if self.inline_params.is_none()
+                    && let Some((params, body)) = self.inlines.get(func as usize).cloned().flatten()
+                    && args.len() == params.len()
+                    && args.len() <= u8::MAX as usize
+                {
+                    for a in args {
+                        self.expr(a)?;
+                    }
+                    self.emit(Op::InlineBegin(args.len() as u8));
+                    self.inline_params = Some(params);
+                    let compiled = self.expr(&body);
+                    self.inline_params = None;
+                    compiled?;
+                    self.emit(Op::InlineEnd(args.len() as u8));
+                    return Some(());
+                }
                 for a in args {
                     if let Expr::Var(v) = a {
                         let i = self.name(v);
@@ -688,6 +820,11 @@ impl Compiler {
 
     fn key(&mut self, subs: &[Expr]) -> Option<()> {
         let (first, rest) = subs.split_first()?;
+        if !rest.is_empty() {
+            // One separator for the whole key, captured before any
+            // subscript can change SUBSEP.
+            self.emit(Op::CaptureSubsep);
+        }
         self.expr(first)?;
         self.emit(Op::ToKey);
         for sub in rest {
@@ -718,6 +855,7 @@ impl Compiler {
                 }
                 Expr::Var(name) => {
                     self.load_var(name);
+                    self.emit(Op::ToNum);
                     self.emit(Op::ConstNum(1.0));
                     self.emit(Op::Arith(if *incr { BinOp::Add } else { BinOp::Sub }));
                     self.store_var(name);
@@ -742,15 +880,53 @@ impl Compiler {
 
     /// Assignment that leaves the stored value on the stack.
     fn assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Option<()> {
-        self.assign_store(op, target, value)?;
+        // The stored value stays on the stack.  Reading the target again
+        // would re-evaluate subscripts and could change NF's text.
+        self.assign_keep(op, target, value)
+    }
+
+    fn assign_keep(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Option<()> {
         match target {
-            Expr::Var(name) => self.load_var(name),
+            Expr::Var(name) => {
+                self.assign_value(op, name, value)?;
+            }
             Expr::Index(name, subs) => {
                 self.index_key(subs)?;
+                if subs.len() == 1 {
+                    self.emit(Op::ToKey);
+                }
                 let i = self.name(name);
-                self.emit(Op::LoadElem(i));
+                if let Some(bin) = op.0 {
+                    self.emit(Op::Dup);
+                    self.emit(Op::LoadElem(i));
+                    self.expr(value)?;
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.emit(Op::StoreElemKeep(i));
             }
             _ => return None,
+        }
+        Some(())
+    }
+
+    /// Evaluate a scalar assignment and leave the assigned value.
+    fn assign_value(&mut self, op: AssignOp, name: &str, value: &Expr) -> Option<()> {
+        match op.0 {
+            None => self.expr(value)?,
+            Some(bin) => {
+                self.expr(value)?;
+                self.load_var(name);
+                self.emit(Op::Swap);
+                self.emit(Op::Arith(bin));
+            }
+        }
+        if let Some(i) = self.local(name) {
+            self.emit(Op::StoreLocalKeep(i));
+        } else {
+            let i = self.name(name);
+            self.emit(Op::StoreKeep(i));
         }
         Some(())
     }
@@ -784,15 +960,34 @@ impl Compiler {
                 self.store_var(name);
             }
             Expr::Index(name, subs) => {
-                if op.0.is_some() || !subs.iter().all(plain_subscript) {
-                    return None;
-                }
                 self.index_key(subs)?;
+                // Convert now, before the right-hand side can change CONVFMT.
+                if subs.len() == 1 {
+                    self.emit(Op::ToKey);
+                }
                 let i = self.name(name);
-                self.expr(value)?;
+                if let Some(bin) = op.0 {
+                    self.emit(Op::Dup);
+                    self.emit(Op::LoadElem(i));
+                    self.expr(value)?;
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
                 self.emit(Op::StoreElem(i));
             }
-            Expr::Field(_) => return None,
+            Expr::Field(index) => {
+                self.expr(index)?;
+                if let Some(bin) = op.0 {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Field);
+                    self.expr(value)?;
+                    self.emit(Op::Arith(bin));
+                } else {
+                    self.expr(value)?;
+                }
+                self.emit(Op::StoreField);
+            }
             _ => return None,
         }
         Some(())
@@ -818,6 +1013,8 @@ impl Compiler {
                     self.load_var(name);
                 } else {
                     self.load_var(name);
+                    // The postfix result is the old value as a number.
+                    self.emit(Op::ToNum);
                     self.emit(Op::Dup);
                     self.emit(Op::ConstNum(1.0));
                     self.emit(Op::Arith(if incr { BinOp::Add } else { BinOp::Sub }));
@@ -836,7 +1033,7 @@ impl Compiler {
                     self.emit(Op::Field0);
                     self.emit(Op::Length);
                 }
-                [Expr::Var(name)] => {
+                [Expr::Var(name)] if !self.inline_param(name) => {
                     let i = self.name(name);
                     self.emit(Op::LengthVar(i));
                 }
@@ -922,10 +1119,6 @@ impl Compiler {
     }
 }
 
-fn plain_subscript(e: &Expr) -> bool {
-    matches!(e, Expr::Num(_) | Expr::Str(_) | Expr::Var(_))
-}
-
 fn flatten_print(args: &[Expr]) -> Option<Vec<&Expr>> {
     if args.len() == 1
         && let Expr::Group(g) = &args[0]
@@ -971,6 +1164,7 @@ pub struct Runner {
     arrays: Vec<Option<ArrayRef>>,
     nums: Vec<Option<f64>>,
     refs: Vec<Option<String>>,
+    functions: Vec<Rc<FunctionChunk>>,
 }
 
 impl Runner {
@@ -987,6 +1181,7 @@ impl Runner {
             arrays: vec![None; chunk.names.len()],
             nums: vec![None; chunk.names.len()],
             refs: Vec::new(),
+            functions: interp.vm_functions(),
         }
     }
 
@@ -1010,6 +1205,7 @@ impl Runner {
                 arrays: &mut self.arrays,
                 nums: &mut self.nums,
                 refs: &mut self.refs,
+                functions: &self.functions,
             },
         )
     }
@@ -1075,25 +1271,81 @@ struct Machine<'a> {
     arrays: &'a mut [Option<ArrayRef>],
     nums: &'a mut Vec<Option<f64>>,
     refs: &'a mut Vec<Option<String>>,
+    functions: &'a [Rc<FunctionChunk>],
 }
 
-fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> {
-    let chunk = m.chunk;
+type PrintState = (Rc<[u8]>, Rc<[u8]>, Vec<u8>);
+
+struct SavedCall<'a> {
+    func_ix: Option<usize>,
+    code: &'a [Op],
+    pc: usize,
+    bound: Rc<Vec<Option<usize>>>,
+    arrays: Vec<Option<ArrayRef>>,
+    nums: Vec<Option<f64>>,
+    regexes: Vec<Option<Rc<crate::regex::Regex>>>,
+}
+
+fn run_code<'p, 'a>(interp: &mut Interp<'p>, code: &'a [Op], m: &mut Machine<'a>) -> R<()> {
+    let top = m.chunk;
+    let mut func_ix: Option<usize> = None;
+    let mut chunk = top;
+    let mut code = code;
     let stack = &mut *m.stack;
     let fors = &mut *m.fors;
-    let regexes = &mut *m.regexes;
-    let bound = m.bound;
-    let arrays = &mut *m.arrays;
+    let mut regexes_owned = m.regexes.to_vec();
+    let mut bound_owned = Rc::new(m.bound.to_vec());
+    let mut arrays_owned = m.arrays.to_vec();
+    let mut nums_owned = m.nums.clone();
+    let mut calls: Vec<SavedCall<'a>> = Vec::new();
+    let functions = m.functions;
+    // Bound slots for each function, filled on the first call.
+    let mut fn_bound: Vec<Option<Rc<Vec<Option<usize>>>>> = vec![None; functions.len()];
+    let mut spare_arrays: Vec<Vec<Option<ArrayRef>>> = Vec::new();
+    let mut spare_nums: Vec<Vec<Option<f64>>> = Vec::new();
+    let mut spare_regexes: Vec<Vec<Option<Rc<Regex>>>> = Vec::new();
+    let mut spare_cells: Vec<Vec<crate::interp::Cell>> = Vec::new();
     // When a slot holds a number, keep the f64 here so the next load or
     // `+=` does not clone the `Value`.  `None` means the slot is not a
     // plain number, or has not been seen yet.
-    let nums = &mut *m.nums;
-    nums.fill(None);
+    nums_owned.fill(None);
     // Parallel to `stack`.  `Some(name)` means that argument was a bare
     // variable and must be passed by reference.
     let refs = &mut *m.refs;
+    let mut subsep: Option<Rc<[u8]>> = None;
+    let mut print_ofs: Rc<[u8]> = Rc::from(&b" "[..]);
+    let mut print_ors: Rc<[u8]> = Rc::from(&b"\n"[..]);
+    let mut print_line: Vec<u8> = Vec::new();
+    let mut print_stack: Vec<PrintState> = Vec::new();
     let mut pc = 0usize;
-    while pc < code.len() {
+    let mut inline_base = 0usize;
+    loop {
+        if pc >= code.len() {
+            if let Some(saved) = calls.pop() {
+                // A function that ends without `return` yields uninitialized.
+                spare_cells.push(interp.vm_leave());
+                func_ix = saved.func_ix;
+                chunk = match func_ix {
+                    Some(i) => &functions[i].chunk,
+                    None => top,
+                };
+                code = saved.code;
+                pc = saved.pc;
+                bound_owned = saved.bound;
+                arrays_owned = saved.arrays;
+                nums_owned = saved.nums;
+                nums_owned.fill(None);
+                regexes_owned = saved.regexes;
+                if let Some((ofs, ors, line)) = print_stack.pop() {
+                    print_ofs = ofs;
+                    print_ors = ors;
+                    print_line = line;
+                }
+                push_val(stack, refs, Value::Uninit);
+                continue;
+            }
+            break;
+        }
         let op = &code[pc];
         pc += 1;
         match op {
@@ -1110,29 +1362,48 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             }
             Op::Load(i) => {
                 let ix = *i as usize;
-                if let Some(n) = nums[ix] {
+                if let Some(n) = nums_owned[ix] {
                     push_val(stack, refs, Value::Num(n));
                 } else {
                     let name = &chunk.names[ix];
-                    let v = match bound[ix] {
+                    let v = match bound_owned[ix] {
                         Some(slot) => interp.vm_get_slot(slot, name)?,
                         None => interp.vm_get(name)?,
                     };
-                    if let Value::Num(n) = v {
-                        nums[ix] = Some(n);
+                    if bound_owned[ix].is_some()
+                        && let Value::Num(n) = v
+                    {
+                        nums_owned[ix] = Some(n);
                     }
                     push_val(stack, refs, v);
                 }
             }
-            Op::Store(i) => {
-                let v = pop_val(stack, refs).expect("store");
+            Op::StoreKeep(i) => {
+                let v = stack.last().expect("store keep").clone();
                 let ix = *i as usize;
-                nums[ix] = match v {
-                    Value::Num(n) => Some(n),
+                nums_owned[ix] = match &v {
+                    Value::Num(n) if bound_owned[ix].is_some() => Some(*n),
                     _ => None,
                 };
                 let name = &chunk.names[ix];
-                match bound[ix] {
+                match bound_owned[ix] {
+                    Some(slot) => interp.vm_set_slot(slot, name, v)?,
+                    None => interp.vm_set(name, v)?,
+                }
+            }
+            Op::StoreLocalKeep(i) => {
+                let v = stack.last().expect("store local keep").clone();
+                interp.vm_set_local(*i as usize, v)?;
+            }
+            Op::Store(i) => {
+                let v = pop_val(stack, refs).expect("store");
+                let ix = *i as usize;
+                nums_owned[ix] = match v {
+                    Value::Num(n) if bound_owned[ix].is_some() => Some(n),
+                    _ => None,
+                };
+                let name = &chunk.names[ix];
+                match bound_owned[ix] {
                     Some(slot) => interp.vm_set_slot(slot, name, v)?,
                     None => interp.vm_set(name, v)?,
                 }
@@ -1171,7 +1442,7 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             Op::In(i) => {
                 let key = pop_val(stack, refs).expect("in key");
                 let key = interp.vm_to_str(&key);
-                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *i)?;
                 let found = interp.vm_has_elem(&arr, &key);
                 push_val(stack, refs, Value::Num(if found { 1.0 } else { 0.0 }));
             }
@@ -1182,32 +1453,144 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             Op::CallUser { func, argc } => {
                 let n = *argc as usize;
                 let start = stack.len() - n;
-                let values: Vec<Value> = stack.drain(start..).collect();
-                let arg_refs: Vec<Option<String>> = refs.drain(start..).collect();
-                let result = call_user(interp, *func, values, arg_refs)?;
-                push_val(stack, refs, result);
-                arrays.fill(None);
+                let fi = *func as usize;
+                let nparams = functions[fi].params.len();
+                let mut cells = spare_cells.pop().unwrap_or_default();
+                cells.clear();
+                for k in 0..n {
+                    if k < nparams {
+                        if let Some(name) = &refs[start + k] {
+                            cells.push(interp.vm_bind_name(name)?);
+                        } else {
+                            cells.push(crate::interp::Cell::Scalar(std::mem::replace(
+                                &mut stack[start + k],
+                                Value::Uninit,
+                            )));
+                        }
+                    }
+                }
+                stack.truncate(start);
+                refs.truncate(start);
+                print_stack.push((
+                    print_ofs.clone(),
+                    print_ors.clone(),
+                    std::mem::take(&mut print_line),
+                ));
+                calls.push(SavedCall {
+                    func_ix,
+                    code,
+                    pc,
+                    bound: std::mem::take(&mut bound_owned),
+                    arrays: std::mem::take(&mut arrays_owned),
+                    nums: std::mem::take(&mut nums_owned),
+                    regexes: std::mem::take(&mut regexes_owned),
+                });
+                interp.vm_enter(&functions[fi].name, cells)?;
+                func_ix = Some(fi);
+                chunk = &functions[fi].chunk;
+                code = &chunk.code;
+                pc = 0;
+                let entered = chunk;
+                if fn_bound[fi].is_none() {
+                    fn_bound[fi] = Some(Rc::new(
+                        entered
+                            .names
+                            .iter()
+                            .map(|name| interp.vm_slot(name))
+                            .collect(),
+                    ));
+                }
+                bound_owned = Rc::clone(fn_bound[fi].as_ref().unwrap());
+                arrays_owned = spare_arrays.pop().unwrap_or_default();
+                arrays_owned.clear();
+                arrays_owned.resize(entered.names.len(), None);
+                nums_owned = spare_nums.pop().unwrap_or_default();
+                nums_owned.clear();
+                nums_owned.resize(entered.names.len(), None);
+                regexes_owned = spare_regexes.pop().unwrap_or_default();
+                regexes_owned.clear();
+                regexes_owned.resize(entered.regexes.len(), None);
             }
-            Op::Return => {
-                let v = pop_val(stack, refs).expect("return");
-                interp.vm_set_return(v);
-                return Ok(());
+            Op::InlineBegin(argc) => {
+                inline_base = stack.len() - *argc as usize;
             }
-            Op::ReturnNone => {
-                interp.vm_set_return(Value::Uninit);
-                return Ok(());
+            Op::LoadInline(i) => {
+                let v = stack[inline_base + *i as usize].clone();
+                push_val(stack, refs, v);
+            }
+            Op::InlineEnd(argc) => {
+                let v = pop_val(stack, refs).expect("inline result");
+                let keep = stack.len() - *argc as usize;
+                stack.truncate(keep);
+                refs.truncate(keep);
+                push_val(stack, refs, v);
+            }
+            Op::Return | Op::ReturnNone => {
+                let v = if matches!(op, Op::Return) {
+                    pop_val(stack, refs).expect("return")
+                } else {
+                    Value::Uninit
+                };
+                spare_cells.push(interp.vm_leave());
+                if let Some(saved) = calls.pop() {
+                    func_ix = saved.func_ix;
+                    chunk = match func_ix {
+                        Some(i) => &functions[i].chunk,
+                        None => top,
+                    };
+                    code = saved.code;
+                    pc = saved.pc;
+                    spare_arrays.push(std::mem::take(&mut arrays_owned));
+                    spare_nums.push(std::mem::take(&mut nums_owned));
+                    spare_regexes.push(std::mem::take(&mut regexes_owned));
+                    bound_owned = saved.bound;
+                    arrays_owned = saved.arrays;
+                    nums_owned = saved.nums;
+                    nums_owned.fill(None);
+                    regexes_owned = saved.regexes;
+                    if let Some((ofs, ors, line)) = print_stack.pop() {
+                        print_ofs = ofs;
+                        print_ors = ors;
+                        print_line = line;
+                    }
+                    push_val(stack, refs, v);
+                } else {
+                    interp.vm_set_return(v);
+                    return Ok(());
+                }
+            }
+            Op::CaptureSubsep => {
+                subsep = Some(interp.vm_subsep());
             }
             Op::ConcatKey => {
                 let right = pop_val(stack, refs).expect("right key");
                 let left = pop_val(stack, refs).expect("left key");
                 let mut s = interp.vm_to_str(&left).to_vec();
-                s.extend_from_slice(&interp.vm_subsep());
+                let sep = subsep.clone().unwrap_or_else(|| interp.vm_subsep());
+                s.extend_from_slice(&sep);
                 s.extend_from_slice(&interp.vm_to_str(&right));
                 push_val(stack, refs, Value::Str(Rc::from(s)));
             }
+            Op::PrintBegin => {
+                let (ofs, ors) = interp.vm_ofs_ors();
+                print_ofs = ofs;
+                print_ors = ors;
+                print_line.clear();
+            }
+            Op::PrintArg { first } => {
+                let v = pop_val(stack, refs).expect("print arg");
+                if !first {
+                    print_line.extend_from_slice(&print_ofs);
+                }
+                interp.vm_format_print_arg(&v, &mut print_line);
+            }
+            Op::PrintEnd => {
+                print_line.extend_from_slice(&print_ors);
+                interp.vm_write(&print_line)?;
+            }
             Op::LoadElem(i) => {
                 let key = pop_val(stack, refs).expect("elem key");
-                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *i)?;
                 let value = if let Some(n) = int_key(&key) {
                     interp.vm_elem_arr_index(&arr, n)
                 } else {
@@ -1216,12 +1599,34 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 };
                 push_val(stack, refs, value);
             }
-            Op::StoreElem(i) => {
+            Op::StoreElem(i) | Op::StoreElemKeep(i) => {
+                let keep = matches!(op, Op::StoreElemKeep(_));
                 let v = pop_val(stack, refs).expect("elem value");
                 let key = pop_val(stack, refs).expect("elem key");
                 let key = key_bytes(interp, &key);
-                let arr = cached_array(interp, chunk, bound, arrays, *i)?;
-                arr.borrow_mut().set(&key, v);
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *i)?;
+                arr.borrow_mut().set(&key, v.clone());
+                if keep {
+                    push_val(stack, refs, v);
+                }
+            }
+            Op::Dup2 => {
+                let n = stack.len();
+                let a = stack[n - 2].clone();
+                let b = stack[n - 1].clone();
+                push_val(stack, refs, a);
+                push_val(stack, refs, b);
+            }
+            Op::DeleteArray(i) => {
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *i)?;
+                arr.borrow_mut().clear();
+                arrays_owned.fill(None);
+            }
+            Op::DeleteElem(i) => {
+                let key = pop_val(stack, refs).expect("delete key");
+                let key = key_bytes(interp, &key);
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *i)?;
+                arr.borrow_mut().remove(&key);
             }
             Op::Dup => {
                 let v = stack.last().expect("dup").clone();
@@ -1242,7 +1647,7 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 let key = pop_val(stack, refs).expect("inc key");
                 let key = key_bytes(interp, &key);
                 let delta = if *incr { 1.0 } else { -1.0 };
-                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *array)?;
                 let old = arr.borrow_mut().add_number(&key, delta);
                 push_val(
                     stack,
@@ -1299,11 +1704,11 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             Op::LengthRecord => push_val(stack, refs, Value::Num(interp.vm_record_len())),
             Op::SlotCmpConst { slot, op, n } => {
                 let ix = *slot as usize;
-                let left = if let Some(v) = nums[ix] {
+                let left = if let Some(v) = nums_owned[ix] {
                     Value::Num(v)
                 } else {
                     let name = &chunk.names[ix];
-                    match bound[ix] {
+                    match bound_owned[ix] {
                         Some(s) => interp.vm_get_slot(s, name)?,
                         None => interp.vm_get(name)?,
                     }
@@ -1322,29 +1727,33 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             Op::AddSlots { dst, src } => {
                 let d = *dst as usize;
                 let s = *src as usize;
-                let a = slot_num(interp, chunk, bound, nums, d)?;
-                let b = slot_num(interp, chunk, bound, nums, s)?;
+                let a = slot_num(interp, chunk, &bound_owned, &nums_owned, d)?;
+                let b = slot_num(interp, chunk, &bound_owned, &nums_owned, s)?;
                 let sum = a + b;
-                nums[d] = Some(sum);
+                if bound_owned[d].is_some() {
+                    nums_owned[d] = Some(sum);
+                }
                 let name = &chunk.names[d];
-                match bound[d] {
+                match bound_owned[d] {
                     Some(slot) => interp.vm_set_slot(slot, name, Value::Num(sum))?,
                     None => interp.vm_set(name, Value::Num(sum))?,
                 }
             }
             Op::IncSlot(i) => {
                 let ix = *i as usize;
-                let n = slot_num(interp, chunk, bound, nums, ix)? + 1.0;
-                nums[ix] = Some(n);
+                let n = slot_num(interp, chunk, &bound_owned, &nums_owned, ix)? + 1.0;
+                if bound_owned[ix].is_some() {
+                    nums_owned[ix] = Some(n);
+                }
                 let name = &chunk.names[ix];
-                match bound[ix] {
+                match bound_owned[ix] {
                     Some(slot) => interp.vm_set_slot(slot, name, Value::Num(n))?,
                     None => interp.vm_set(name, Value::Num(n))?,
                 }
             }
             Op::SplitRecord { array, regex } => {
-                let re = cached_regex(interp, chunk, regexes, *regex)?;
-                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let re = cached_regex(interp, chunk, &mut regexes_owned, *regex)?;
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *array)?;
                 let n = interp.vm_split_record(&arr, &re)?;
                 push_val(stack, refs, Value::Num(n));
             }
@@ -1368,14 +1777,14 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
             }
             Op::Split { array, regex } => {
                 let text = pop_val(stack, refs).expect("split");
-                let re = cached_regex(interp, chunk, regexes, *regex)?;
-                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                let re = cached_regex(interp, chunk, &mut regexes_owned, *regex)?;
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *array)?;
                 let n = interp.vm_split(&arr, &text, &re)?;
                 push_val(stack, refs, Value::Num(n));
             }
             Op::ForIn { var, array, end } => {
-                nums.fill(None);
-                let arr = cached_array(interp, chunk, bound, arrays, *array)?;
+                nums_owned.fill(None);
+                let arr = cached_array(interp, chunk, &bound_owned, &mut arrays_owned, *array)?;
                 let keys = arr.borrow().keys();
                 fors.push(ForState {
                     keys,
@@ -1391,7 +1800,7 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 }
             }
             Op::ForInNext { var, end } => {
-                nums.fill(None);
+                nums_owned.fill(None);
                 match next_key(fors.last_mut().expect("for in")) {
                     Some(key) => interp.vm_set(&chunk.names[*var as usize], Value::Str(key))?,
                     None => {
@@ -1401,18 +1810,19 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                 }
             }
             Op::Sub { regex, target } => {
-                nums.fill(None);
+                nums_owned.fill(None);
                 let repl = pop_val(stack, refs).expect("sub replacement");
-                let re = cached_regex(interp, chunk, regexes, *regex)?;
+                let re = cached_regex(interp, chunk, &mut regexes_owned, *regex)?;
                 let mut exec = Exec {
                     chunk,
                     stack,
                     fors,
-                    regexes,
-                    bound,
-                    arrays,
-                    nums,
+                    regexes: regexes_owned.as_mut_slice(),
+                    bound: bound_owned.as_slice(),
+                    arrays: arrays_owned.as_mut_slice(),
+                    nums: &mut nums_owned,
                     refs,
+                    functions,
                 };
                 let n = apply_sub(interp, &mut exec, target, &repl, &re)?;
                 push_val(stack, refs, Value::Num(n));
@@ -1432,11 +1842,12 @@ fn run_code(interp: &mut Interp<'_>, code: &[Op], m: &mut Machine<'_>) -> R<()> 
                         chunk,
                         stack,
                         fors,
-                        regexes,
-                        bound,
-                        arrays,
-                        nums,
+                        regexes: regexes_owned.as_mut_slice(),
+                        bound: bound_owned.as_slice(),
+                        arrays: arrays_owned.as_mut_slice(),
+                        nums: &mut nums_owned,
                         refs,
+                        functions,
                     },
                 )?;
             }
@@ -1453,37 +1864,6 @@ fn push_val(stack: &mut Vec<Value>, refs: &mut Vec<Option<String>>, v: Value) {
 fn pop_val(stack: &mut Vec<Value>, refs: &mut Vec<Option<String>>) -> Option<Value> {
     refs.pop();
     stack.pop()
-}
-
-/// Call a compiled user function.  Arguments were evaluated left to right.
-fn call_user(
-    interp: &mut Interp<'_>,
-    func: u16,
-    values: Vec<Value>,
-    arg_refs: Vec<Option<String>>,
-) -> R<Value> {
-    let function = interp
-        .vm_function(func as usize)
-        .expect("compiled function");
-    let nparams = function.params.len();
-    let mut cells = Vec::new();
-    for (k, value) in values.into_iter().enumerate() {
-        if k < nparams {
-            if let Some(name) = &arg_refs[k] {
-                cells.push(interp.vm_bind_name(name)?);
-            } else {
-                cells.push(crate::interp::Cell::Scalar(value));
-            }
-        }
-        // Extra arguments were evaluated already and are dropped.
-    }
-    interp.vm_enter(&function.name, cells)?;
-    let mut runner = interp.vm_take_runner(func as usize, &function.chunk);
-    let ran = runner.run(interp, &function.chunk);
-    interp.vm_put_runner(func as usize, runner);
-    let result = interp.vm_leave();
-    ran?;
-    Ok(result)
 }
 
 /// Decimal digits of a non-negative integer, without a format string.
@@ -1554,6 +1934,7 @@ struct Exec<'a> {
     arrays: &'a mut [Option<ArrayRef>],
     nums: &'a mut Vec<Option<f64>>,
     refs: &'a mut Vec<Option<String>>,
+    functions: &'a [Rc<FunctionChunk>],
 }
 
 fn apply_sub(
@@ -1580,6 +1961,7 @@ fn apply_sub(
                     arrays: exec.arrays,
                     nums: exec.nums,
                     refs: exec.refs,
+                    functions: exec.functions,
                 },
             )?;
             let key = pop_val(exec.stack, exec.refs).expect("sub key");
@@ -1599,6 +1981,7 @@ fn apply_sub(
                     arrays: exec.arrays,
                     nums: exec.nums,
                     refs: exec.refs,
+                    functions: exec.functions,
                 },
             )?;
             let n = pop_val(exec.stack, exec.refs).expect("sub field");
@@ -1611,7 +1994,7 @@ fn apply_sub(
 /// `printf`.  The format is evaluated first.  Each later argument is
 /// evaluated only when the formatter asks for it, then any argument the
 /// format did not use is evaluated and dropped, as the tree walker does.
-fn printf(interp: &mut Interp<'_>, parts: &[Vec<Op>], m: &mut Machine<'_>) -> R<()> {
+fn printf<'p, 'a>(interp: &mut Interp<'p>, parts: &'a [Vec<Op>], m: &mut Machine<'a>) -> R<()> {
     run_code(interp, &parts[0], m)?;
     let fmt = m.stack.pop().expect("printf format");
     let fmt = interp.vm_to_str(&fmt);
@@ -1638,5 +2021,7 @@ fn printf(interp: &mut Interp<'_>, parts: &[Vec<Op>], m: &mut Machine<'_>) -> R<
         m.stack.pop();
         next += 1;
     }
+    // Nested evaluation writes variables behind this chunk's numeric cache.
+    m.nums.fill(None);
     interp.vm_write(&out)
 }
