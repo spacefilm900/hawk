@@ -738,8 +738,9 @@ hawk after this round is faster than gawk 5.4.1 with the default matcher
 and slower than gawk 5.3.2 and than gawk 5.4.1 with the older matchers.
 
 On the same VM the five `tools/bench.py` programs stayed level with the
-previous hawk. Against gawk 5.3.2 the regex programs are still ahead of
-hawk on gsub (0.09 against 0.21) and close on the regex filter. Against
+previous hawk. Against gawk 5.3.2 hawk is still ahead on gsub (0.09
+against 0.21) and on regex FS (0.08 against 0.13), and close on the
+regex filter. Against
 gawk 5.4.1 default those gawk times are higher because of the new matcher
 (regex filter 0.28, gsub 0.34, regex FS 0.29) and should not be read as
 the old gawk column. UTF-8 mode on Shakespeare, measured earlier on this
