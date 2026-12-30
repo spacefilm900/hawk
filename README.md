@@ -65,28 +65,27 @@ Nothing is deferred at present.
 `make check` passes every suite. [HANDOVER.md](HANDOVER.md) lists the exact
 figures.
 
-Times from `tools/bench.py` (500,000 lines, best of 3, `LC_ALL=C`, seconds)
-on one machine. Times will differ elsewhere; the comparison between
-columns is the point. gawk 5.4's default regular-expression matcher is
-slower on this regex work than gawk 5.3, and slower than gawk 5.4 with
-`GAWK_GNU_MATCHERS=1`, which selects the older matcher. The earlier README
-figures for gawk matched that older matcher, so they are not comparable
-with the gawk 5.4 default column below.
+Times from `tools/bench.py` (500,000 lines, best of 3, seconds) on this
+machine, with the bytecode engine as the default. Times will differ
+elsewhere; the comparison between columns is the point. gawk is 5.3.2
+with its default matcher, not `--posix`. gawk 5.4.1 was not installed
+for this refresh. The earlier README table, measured on another machine
+with the tree walker, is not repeated here.
 
-| program | hawk | mawk | gawk 5.3.2 | gawk 5.4.1 default | gawk 5.4.1 GNU matchers |
-|---|---:|---:|---:|---:|---:|
-| field sum | 0.07 | 0.05 | 0.08 | 0.08 | 0.07 |
-| regex filter | 0.05 | 0.05 | 0.06 | 0.28 | 0.05 |
-| gsub | 0.09 | 0.05 | 0.21 | 0.34 | 0.20 |
-| regex FS + arrays | 0.08 | 0.08 | 0.13 | 0.29 | 0.13 |
-| printf | 0.20 | 0.22 | 0.38 | 0.38 | 0.40 |
+| program | hawk | mawk | gawk 5.3.2 |
+|---|---:|---:|---:|
+| field sum | 0.07 | 0.10 | 0.11 |
+| regex filter | 0.07 | 0.09 | 0.09 |
+| gsub | 0.09 | 0.06 | 0.26 |
+| regex FS + arrays | 0.12 | 0.09 | 0.16 |
+| printf | 0.49 | 0.27 | 0.46 |
 
-UTF-8 mode (`--locale C.UTF-8`) is within a hundredth of those hawk
-numbers. On the Shakespeare volume test, on the same machine, the bytecode
-engine takes about 0.69 s on the body (`tools/speed.py`, median of 9,
-`LC_ALL=C`). That is faster than gawk 5.3.2 with its default matcher
-(about 0.79 s, not `--posix`). DESIGN.md, "Performance", has the earlier
-figures and what changed. The tree walker remains available with
+UTF-8 mode (`--locale C.UTF-8`) on the same ASCII input: hawk field sum
+0.06, regex filter 0.06, gsub 0.08, regex FS 0.12, printf 0.50. The
+Shakespeare figures are a separate measurement from `tools/speed.py`
+(median of 9, `LC_ALL=C`): hawk 0.66 s on the body, gawk 5.3.2 with its
+default matcher 0.77 s. DESIGN.md, "Performance", records the
+earlier tree-walker figures. The tree walker remains available with
 `HAWK_VM=0`.
 
 ## Building

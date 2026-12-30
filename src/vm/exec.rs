@@ -1252,12 +1252,16 @@ impl Vm {
                 let key = self.stack.pop().expect("getline key");
                 let key = key_bytes(interp, &key);
                 let arr = self.global_array(interp, *i)?;
+                // The walker creates the element when it resolves the target,
+                // even if the later read hits end of file.
+                arr.borrow_mut().get_or_create(&key);
                 Some(crate::interp::VmPlace::Elem(arr, key))
             }
             crate::vm::GetlineTarget::ElemLocal(i) => {
                 let key = self.stack.pop().expect("getline key");
                 let key = key_bytes(interp, &key);
                 let arr = interp.vm_local_array(*i as usize)?;
+                arr.borrow_mut().get_or_create(&key);
                 Some(crate::interp::VmPlace::Elem(arr, key))
             }
         })

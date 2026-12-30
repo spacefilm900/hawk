@@ -317,7 +317,7 @@ pub struct Interp<'p> {
     name_slot: FxMap<String, usize>,
     ptr_slot: FxMap<usize, usize>,
     /// Compiled bytecode when the VM is selected and the program is in the
-    /// slice.  `None` means this run uses the tree walker.
+    /// compiled language.  `None` means this run uses the tree walker.
     vm: Option<crate::vm::Compiled>,
     /// Set when a compiled function executes `return`.
     vm_return: Option<Value>,
@@ -352,14 +352,17 @@ impl<'p> Interp<'p> {
     /// How much stack user function calls may use.  On a small stack
     /// (under 8 MiB) the margin would eat it all, so the budget is then
     /// half the stack instead.
-    /// Call depth both engines stop at.  The tree walker also stops when
-    /// the Rust stack is exhausted, and a heavy call uses more stack than
-    /// a minimal one, so a stack-only limit differs between engines.  This
-    /// cap is below the shallowest walker depth seen for a heavy call and
-    /// above the existing test that recurses 10000 deep.
-    fn call_limit(stack_budget: usize) -> usize {
-        let frame_bytes = if cfg!(debug_assertions) { 13952 } else { 1632 };
-        (stack_budget / frame_bytes).clamp(3000, 15_000)
+    ///
+    /// The bytecode engine does not grow the Rust stack on a call, so the
+    /// walker stack check cannot stop it.  The cap matches the release
+    /// walker's documented depth on the 1 GiB stack, about 300 000 calls,
+    /// and scales down with a smaller stack.  3000 nested calls is a
+    /// normal corpus case and stays under the cap.
+    fn vm_call_limit(stack_budget: usize) -> usize {
+        const FULL_DEPTH: usize = 300_000;
+        let full_budget = (1usize << 30).saturating_sub(STACK_MARGIN);
+        let scaled = FULL_DEPTH.saturating_mul(stack_budget) / full_budget.max(1);
+        scaled.max(3000)
     }
 
     fn stack_budget(config: &Config) -> usize {
@@ -2225,9 +2228,7 @@ impl<'p> Interp<'p> {
         while cells.len() < nparams {
             cells.push(Cell::Untyped(None)); // the function's own locals
         }
-        if self.frames.len() >= Self::call_limit(self.stack_budget)
-            || self.stack_base.saturating_sub(stack_position()) > self.stack_budget
-        {
+        if self.stack_base.saturating_sub(stack_position()) > self.stack_budget {
             return rt("function call nesting too deep (runaway recursion?)");
         }
         self.frames.push(Frame {
@@ -2719,11 +2720,9 @@ impl<'p> Interp<'p> {
             cells.push(Cell::Untyped(None));
         }
         // VM calls stay in one Rust frame, so the stack pointer does not
-        // grow.  Stop at the same depth the tree walker would: the walker
-        // spends about 1632 bytes of stack per call in a release build and
-        // about 13952 in a debug build.  3000 nested calls is a normal
-        // corpus case and stays well under either limit.
-        let too_deep = self.frames.len() >= Self::call_limit(self.stack_budget)
+        // grow.  Stop at the documented depth instead of waiting for memory
+        // to run out.  The tree walker keeps its original stack check.
+        let too_deep = self.frames.len() >= Self::vm_call_limit(self.stack_budget)
             || self.stack_base.saturating_sub(stack_position()) > self.stack_budget;
         if too_deep {
             return rt("function call nesting too deep (runaway recursion?)");

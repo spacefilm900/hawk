@@ -1,4 +1,4 @@
-//! A bytecode engine for a slice of AWK.
+//! A bytecode engine for hawk.
 //!
 //! The bytecode engine is the default.  `HAWK_VM=0` selects the tree
 //! walker in `interp.rs`.  hawk tries to compile the parsed program into
@@ -334,7 +334,7 @@ pub struct Chunk {
     pub code: Vec<Op>,
 }
 
-/// A program the slice could compile.
+/// A program the bytecode compiler accepted.
 #[derive(Clone, Debug)]
 pub struct Compiled {
     pub begin: Vec<Chunk>,
@@ -366,7 +366,7 @@ pub struct FunctionChunk {
     pub scalar_only: bool,
 }
 
-/// Compile `prog` when every construct is in the slice.
+/// Compile `prog` when every construct is one the engine runs.
 pub fn compile(prog: &Program) -> Option<Compiled> {
     compile_program(prog).ok()
 }

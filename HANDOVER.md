@@ -92,6 +92,8 @@ for regenerating tables.
 
 ```sh
 make check                     # the single command: every suite, then a summary
+python3 tools/speed.py --runs 9   # timings against gawk 5.3.2 and hawk 08ccc6e
+python3 tools/vm_fuzz.py --count 5000 --require-vm  # walker and VM on random programs
 tools/check.sh                 # the same, invoked directly
 tools/regress.sh               # the same suites; stops on the first failure
 cargo test                     # Rust unit and integration tests only

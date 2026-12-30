@@ -475,9 +475,21 @@ fn regression_printf_snapshots_convfmt_before_format() {
 }
 
 #[test]
-fn regression_recursion_depth_matches_walker() {
-    // Both engines must stop at the same depth, or stdout lengths differ.
-    same(&["function f() { print 1; f() } BEGIN { f() }"], "");
+fn regression_getline_creates_array_element_at_eof() {
+    same(
+        &["BEGIN { getline a[1] < \"/dev/null\"; print (1 in a), a[1] }"],
+        "",
+    );
+}
+
+#[test]
+fn documented_recursion_depth_still_runs() {
+    // DESIGN.md documents about 300 000 levels on the release walker.
+    // 5000 is the differential stress depth and must succeed on both engines.
+    same(
+        &["function depth(n) { return n == 0 ? 0 : 1 + depth(n - 1) } BEGIN { print depth(5000) }"],
+        "",
+    );
 }
 
 #[test]

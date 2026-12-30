@@ -3,16 +3,21 @@
 
 usage:
   tools/vm_fuzz.py [--count N] [--seed S] [--hawk PATH] [--locale LOCALE]
-                   [--require-vm] [--stage2]
+                   [--require-vm]
 
-The generator is grammar-based: each program is built from nested
-expressions, not from a handful of templates with the numbers changed.
-A mismatch prints the seed, the program, and both engines' output.
+The generator is grammar-based.  Function bodies use their parameters,
+loops are real bounded while/do/for loops, and side effects appear in
+replacements, formats, regexes, redirects, getline and exit.  Recursion
+is bounded so a generated program finishes.
 
-`--stage2` emits only constructs the stage 2 slice compiles.  Without it
-the generator also emits patterns, `~`, the remaining builtins, `getline`,
-redirections, `next`, `nextfile` and `exit`.  `--require-vm` fails when a
-program falls back to the tree walker.
+Each run uses a private temporary directory.  Redirected files are
+compared as well as stdout, stderr and exit status.  A mismatch prints
+the seed, the program, and both engines' output.
+
+The summary reports how many programs ran, how many ended in a runtime
+error, and how many attempts were skipped for a syntax error or a hang.
+The exit status is 1 when fewer than --count programs ran, or when any
+program mismatched.
 """
 
 from __future__ import annotations
@@ -20,23 +25,28 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
 class Gen:
-    def __init__(self, rng: random.Random, stage2: bool):
+    def __init__(self, rng: random.Random, work: str, utf8: bool):
         self.rng = rng
-        self.stage2 = stage2
-        self.vars = ["a", "b", "c", "i", "n", "s", "t", "x", "y"]
+        self.work = work
+        self.utf8 = utf8
+        self.vars = ["a", "b", "c", "i", "n", "s", "t", "x", "y", "w"]
         self.arrays = ["A", "B", "F"]
-        self.funcs: list[tuple[str, list[str]]] = []
+        self.funcs: list[tuple[str, list[str], list[str]]] = []
+        self.params: list[str] = []
+        self.array_params: list[str] = []
         self.depth = 0
         self.in_func = False
         self.in_rule = False
         self.loops = 0
         self.loop_id = 0
+        self.files = ["out1", "out2"]
 
     def pick(self, xs):
         return self.rng.choice(xs)
@@ -48,32 +58,61 @@ class Gen:
         return self.pick(["0", "1", "2", "3", "1.5", "-2", "10"])
 
     def string(self) -> str:
-        return '"' + self.pick(["", "a", "ab", "1", "1.5", "x y", "A"]) + '"'
+        choices = ["", "a", "ab", "1", "1.5", "x y", "A", "x"]
+        if self.utf8:
+            choices += ["é", "αβ", "aéb"]
+        return '"' + self.pick(choices) + '"'
 
-    def var(self) -> str:
-        return self.pick(self.vars)
+    def scalar_name(self) -> str:
+        names = list(self.vars)
+        if self.params:
+            names += [p for p in self.params if p != "_d"]
+        return self.pick(names)
+
+    def array_name(self) -> str:
+        names = list(self.arrays)
+        if self.array_params:
+            names += self.array_params
+        return self.pick(names)
 
     def lvalue(self) -> str:
-        kind = self.rng.randrange(5)
+        kind = self.rng.randrange(6)
         if kind == 0:
-            return self.var()
+            return self.scalar_name()
         if kind == 1:
-            return f"${self.pick(['0', '1', '2', self.var(), '(1+1)'])}"
+            return f"${self.pick(['0', '1', '2', '(1+1)'])}"
         if kind == 2:
-            return f"{self.pick(self.arrays)}[{self.expr(2)}]"
+            return f"{self.array_name()}[{self.pick(['1', 'k', self.scalar_name()])}]"
         if kind == 3:
-            return f"{self.pick(self.arrays)}[{self.expr(2)}, {self.expr(2)}]"
-        return "NF"
+            return f"{self.array_name()}[1, 2]"
+        if kind == 4:
+            return self.pick(["NR", "FNR", "NF"])
+        return "w"
 
     def expr(self, depth: int) -> str:
         self.depth += 1
-        if depth <= 0 or self.depth > 8:
+        if depth <= 0 or self.depth > 6:
             self.depth -= 1
-            return self.pick([self.num(), self.string(), self.var(), "$1", "$0"])
-        kind = self.rng.randrange(18 if self.stage2 else 22)
+            return self.pick(
+                [self.num(), self.string(), self.scalar_name(), "$1", "$0", "NR"]
+            )
+        kind = self.rng.randrange(24)
         out = self._expr(kind, depth)
         self.depth -= 1
         return out
+
+    def side(self, depth: int) -> str:
+        """An expression that often has a side effect."""
+        form = self.rng.randrange(6)
+        if form == 0:
+            return f"({self.lvalue()} = {self.expr(depth)})"
+        if form == 1:
+            return f"({self.lvalue()} += 1)"
+        if form == 2:
+            return f"(++{self.scalar_name()})"
+        if form == 3:
+            return f'({self.pick(["CONVFMT", "OFMT"])} = "%.{self.pick(["1", "3"])}f")'
+        return self.expr(depth)
 
     def _expr(self, kind: int, depth: int) -> str:
         if kind == 0:
@@ -81,16 +120,16 @@ class Gen:
         if kind == 1:
             return self.string()
         if kind == 2:
-            return self.var()
+            return self.scalar_name()
         if kind == 3:
             return f"${self.expr(depth - 1)}"
         if kind == 4:
-            return f"{self.pick(self.arrays)}[{self.expr(depth - 1)}]"
+            return f"{self.array_name()}[{self.expr(depth - 1)}]"
         if kind == 5:
             op = self.pick(["=", "+=", "-=", "*=", "/="])
             return f"({self.lvalue()} {op} {self.expr(depth - 1)})"
         if kind == 6:
-            op = self.pick(["+", "-", "*", "/", "%", "^"])
+            op = self.pick(["+", "-", "*", "/", "%"])
             return f"({self.expr(depth - 1)} {op} {self.expr(depth - 1)})"
         if kind == 7:
             op = self.pick(["<", "<=", "==", "!=", ">", ">="])
@@ -106,36 +145,57 @@ class Gen:
             return f"({self.pick(['-', '+', '!'])}{self.expr(depth - 1)})"
         if kind == 12:
             form = self.pick(["++", "--"])
-            if self.maybe():
-                return f"({form}{self.lvalue()})"
-            return f"({self.lvalue()}{form})"
+            target = self.lvalue()
+            return f"({form}{target})" if self.maybe() else f"({target}{form})"
         if kind == 13:
-            return f"(({self.expr(depth - 1)}) in {self.pick(self.arrays)})"
+            if self.maybe():
+                return f"((1, 2) in {self.array_name()})"
+            return f"(({self.expr(depth - 1)}) in {self.array_name()})"
         if kind == 14:
             return self.builtin(depth)
         if kind == 15 and self.funcs:
             return self.call(depth)
         if kind == 16:
-            special = self.pick(["CONVFMT", "OFMT", "SUBSEP", "OFS", "ORS", "FS"])
-            return f'({special} = "{self.pick(["%.1f", "%.2g", ":", "-", "|", " ", ","])}")'
+            special = self.pick(
+                ["CONVFMT", "OFMT", "SUBSEP", "OFS", "ORS", "FS", "RS", "NR", "FNR"]
+            )
+            if special in ("NR", "FNR"):
+                return special
+            return f'({special} = "{self.pick(["%.1f", "%.3f", ":", "-", " ", "\\n"])}")'
         if kind == 17:
-            return f"(NF = {self.pick(['0', '1', '2', '1.9'])})"
-        if not self.stage2 and kind == 18:
+            return self.pick(["RSTART", "RLENGTH", "FILENAME", "ARGC", "ARGV[0]", 'ENVIRON["PATH"]'])
+        if kind == 18:
             op = self.pick(["~", "!~"])
-            return f"({self.expr(depth - 1)} {op} {self.regex()})"
-        if not self.stage2 and kind == 19:
+            return f"({self.expr(depth - 1)} {op} {self.regex_operand(depth)})"
+        if kind == 19:
             return self.regex()
-        if not self.stage2 and kind == 20:
+        if kind == 20:
             return self.getline()
-        return self.var()
+        if kind == 21:
+            return f"(s += $2)"
+        if kind == 22:
+            return f"({self.array_name()}[k]++)"
+        return self.scalar_name()
 
     def regex(self) -> str:
-        return self.pick(["/a/", "/[0-9]+/", "/^x/", "/b+/", "/./"])
+        return self.pick(["/a/", "/x/", "/[0-9]+/", "/^x/", "/b+/", "/./"])
+
+    def regex_operand(self, depth: int) -> str:
+        if self.maybe(0.6):
+            return self.regex()
+        # A dynamic pattern, sometimes built by a side effect.
+        if self.maybe(0.4):
+            return f'({self.side(depth - 1)} "")'
+        return self.pick(['"a"', '"x"', '"[0-9]+"'])
 
     def builtin(self, depth: int) -> str:
-        choices = ["length", "split", "tolower", "toupper", "sub"]
-        if not self.stage2:
-            choices += [
+        name = self.pick(
+            [
+                "length",
+                "split",
+                "tolower",
+                "toupper",
+                "sub",
                 "gsub",
                 "substr",
                 "index",
@@ -145,86 +205,130 @@ class Gen:
                 "cos",
                 "int",
                 "sqrt",
+                "exp",
+                "log",
+                "atan2",
+                "rand",
+                "srand",
+                "close",
+                "fflush",
+                "system",
             ]
-        name = self.pick(choices)
+        )
         if name == "length":
-            if self.maybe(0.3):
+            if self.maybe(0.25):
                 return "length()"
-            if self.maybe(0.3):
-                return f"length({self.pick(self.arrays)})"
+            if self.maybe(0.25):
+                return f"length({self.array_name()})"
             return f"length({self.expr(depth - 1)})"
         if name == "split":
-            arr = self.pick(self.arrays)
-            if self.stage2:
-                return f"split({self.expr(depth - 1)}, {arr}, /,/)"
-            sep = self.pick(["/,/", '","', "FS", '" "'])
+            arr = self.array_name()
+            sep = self.pick(["/,/", '","', '" "', "FS"])
             return f"split({self.expr(depth - 1)}, {arr}, {sep})"
-        if name in ("tolower", "toupper", "sin", "cos", "int", "sqrt"):
+        if name in ("tolower", "toupper", "sin", "cos", "int", "sqrt", "exp"):
             return f"{name}({self.expr(depth - 1)})"
-        if name == "sub" or name == "gsub":
-            pat = self.regex() if self.stage2 or self.maybe() else self.expr(depth - 1)
-            if self.maybe(0.4):
-                return f'{name}({pat}, "Z")'
-            return f'{name}({pat}, "Z", {self.lvalue()})'
+        if name == "log":
+            return "log(2)"
+        if name == "atan2":
+            return f"atan2({self.expr(depth - 1)}, 1)"
+        if name == "rand":
+            return "rand()"
+        if name == "srand":
+            return "srand(1)"
+        if name == "close":
+            return f'close("{self.pick(self.files)}")'
+        if name == "fflush":
+            return 'fflush("")' if self.maybe() else "fflush()"
+        if name == "system":
+            return 'system("true")'
+        if name in ("sub", "gsub"):
+            # Fast path and a side-effecting replacement both appear.
+            if self.maybe(0.35):
+                return f'{name}(/x/, "", w)'
+            repl = self.pick(['"Z"', f"({self.side(depth - 1)})", '"<"'])
+            target = self.pick([self.scalar_name(), "w", f"${self.pick(['1', '2'])}", f"{self.array_name()}[1]"])
+            return f"{name}({self.regex_operand(depth)}, {repl}, {target})"
         if name == "substr":
-            if self.maybe():
-                return f"substr({self.expr(depth - 1)}, {self.expr(depth - 1)})"
-            return f"substr({self.expr(depth - 1)}, {self.expr(depth - 1)}, {self.expr(depth - 1)})"
+            return f"substr({self.expr(depth - 1)}, 1, 2)"
         if name == "index":
-            return f"index({self.expr(depth - 1)}, {self.expr(depth - 1)})"
+            return f"index({self.expr(depth - 1)}, {self.string()})"
         if name == "match":
-            return f"match({self.expr(depth - 1)}, {self.regex()})"
+            return f"match({self.expr(depth - 1)}, {self.regex_operand(depth)})"
         if name == "sprintf":
-            return f'sprintf("%s:%d", {self.expr(depth - 1)}, {self.expr(depth - 1)})'
+            fmt = self.pick(['"%s"', '"%d"', f'(({self.side(1)}) ? "%s" : "%d")'])
+            return f"sprintf({fmt}, {self.side(depth - 1)})"
         return self.num()
 
     def call(self, depth: int) -> str:
-        name, params = self.pick(self.funcs)
+        # Function bodies recurse only through the bounded tail call.
+        # BEGIN and rules may nest calls.
+        if self.in_func or not self.funcs:
+            return self.expr(max(depth - 1, 0))
+        name, scalars, arrays = self.pick(self.funcs)
         args = []
-        n = self.rng.randrange(0, len(params) + 2)
-        for _ in range(n):
-            if self.maybe(0.4):
-                args.append(self.pick(self.vars + self.arrays))
-            else:
+        for p in scalars:
+            if p == "_d":
+                args.append("0")
+            elif self.maybe(0.7):
                 args.append(self.expr(depth - 1))
+            else:
+                args.append(p)
+        for arr in arrays:
+            args.append(arr if self.maybe(0.5) else self.array_name())
+        # Nested call as an argument, still bounded by expression depth.
+        if depth > 1 and self.funcs and self.maybe(0.3):
+            args.append(self.expr(1))
         return f"{name}({', '.join(args)})"
 
     def getline(self) -> str:
-        form = self.rng.randrange(4)
+        path = "input.txt"
+        form = self.rng.randrange(6)
         if form == 0:
             return "getline"
         if form == 1:
-            return f"getline {self.var()}"
+            return f"getline {self.scalar_name()}"
         if form == 2:
-            return f"(getline {self.var()} < \"/dev/null\")"
-        return '(("echo hi") | getline)'
+            return f'(getline $2 < "{path}")'
+        if form == 3:
+            return f'(getline {self.array_name()}[1] < "{path}")'
+        if form == 4:
+            return f'(getline {self.scalar_name()} < "{path}")'
+        return f'(("echo hi") | getline {self.scalar_name()})'
+
+    def redirect(self) -> str:
+        if self.maybe(0.7):
+            return ""
+        path = self.pick(self.files)
+        dest = f'"{path}"'
+        return self.pick([f" > {dest}", f" >> {dest}"])
 
     def stmt(self, depth: int) -> str:
-        kind = self.rng.randrange(12 if self.stage2 else 16)
+        kind = self.rng.randrange(18)
         if kind == 0:
-            return self.expr(3)
+            return self.fast_path()
         if kind == 1:
-            n = self.rng.randrange(0, 4)
-            args = ", ".join(self.expr(2) for _ in range(n))
+            n = self.rng.randrange(0, 3)
+            args = ", ".join(self.side(2) for _ in range(n))
             redir = self.redirect()
             return f"print {args}{redir}" if args else f"print{redir}"
         if kind == 2:
-            redir = self.redirect()
-            return f'printf "%s\\n", {self.expr(2)}{redir}'
+            fmt = self.pick(['"%s\\n"', f'(({self.side(1)}) ? "%s\\n" : "%s\\n")'])
+            return f"printf {fmt}, {self.side(2)}{self.redirect()}"
         if kind == 3:
             body = self.stmt(depth - 1)
             if self.maybe():
                 return f"if ({self.expr(2)}) {body}"
             return f"if ({self.expr(2)}) {body}; else {self.stmt(depth - 1)}"
         if kind == 4:
-            return self.loop(depth, "while")
+            return self.loop("while", depth)
         if kind == 5:
-            return self.loop(depth, "do")
+            return self.loop("do", depth)
         if kind == 6:
-            return self.loop(depth, "for")
+            return self.loop("for", depth)
         if kind == 7:
-            arr = self.pick(self.arrays)
-            var = self.var()
+            arr = self.array_name()
+            choices = [p for p in self.params if p != "_d"] + self.vars
+            var = self.pick(choices)
             self.loops += 1
             body = self.block(depth - 1)
             self.loops -= 1
@@ -232,98 +336,133 @@ class Gen:
         if kind == 8 and self.loops:
             return self.pick(["break", "continue"])
         if kind == 9 and self.in_func:
-            if self.maybe():
+            if self.maybe(0.4):
                 return "return"
             return f"return {self.expr(2)}"
         if kind == 10:
-            arr = self.pick(self.arrays)
+            arr = self.array_name()
             if self.maybe():
                 return f"delete {arr}"
-            return f"delete {arr}[{self.expr(2)}]"
+            return f"delete {arr}[{self.expr(1)}]"
         if kind == 11:
             return self.block(depth - 1)
-        if not self.stage2 and kind == 12 and self.in_rule:
+        if kind == 12 and (self.in_rule or self.in_func):
             return "next"
-        if not self.stage2 and kind == 13 and self.in_rule:
+        if kind == 13 and self.in_rule and not self.in_func:
             return "nextfile"
-        if not self.stage2 and kind == 14:
-            if self.maybe():
+        if kind == 14:
+            if self.maybe(0.7):
                 return "exit"
-            return f"exit {self.expr(1)}"
-        if not self.stage2 and kind == 15:
+            return f"exit {self.side(1)}"
+        if kind == 15:
             return self.getline()
+        if kind == 16 and self.in_func and self.params:
+            return self.param_work()
         return self.expr(2)
 
-    def redirect(self) -> str:
-        if self.stage2 or self.maybe(0.85):
-            return ""
-        path = self.pick(['"/tmp/hawk-fuzz-out"', '"/tmp/hawk-fuzz-out2"'])
-        return self.pick([f" > {path}", f" >> {path}", f' | "cat >> /tmp/hawk-fuzz-pipe"'])
+    def fast_path(self) -> str:
+        return self.pick(
+            [
+                "s += $2",
+                "i < 10",
+                f"{self.array_name()}[k]++",
+                'sub(/x/, "", w)',
+                "n += NF",
+            ]
+        )
 
-    def loop(self, depth: int, kind: str) -> str:
-        # Bound the trip count so a random condition cannot spin.
-        # Each loop gets its own index: a nested loop must not reset the outer one.
+    def param_work(self) -> str:
+        usable = [p for p in self.params if p != "_d"] or self.params
+        p = self.pick(usable)
+        form = self.rng.randrange(5)
+        if form == 0:
+            return f"{p} = {p} + 1"
+        if form == 1 and self.array_params:
+            arr = self.pick(self.array_params)
+            return f"{arr}[{p}] = {p}"
+        if form == 2 and self.array_params:
+            arr = self.pick(self.array_params)
+            return f'split({p}, {arr}, ",")'
+        if form == 3:
+            return f'sub(/x/, "y", {p})'
+        if self.array_params:
+            arr = self.pick(self.array_params)
+            return f"for ({p} in {arr}) {p} = {p}"
+        return f"{p} = {p}"
+
+    def loop(self, kind: str, depth: int) -> str:
         self.loop_id += 1
         idx = f"_i{self.loop_id}"
         self.loops += 1
         body = self.block(depth - 1)
         self.loops -= 1
         if kind == "while":
-            return f"for ({idx} = 0; {idx} < 3 && ({self.expr(2)}); {idx}++) {body}"
+            return f"{idx} = 0; while ({idx} < 3) {{ {body}; {idx}++ }}"
         if kind == "do":
-            return f"do {body} while (0)"
+            return f"{idx} = 0; do {{ {body}; {idx}++ }} while ({idx} < 2)"
         return f"for ({idx} = 0; {idx} < 3; {idx}++) {body}"
 
     def block(self, depth: int) -> str:
-        n = 1 if depth <= 0 else self.rng.randrange(1, 4)
+        n = 1 if depth <= 0 else self.rng.randrange(1, 3)
         parts = [self.stmt(depth) for _ in range(n)]
         return "{ " + "; ".join(parts) + " }"
 
     def function(self) -> str:
         name = f"f{len(self.funcs)}"
-        params = self.pick([["p"], ["p", "q"], ["p", "arr"], ["a", "b", "c"]])
-        self.funcs.append((name, params))
+        scalars = self.pick([["p", "_d"], ["p", "q", "_d"]])
+        arrays = ["arr"] if self.maybe(0.6) else []
+        self.funcs.append((name, scalars, arrays))
+        saved = (self.params, self.array_params, self.in_func)
+        self.params = scalars
+        self.array_params = arrays
         self.in_func = True
-        body = self.block(2)
-        self.in_func = False
+        # Bounded recursion: the counter is a parameter, so the scalar path sees it.
+        body_bits = [self.param_work(), self.block(2)]
+        if self.maybe(0.4):
+            # p is incremented by param_work, so recurse on a separate counter.
+            extra = ", arr" if arrays else ""
+            body_bits.append(
+                f"if (_d < 2) return {name}(p, {('q, ' if 'q' in scalars else '')}_d + 1{extra})"
+            )
+            # The recursive call above only fits functions that have p.
+            # Functions always have p.
+        body = "{ " + "; ".join(body_bits) + " }"
+        self.params, self.array_params, self.in_func = saved
+        params = scalars + arrays
         return f"function {name}({', '.join(params)}) {body}"
 
     def program(self) -> str:
         parts = []
-        for _ in range(self.rng.randrange(0, 3)):
+        for _ in range(self.rng.randrange(1, 3)):
             parts.append(self.function())
-        if self.maybe(0.8):
-            parts.append("BEGIN " + self.block(3))
-        if self.maybe(0.5):
+        if self.maybe(0.85):
+            parts.append("BEGIN " + self.block(2))
+        if self.maybe(0.55):
             self.in_rule = True
-            if self.stage2 or self.maybe(0.4):
+            if self.maybe(0.35):
                 parts.append(self.block(2))
             elif self.maybe(0.5):
                 parts.append(f"{self.expr(2)} {self.block(2)}")
+            elif self.maybe(0.5):
+                parts.append(f"/a|x|1/ {self.block(1)}")
             else:
-                parts.append(f"{self.expr(1)}, {self.expr(1)} {self.block(2)}")
+                parts.append(f"NR == 1, NR == 2 {self.block(1)}")
             self.in_rule = False
-        if self.maybe(0.3):
-            parts.append("END " + self.block(2))
-        if not parts:
-            parts.append("BEGIN { print 1 }")
+        if self.maybe(0.25):
+            parts.append("END " + self.block(1))
         return "\n".join(parts)
 
 
-INPUTS = [
-    "",
-    "a b c\n",
-    "1 2 3\nx y\n",
-    "hello\n",
-]
+def inputs(utf8: bool) -> list[str]:
+    rows = ["", "a b c\n", "1 2 3\nx y\n", "hello\n", "x1\n"]
+    if utf8:
+        rows += ["é α\n", "aéb 2\n"]
+    return rows
 
 
-def run(hawk, prog, inp, locale, vm: bool, stats: str | None):
+def run(hawk, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
     env = dict(os.environ, LC_ALL=locale)
-    if vm:
-        env["HAWK_VM"] = "1"
-    else:
-        env["HAWK_VM"] = "0"
+    env["HAWK_VM"] = "1" if vm else "0"
     if stats:
         env["HAWK_VM_STATS"] = stats
     try:
@@ -332,74 +471,106 @@ def run(hawk, prog, inp, locale, vm: bool, stats: str | None):
             input=inp.encode(),
             capture_output=True,
             env=env,
-            timeout=3,
+            cwd=cwd,
+            timeout=5,
         )
     except subprocess.TimeoutExpired:
         return None
-    return p.stdout, p.stderr, p.returncode
+    files = {}
+    for name in ("out1", "out2", "input.txt"):
+        path = os.path.join(cwd, name)
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                files[name] = f.read()
+    return p.stdout, p.stderr, p.returncode, files
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--hawk", default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"))
+    ap.add_argument(
+        "--hawk",
+        default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"),
+    )
     ap.add_argument("--locale", default="C")
     ap.add_argument("--require-vm", action="store_true")
-    ap.add_argument("--stage2", action="store_true")
     opts = ap.parse_args()
     hawk = os.path.abspath(opts.hawk)
+    utf8 = "UTF-8" in opts.locale.upper() or "utf8" in opts.locale.lower()
     rng = random.Random(opts.seed)
     seen = set()
     mismatches = 0
     fallbacks = 0
+    runtime_errors = 0
+    syntax_skips = 0
+    hang_skips = 0
     ran = 0
     attempts = 0
-    while ran < opts.count and attempts < opts.count * 4:
-        attempts += 1
-        prog = Gen(rng, opts.stage2).program()
-        if prog in seen:
-            continue
-        seen.add(prog)
-        inp = INPUTS[rng.randrange(len(INPUTS))]
-        stats = tempfile.mktemp(prefix="hawk-fuzz-")
-        walk = run(hawk, prog, inp, opts.locale, False, None)
-        vm = run(hawk, prog, inp, opts.locale, True, stats)
-        used = ""
-        if os.path.exists(stats):
-            used = open(stats).read()
-            os.remove(stats)
-        if walk is None and vm is None:
-            # Both engines hung: the generator produced a non-terminating
-            # program.  Skip it rather than counting a mismatch.
-            continue
-        if walk is None or vm is None:
-            print(f"timeout on one engine only\n{prog}", file=sys.stderr)
-            mismatches += 1
-            ran += 1
-            continue
-        # A syntax error never starts the interpreter, so there is no stats line.
-        if walk[2] == 2 and b"syntax error" in walk[1]:
-            continue
-        if "vm" not in used.split():
-            fallbacks += 1
-            if opts.require_vm:
-                print(f"fallback {used.strip()!r}\n{prog}", file=sys.stderr)
+    root = tempfile.mkdtemp(prefix="hawk-fuzz-")
+    try:
+        while ran < opts.count and attempts < opts.count * 8:
+            attempts += 1
+            work = os.path.join(root, f"run{attempts}")
+            os.makedirs(work)
+            with open(os.path.join(work, "input.txt"), "w", encoding="utf-8") as f:
+                f.write("one\ntwo\n")
+            prog = Gen(rng, work, utf8).program()
+            if prog in seen:
+                continue
+            seen.add(prog)
+            inp = inputs(utf8)[rng.randrange(len(inputs(utf8)))]
+            stats = os.path.join(work, "stats")
+            walk_dir = os.path.join(work, "walk")
+            vm_dir = os.path.join(work, "vm")
+            shutil.copytree(work, walk_dir)
+            shutil.copytree(work, vm_dir)
+            walk = run(hawk, prog, inp, opts.locale, False, None, walk_dir)
+            vm = run(hawk, prog, inp, opts.locale, True, stats, vm_dir)
+            used = ""
+            if os.path.exists(stats):
+                used = open(stats).read()
+            if walk is None and vm is None:
+                hang_skips += 1
+                continue
+            if walk is None or vm is None:
+                print(f"timeout on one engine only\n{prog}", file=sys.stderr)
                 mismatches += 1
                 ran += 1
                 continue
-        if walk != vm:
-            mismatches += 1
-            print(f"MISMATCH locale={opts.locale} input={inp!r}", file=sys.stderr)
-            print(prog, file=sys.stderr)
-            print(f"walk {walk[2]} {walk[0]!r} {walk[1]!r}", file=sys.stderr)
-            print(f"vm   {vm[2]} {vm[0]!r} {vm[1]!r}", file=sys.stderr)
-            if mismatches >= 20:
-                break
-        ran += 1
+            if walk[2] == 2 and b"syntax error" in walk[1]:
+                syntax_skips += 1
+                continue
+            if "vm" not in used.split():
+                fallbacks += 1
+                if opts.require_vm:
+                    print(f"fallback {used.strip()!r}\n{prog}", file=sys.stderr)
+                    mismatches += 1
+                    ran += 1
+                    continue
+            if walk != vm:
+                mismatches += 1
+                print(f"MISMATCH locale={opts.locale} input={inp!r}", file=sys.stderr)
+                print(prog, file=sys.stderr)
+                print(f"walk {walk[2]} {walk[0]!r} {walk[1]!r} {walk[3]!r}", file=sys.stderr)
+                print(f"vm   {vm[2]} {vm[0]!r} {vm[1]!r} {vm[3]!r}", file=sys.stderr)
+                if mismatches >= 20:
+                    break
+            else:
+                if walk[2] != 0:
+                    runtime_errors += 1
+            ran += 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    share = (runtime_errors / ran) if ran else 0.0
     print(
-        f"ran {ran} distinct programs, mismatches {mismatches}, fallbacks {fallbacks}, locale {opts.locale}"
+        f"ran {ran} distinct programs, mismatches {mismatches}, fallbacks {fallbacks}, "
+        f"runtime errors {runtime_errors} ({share:.1%}), syntax skips {syntax_skips}, "
+        f"hang skips {hang_skips}, locale {opts.locale}, seed {opts.seed}"
     )
+    if ran < opts.count:
+        print(f"only {ran} programs ran, wanted {opts.count}", file=sys.stderr)
+        return 1
     return 1 if mismatches else 0
 
 

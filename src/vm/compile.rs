@@ -2,7 +2,7 @@
 //!
 //! The compiler walks the same tree the walker walks, and it emits
 //! instructions in the walker's evaluation order.  A construct outside
-//! the slice returns a [`Fallback`] reason instead of guessing.
+//! the compiled language returns a [`Fallback`] reason instead of guessing.
 
 use std::rc::Rc;
 
