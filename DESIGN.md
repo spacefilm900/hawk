@@ -704,10 +704,15 @@ field that moved (the others are in the commit message):
 ### Shakespeare volume round (December 2026)
 
 The five small benchmarks were already close to mawk. The Shakespeare
-volume test was not: hawk took about 1.65 s on the body, gawk 5.4.1 about
-0.98 s. Callgrind and scratch programs showed the cost was the AWK loop
-over the split pieces, not the regex split itself. Four general changes
-followed, each keeping the printed results the same:
+volume test was not: hawk took about 1.65 s on the body. gawk 5.4.1 with
+its default matcher took about 0.99 s; gawk 5.3.2, and gawk 5.4.1 with
+`GAWK_GNU_MATCHERS=1`, took about 0.62 s. gawk 5.4's default matcher is
+slower on this regex work than the matcher gawk 5.3 uses. The earlier
+tables in this section that name gawk were measured against that older
+matcher, so they are not comparable with a gawk 5.4 default timing.
+Callgrind and scratch programs showed the cost was the AWK loop over the
+split pieces, not the regex split itself. Four general changes followed,
+each keeping the printed results the same:
 
 * Array reads, `in` and `delete` build the key in the reused buffer.
   Integer subscripts are written as digits into that buffer.
@@ -722,16 +727,24 @@ seconds. Absolute times differ on other machines.
 
 | awk | body | reversed |
 |---|---:|---:|
-| mawk | 0.249 | 0.239 |
-| gawk 5.4.1 | 0.979 | 0.939 |
-| gawk --posix | 0.990 | 0.954 |
-| hawk before | 1.650 | 1.554 |
-| hawk after | 0.834 | 0.789 |
+| mawk | 0.251 | 0.241 |
+| gawk 5.3.2 | 0.615 | 0.590 |
+| gawk 5.4.1, `GAWK_GNU_MATCHERS=1` | 0.631 | 0.602 |
+| gawk 5.4.1 default | 0.995 | 0.956 |
+| hawk before | 1.656 | 1.563 |
+| hawk after | 0.836 | 0.792 |
+
+hawk after this round is faster than gawk 5.4.1 with the default matcher
+and slower than gawk 5.3.2 and than gawk 5.4.1 with the older matchers.
 
 On the same VM the five `tools/bench.py` programs stayed level with the
-previous hawk (field sum 0.07, regex filter 0.05, gsub 0.09, regex FS
-0.07, printf 0.20). UTF-8 mode on Shakespeare is the same story: hawk
-after 0.872 s on the body, gawk 1.140 s.
+previous hawk. Against gawk 5.3.2 the regex programs are still ahead of
+hawk on gsub (0.09 against 0.21) and close on the regex filter. Against
+gawk 5.4.1 default those gawk times are higher because of the new matcher
+(regex filter 0.28, gsub 0.34, regex FS 0.29) and should not be read as
+the old gawk column. UTF-8 mode on Shakespeare, measured earlier on this
+VM against gawk 5.4.1 default, was hawk 0.872 s and gawk 1.140 s on the
+body.
 
 ### What is left, and what a compiler would buy
 

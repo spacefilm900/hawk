@@ -111,8 +111,8 @@ README.
 ## Expected current results
 
 Measured on 30 December 2026, with `make check` (about 30 seconds on
-this machine, with a warm build cache). Existing test files were not
-modified; new tests were added for the performance changes.
+this machine, with a warm build cache). Existing tests were not changed;
+new tests were added to `tests/run.rs` for the performance changes.
 
 ```
 cargo fmt                    PASS  clean
