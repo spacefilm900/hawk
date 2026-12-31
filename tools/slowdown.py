@@ -19,11 +19,13 @@ both.  The score for a workload is the median of the per-round ratios
 head_time / base_time.  A shared slow round then cancels out.
 
 A workload is judged only when the base median is at least 0.05 seconds.
-It is a slowdown when the paired ratio is at least --threshold (default
-1.20) and the head median is at least 0.03 seconds slower.  If any
-workload looks slow, those workloads are measured again; the run fails
-only when the second measurement still looks slow.  --warn-only prints
-the same report and still exits 0.
+File inputs are sized so each GitHub base median is about 0.3 seconds or
+more.  It is a slowdown when the paired ratio is at least --threshold
+(default 1.20).  The 0.03 second floor is only a noise guard: on a
+0.3 second run, 20% is already 0.06 seconds, so the 20% bar decides.
+If any workload looks slow, those workloads are measured again; the run
+fails only when the second measurement still looks slow.  --warn-only
+prints the same report and still exits 0.
 
 Times are wall-clock seconds.  Every command runs with LC_ALL=C.
 """
@@ -45,8 +47,8 @@ from dataclasses import dataclass
 DEFAULT_THRESHOLD = 1.20
 # Do not judge a program whose base median is shorter than this.
 MIN_BASE_SECONDS = 0.05
-# Also require this many extra seconds, so a 20% jump on a 60 ms run
-# (12 ms) is not enough by itself.
+# Noise guard only.  Workloads are sized so a 20% slowdown is larger
+# than this, and the 20% bar is the one that decides.
 MIN_DELTA_SECONDS = 0.03
 DEFAULT_RUNS = 9
 
@@ -82,9 +84,14 @@ WORKLOADS = (
     + [("regex FS + arrays", "fs")]
 )
 
-LARGE_LINES = 1_000_000
+# GitHub ubuntu-latest timed the old 1,000,000-line file programs at
+# about 0.07-0.13 s.  Five million lines puts those base medians near
+# or above 0.3 s, so a 20% slowdown is at least 0.06 s.
+LARGE_LINES = 5_000_000
 SMALL_LINES = 80_000
-PRINTF_LINES = 200_000
+# printf writes one line per record.  200,000 lines was about 0.07 s
+# on GitHub; 1,000,000 lines is about 0.34 s.
+PRINTF_LINES = 1_000_000
 
 
 @dataclass
@@ -97,6 +104,21 @@ class Verdict:
     base_median: float
     head_median: float
     detail: str
+
+
+def effective_ratio_threshold(
+    base_median,
+    threshold=DEFAULT_THRESHOLD,
+    min_delta=MIN_DELTA_SECONDS,
+):
+    """Ratio a workload must reach before it can be called slow.
+
+    The 20% bar and the absolute floor both apply.  Once the base median
+    is at least 0.3 s, 20% is more than 0.03 s, so this returns 1.20.
+    """
+    if base_median <= 0:
+        return threshold
+    return max(threshold, 1.0 + (min_delta / base_median))
 
 
 def paired_ratio(base_times, head_times):
@@ -137,6 +159,7 @@ def judge_workload(
             f"base median {base_median:.3f}s is under {min_base:.3f}s",
         )
     delta = head_median - base_median
+    needed = effective_ratio_threshold(base_median, threshold, min_delta)
     if ratio >= threshold and delta >= min_delta:
         return Verdict(
             name,
@@ -144,7 +167,7 @@ def judge_workload(
             ratio,
             base_median,
             head_median,
-            f"paired ratio {ratio:.3f} >= {threshold:.3f} and "
+            f"paired ratio {ratio:.3f} >= {needed:.3f} and "
             f"head is {delta:.3f}s slower",
         )
     return Verdict(
@@ -153,7 +176,7 @@ def judge_workload(
         ratio,
         base_median,
         head_median,
-        f"paired ratio {ratio:.3f}",
+        f"paired ratio {ratio:.3f}; effective threshold {needed:.3f}",
     )
 
 
