@@ -19,6 +19,27 @@ pub struct SourceUnit {
     pub text: Vec<u8>,
 }
 
+/// Where the interpreter is in the BEGIN / main / END cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// BEGIN actions, before any input record.
+    Begin,
+    /// Pattern-action rules, while input is being read.
+    Main,
+    /// END actions, after input is finished.
+    End,
+}
+
+/// Input position the user cannot overwrite by assigning NR, FNR or FILENAME.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputLocation {
+    /// Current input file name, or `None` for standard input.
+    pub file: Option<Vec<u8>>,
+    /// Record number within the current file (internal FNR).
+    pub record: u64,
+    pub phase: Phase,
+}
+
 /// A position in the joined program text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
