@@ -1,117 +1,143 @@
 # Changelog
 
-All notable changes to hawkr are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions up to
-and including 1.2.1 were released under the name **hawk**. The project
-was renamed hawkr on 31 December 2026.
+This file records the notable changes in each version of hawkr, newest
+first. It follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+layout. Versions up to and including 1.2.1 were released under the
+project's earlier name, **hawk**. The project was renamed hawkr on
+31 December 2026.
 
 ## [Unreleased]
 
-The version in `Cargo.toml` stays 1.2.1 until the owner approves the
-next release.
+These changes will be in the next release. Until then the version
+number stays at 1.2.1.
 
 ### Added
 
-- POSIX.1-2024 shortest matching: `*?`, `+?`, `??` and `{m,n}?`.
-- A bytecode engine, now the default. `HAWKR_VM=0` still selects the
-  tree walker. `HAWKR_VM_STATS` records whether a run used the VM or
-  the walker.
-- Speed work after v1.2.1: every ordinary global lives in a numbered
-  slot; array keys, `split` and `sub`/`gsub` avoid needless copies.
-- Fuller `hawkr --help` and `hawkr -h` (stdout, exit 0). Error-path
-  usage is still the original one-line message.
-- Manual page `man/hawkr.1`.
+- Non-greedy repetition from POSIX.1-2024: `*?`, `+?`, `??` and
+  `{m,n}?` match as little text as possible.
+- A faster bytecode engine, now used by default. hawkr turns each
+  program into a compact list of instructions and runs those, rather
+  than working through the program's structure step by step as the
+  older tree-walking engine does. Set `HAWKR_VM=0` to use the older
+  engine. Set `HAWKR_VM_STATS` to a file name to record which engine
+  ran each program.
+- More speed-ups since 1.2.1. Global variables are found by position
+  rather than by name, and array keys, `split`, `sub` and `gsub` copy
+  text less often.
+- A full help page from `hawkr --help` or `hawkr -h`, printed on
+  standard output with exit status 0. A mistake on the command line
+  still produces the original one-line usage message.
+- A manual page, `man/hawkr.1`. Read it before installing with
+  `man ./man/hawkr.1`.
 - This changelog.
-- CI job and `make challenge` that run the Independent POSIX AWK
-  Challenge at tag v0.6.
-- GitHub Actions release workflow for tagged downloads (dry-run with
-  `workflow_dispatch`; publishing a release still needs a `v*` tag and
-  the owner's approval).
-- The main CI check also runs on macOS.
+- The Independent POSIX AWK Challenge (version 0.6), a separate set of
+  tests written from the POSIX standard, now runs in the automatic
+  checks on GitHub. Run it locally with `make challenge`.
+- Ready-made downloads for Linux (Intel and Arm) and macOS (Apple
+  Silicon and Intel). GitHub builds them and attaches them to a release
+  when a version tag such as `v1.3.0` is added. The build can also be
+  test-run without publishing anything.
+- The automatic checks now run on macOS as well as Linux.
 
 ### Changed
 
-- The project, Cargo package, binary and documentation are named
-  **hawkr**. `HAWK_VM` and `HAWK_VM_STATS` remain aliases of
-  `HAWKR_VM` and `HAWKR_VM_STATS`; if both are set, the new name wins.
-- The README front page is shorter; detailed test and layout notes
-  moved to `docs/TESTING.md`.
+- The project is now called hawkr. The program, the Rust package and
+  the documentation all use the new name. The old environment variable
+  names `HAWK_VM` and `HAWK_VM_STATS` still work. If an old name and a
+  new name are both set, the new name wins.
+- The README is shorter. Detailed notes on testing and the layout of
+  the source code are now in `docs/TESTING.md`.
 
 ### Fixed
 
-- Assigning `$0` now replaces the record buffer even when the new text
-  shares a pointer with the old buffer but has a different length. On
-  macOS that collision could leave a rebuilt OFS space in the buffer, so
-  `print` wrote a space while `$0` itself was empty. `onetrue/t.set0b`
-  hit this intermittently.
+- On macOS, after a program set `$0` (the whole input line) to an
+  empty string, `print` could sometimes write a single space instead
+  of an empty line. An internal shortcut wrongly treated the new empty
+  line as unchanged. The problem came to light intermittently in test
+  `t.set0b` from the One True AWK test suite, and never appeared on
+  Linux.
 
 ## [1.2.1] - 2026-11-08
 
-Released as hawk v1.2.1 (tag `v1.2.1`, commit `ea3a54d`). Bug-fix
+Released as hawk v1.2.1 (tag `v1.2.1`, commit `ea3a54d`). A bug-fix
 release.
 
 ### Fixed
 
-- `FILENAME` is `"-"` when awk reads standard input by default (no file
-  operands, or only assignment operands), as POSIX requires. Found by
-  the Independent POSIX AWK Challenge (AWK-391/392).
+- When no input files are named on the command line, or only
+  assignments such as `FS=:` are, hawkr reads standard input. In that
+  case `FILENAME` is now `"-"`, as POSIX requires. Found by tests
+  AWK-391 and AWK-392 of the Independent POSIX AWK Challenge.
 
 ### Added
 
-- GitHub Actions CI, with `tools/differential.py`.
+- Automatic checks on GitHub, including `tools/differential.py`,
+  which compares hawkr's output with other AWK implementations.
 
 ## [1.2.0] - 2026-11-07
 
-Released as hawk v1.2 (tag `v1.2`, commit `d24f8d1`). Performance
-release: corpus cases, both regex tables and the parse-tree check
-against pyawk gave the same results as v1.1.
+Released as hawk v1.2 (tag `v1.2`, commit `d24f8d1`). A performance
+release. Behaviour is unchanged from 1.1: the full test collection,
+both regular-expression test tables, and a check that hawkr reads
+programs exactly as pyawk does all gave the same results.
 
 ### Changed
 
-- Special variables such as `NR` are kept in the interpreter, so
-  updating them on every record no longer allocates.
-- Fields are kept as positions in the record. A field used only as a
-  number never becomes a separate string.
-- `[ ]+` field splitting scans directly instead of running the regex
-  engine.
+- Built-in variables such as `NR` are updated on every input line
+  without allocating new memory.
+- Fields are recorded as positions within the input line. A field used
+  only as a number is never copied out as a separate string.
+- Splitting fields on the pattern `[ ]+` scans the line directly
+  rather than using the regular-expression engine.
 - Array updates such as `c[$1]++` look up the key without copying it,
-  using a faster seeded hash.
-- When `gsub` swaps a fixed string for one of the same length, it edits
-  the record in place.
-- A constant `printf` format is parsed only once.
+  and use a faster hash function.
+- When `gsub` replaces fixed text with text of the same length, it
+  edits the line in place.
+- A `printf` format that never changes is analysed only once.
 
 ### Fixed
 
-- Five edge cases in the new fast paths, found by CodeRabbit review.
+- Five unusual cases that the new faster code handled wrongly, found
+  by CodeRabbit, an automated code reviewer.
 
 ## [1.1.0] - 2026-11-03
 
-Released as hawk v1.1 (tag `v1.1`, commit `db5aaa9`). Ports pyawk v1.1.
+Released as hawk v1.1 (tag `v1.1`, commit `db5aaa9`). Brings in the
+changes from pyawk 1.1. pyawk is the Python AWK interpreter that hawkr
+was ported from.
 
 ### Added
 
-- POSIX parse-time errors from pyawk v1.1: `next` in BEGIN/END, builtin
-  argument counts, `split` and `sub`/`gsub` targets, and a nesting limit.
-- `printf` skips C length modifiers such as `%ld` and `%hhd`.
-- `nextfile`, with pyawk v1.1's semantics.
-- I/O audit and `ENVIRON`: `getline` forms, special file names,
-  `close()`, `fflush()`, write errors, and SIGPIPE/SIGINT.
-- UTF-8 locale mode from `LC_ALL` / `LC_CTYPE` / `LANG`.
+- Errors that POSIX expects to be reported before the program runs,
+  matching pyawk 1.1: `next` inside BEGIN or END, the wrong number of
+  arguments to a built-in function, an invalid target for `split`,
+  `sub` or `gsub`, and programs nested too deeply.
+- `printf` accepts and ignores C size prefixes such as the `l` in
+  `%ld` and the `hh` in `%hhd`.
+- `nextfile`, which skips the rest of the current input file, behaving
+  as in pyawk 1.1.
+- A review of input and output and of `ENVIRON`, covering the forms of
+  `getline`, special file names, `close()`, `fflush()`, write errors,
+  and the SIGPIPE and SIGINT signals.
+- Character-aware text handling when the locale, set by `LC_ALL`,
+  `LC_CTYPE` or `LANG`, uses UTF-8.
 
 ## [1.0.0] - 2026-11-03
 
-Released as hawk v1.0 (tag `v1.0`, commit `f6585db`). First public
-release: a POSIX AWK interpreter in Rust, ported from pyawk v1.0, with
-no third-party crates.
+Released as hawk v1.0 (tag `v1.0`, commit `f6585db`). The first public
+release: a POSIX AWK interpreter written in Rust, ported from pyawk 1.0,
+with no third-party libraries.
 
 ### Added
 
-- The POSIX awk language at pyawk v1.0 scope, including patterns,
-  functions, `getline`, redirection, `close`, `fflush`, `system` and
-  `srand`/`rand`.
-- Byte-oriented programs and data.
-- A POSIX ERE engine with leftmost-longest matching.
-- `printf` checked against the C library.
+- The POSIX AWK language as covered by pyawk 1.0, including patterns,
+  functions, `getline`, output redirection, `close`, `fflush`,
+  `system`, `srand` and `rand`.
+- Programs and data are handled as bytes, so input that is not valid
+  text passes through unchanged.
+- A regular-expression engine for POSIX extended regular expressions
+  that picks the leftmost, longest match, as POSIX requires.
+- `printf` output checked against the C library's `printf`.
 
 [Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.2.1...HEAD
 [1.2.1]: https://github.com/spacefilm900/hawkr/compare/v1.2...v1.2.1
