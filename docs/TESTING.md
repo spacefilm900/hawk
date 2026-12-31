@@ -53,11 +53,14 @@ programs on generated input). Shakespeare is not required.
 
 Each round runs the base binary and then the head binary. The score is
 the median of those paired ratios, so a slow patch of machine load that
-hits both builds cancels out. A workload is judged only when the base
-median is at least 0.05 seconds. It counts as slower when the paired
-ratio is at least 1.20 and the head median is at least 0.03 seconds
-slower. If any workload looks slow, those workloads are measured again;
-the command fails only when the second measurement still looks slow.
+hits both builds cancels out. File inputs are sized so each GitHub base
+median is about 0.3 seconds or more. A workload is judged only when the
+base median is at least 0.05 seconds. It counts as slower when the
+paired ratio is at least 1.20. The 0.03 second floor stays only as a
+noise guard: on a 0.3 second run, 20% is already 0.06 seconds, so the
+20% bar decides. If any workload looks slow, those workloads are
+measured again; the command fails only when the second measurement
+still looks slow.
 
 ```sh
 # Compare two binaries you already built:
