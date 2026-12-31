@@ -39,11 +39,16 @@ naming UTF-8), string functions,
 and regular expressions count characters instead.
 .PP
 Options come first.
-The first argument that is not an option is the program text, unless
+Unless
 .B \-f
-named one or more program files.
-Later arguments are operands: input files, or assignments such as
-.BR FS=: .
+names a program file, the first argument after the options is the AWK
+program itself, for example
+.BR "{ print $1 }" .
+Any later arguments are input files, or assignments such as
+.B FS=:
+that take effect just before the next file is read, or before
+.B END
+if no file follows.
 .PP
 By default
 .B hawkr
@@ -96,27 +101,25 @@ Print the version on standard output and exit with status 0.
 .SH ENVIRONMENT
 .TP
 .B HAWKR_VM
-If unset, or set to any value other than
-.BR 0 ,
 .B hawkr
-uses the bytecode engine.
-If set to
-.BR 0 ,
-it uses the tree walker.
+normally runs programs on its faster bytecode engine.
+Set
+.B HAWKR_VM=0
+to use the older tree-walking engine instead, mainly for testing.
+Any other value, or leaving it unset, keeps the bytecode engine.
 .TP
 .B HAWKR_VM_STATS
-If set, and
-.B HAWKR_VM
-is not
-.BR 0 ,
-append one line to this file:
-.B vm ,
-or
+Set to a file name to record which engine ran each program.
+For each program
+.B hawkr
+adds one line to the file:
+.B vm
+if the bytecode engine ran it, or
 .B walk
-followed by the reason the compiler declined the program.
-A run with
-.B HAWKR_VM=0
-does not write a stats line.
+and the reason if it fell back to the older engine.
+Nothing is recorded when
+.BR HAWKR_VM=0 .
+Mainly for testing.
 .TP
 .BR HAWK_VM , " HAWK_VM_STATS"
 Older names from when the project was called
@@ -143,10 +146,16 @@ and
 .BR \-\-version .
 .TP
 .I n
-The value of
+The value given to
 .B exit
 .I n
-in the program.
+in the program, from 0 to 255.
+Larger values wrap around, so
+.B exit 256
+gives 0.
+Negative values wrap the same way, so
+.B exit \-1
+gives 255.
 A bare
 .B exit
 keeps a status set earlier, or 0 if none was set.
@@ -201,11 +210,8 @@ are out of scope.
 .BR gawk (1),
 .BR mawk (1)
 .PP
-The source tree includes
-.BR README.md ,
-.BR DESIGN.md
-and
-.BR HANDOVER.md .
+The README, changelog and source code are at
+.BR https://github.com/spacefilm900/hawkr .
 .SH AUTHORS
 Keith Haviland.
 The interpreter was written by Grok Bot under his direction;

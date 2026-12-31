@@ -49,10 +49,10 @@ fn assert_help(args: &[&str]) {
         "HAWK_VM",
         "HAWK_VM_STATS",
         "Exit status",
-        "README.md",
-        "man/hawkr.1",
-        "DESIGN.md",
-        "HANDOVER.md",
+        "man hawkr",
+        "https://github.com/spacefilm900/hawkr",
+        "exit 256",
+        "exit -1",
     ] {
         assert!(o.contains(needle), "help missing {needle:?} in:\n{o}");
     }

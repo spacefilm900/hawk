@@ -31,9 +31,11 @@ usage: hawkr [-F fs]... [-v var=value]... [--] ('prog' | -f progfile...) [file .
        hawkr -h | --help
        hawkr -V | --version
 
-Options come first.  The first argument that is not an option is the
-program text, unless -f named one or more program files.  Later arguments
-are operands: input files, or assignments such as FS=:.
+Options come first.  Unless -f names a program file, the first argument
+after the options is the AWK program itself, for example '{ print $1 }'.
+Any later arguments are input files, or assignments such as FS=: that
+take effect just before the next file is read, or before END if no file
+follows.
 
 Options:
   -F fs           set FS, the field separator, before the program starts
@@ -46,10 +48,16 @@ Options:
   -V, --version   print the version and exit
 
 Environment:
-  HAWKR_VM         unset or any value other than 0: the bytecode engine
-                   (the default).  0: the tree walker.
-  HAWKR_VM_STATS   if set, and HAWKR_VM is not 0, append one line to this
-                   file: \"vm\", or \"walk\" and the reason the compiler declined
+  HAWKR_VM         hawkr normally runs programs on its faster bytecode
+                   engine.  Set HAWKR_VM=0 to use the older tree-walking
+                   engine instead, mainly for testing.  Any other value,
+                   or leaving it unset, keeps the bytecode engine.
+  HAWKR_VM_STATS   set to a file name to record which engine ran each
+                   program.  For each program hawkr adds one line to the
+                   file: \"vm\" if the bytecode engine ran it, or \"walk\"
+                   and the reason if it fell back to the older engine.
+                   Nothing is recorded when HAWKR_VM=0.  Mainly for
+                   testing.
   HAWK_VM, HAWK_VM_STATS
                    older names from when the project was called hawk;
                    still accepted.  If both the old and the new name are
@@ -57,17 +65,17 @@ Environment:
 
 Exit status:
   0     success, including --help and --version
-  n     the value of `exit n` in the program.  A bare `exit` keeps an
-        earlier status, or 0 if none was set
+  n     the value given to `exit n` in the program, from 0 to 255;
+        larger values wrap around, so `exit 256` gives 0.  Negative
+        values wrap the same way, so `exit -1` gives 255.  A bare
+        `exit` keeps an earlier status, or 0 if none was set
   2     a usage error, a syntax error, or a runtime error
   141   the reader of standard output went away (the SIGPIPE signal)
 
-Docs:
-  README.md     how to build, run and install hawkr
-  man/hawkr.1   the manual page (man ./man/hawkr.1 from a source tree)
-  DESIGN.md     architecture and semantic decisions
-  HANDOVER.md   how to verify the tree and the rules for changing it
+More information:
+  man hawkr      the full manual, if it is installed
   https://github.com/spacefilm900/hawkr
+                 the README, changelog and source code
 ";
 
 /// The stack size of the interpreter thread.  Deeply recursive AWK
