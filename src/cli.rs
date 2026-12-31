@@ -363,8 +363,19 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
         match crate::parser::parse_with_stack(&parsed.source, stack_size) {
             Ok(program) => match crate::vm::compile_program(&program) {
                 Ok(compiled) => {
-                    print!("{}", crate::vm::dump_compiled(&compiled));
-                    0
+                    let listing = crate::vm::dump_compiled(&compiled);
+                    let mut out = std::io::stdout().lock();
+                    match out.write_all(listing.as_bytes()).and_then(|()| out.flush()) {
+                        Ok(()) => 0,
+                        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => die_of_sigpipe(),
+                        Err(e) => {
+                            report(&format!(
+                                "hawkr: write error on standard output ({})\n",
+                                crate::io::strerror(&e)
+                            ));
+                            2
+                        }
+                    }
                 }
                 Err(reason) => {
                     // REASON is the same short name HAWKR_VM_STATS records.

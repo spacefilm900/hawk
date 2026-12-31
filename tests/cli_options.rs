@@ -52,6 +52,14 @@ fn read_line_before(stdout: std::process::ChildStdout, wait: Duration) -> Option
     rx.recv_timeout(wait).ok().filter(|line| !line.is_empty())
 }
 
+fn shell_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+fn awk_quote(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn temp_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "hawkr-cli-{}-{}-{name}",
@@ -197,7 +205,8 @@ fn unbuffered_flushes_pipe_redirects_after_each_write() {
             "import sys\nopen(sys.argv[1], 'w').write(sys.stdin.readline())\n",
         )
         .unwrap();
-        let cmd = format!("python3 {} {}", script.display(), marker.display());
+        let cmd = format!("python3 {} {}", shell_quote(&script), shell_quote(&marker));
+        let cmd = awk_quote(&cmd);
         let prog = format!("BEGIN {{ print \"hello\" | \"{cmd}\"; getline x; close(\"{cmd}\") }}");
         let mut child = hawkr()
             .env("HAWKR_VM", vm)
@@ -366,6 +375,7 @@ fn dump_bytecode_fallback_exits_2_with_the_stats_reason() {
     let stats = temp_path("stats");
     let _ = fs::remove_file(&stats);
     let run_stats = hawkr()
+        .env("HAWKR_VM", "1")
         .env("HAWKR_VM_STATS", &stats)
         .arg(&prog)
         .output()

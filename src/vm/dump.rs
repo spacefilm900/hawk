@@ -49,7 +49,11 @@ pub fn dump_compiled(compiled: &Compiled) -> String {
         out.push_str("  (none)\n");
     }
     for (i, text) in compiled.regexes.iter().enumerate() {
-        out.push_str(&format!("  {i}  /{}/\n", String::from_utf8_lossy(text)));
+        // Keep every byte.  Invalid UTF-8 is written as \xNN, the same
+        // way the string table does, so two different patterns stay distinct.
+        let quoted = quote_bytes(text);
+        let inner = &quoted[1..quoted.len() - 1];
+        out.push_str(&format!("  {i}  /{inner}/\n"));
     }
     out
 }
