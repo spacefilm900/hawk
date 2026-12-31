@@ -137,6 +137,23 @@ class SlowdownCompare(unittest.TestCase):
         ):
             self.assertIn(needed, names)
 
+    def test_unknown_only_name_is_rejected(self):
+        # A mistyped --only must not report success without measuring.
+        rc = self.slowdown.main(
+            ["--base", "/no/such/hawkr", "--head", "/no/such/hawkr", "--only", "arithmatic"]
+        )
+        self.assertEqual(rc, 2)
+
+    def test_ci_pins_the_pull_request_base_sha(self):
+        root = Path(__file__).resolve().parent.parent
+        for rel in (".github/workflows/ci.yml", "ci/github-ci.yml"):
+            text = (root / rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "github.event.pull_request.base.sha",
+                text,
+                f"{rel} should compare against the PR event base SHA",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
