@@ -66,5 +66,77 @@ class HawkrEnvAlias(unittest.TestCase):
         self.assertEqual(corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"), "/old")
 
 
+class SlowdownCompare(unittest.TestCase):
+    """The slowdown alarm compares paired times, not two separate averages."""
+
+    def setUp(self):
+        import slowdown  # noqa: E402  (tools/ is already on sys.path)
+
+        self.slowdown = slowdown
+
+    def test_paired_ratio_ignores_a_shared_slow_round(self):
+        # Both binaries were slow on round 2, as a noisy runner would do.
+        # The paired median stays near 1, so this is not a slowdown.
+        base = [1.00, 1.80, 1.02, 0.99, 1.01]
+        head = [1.01, 1.82, 1.00, 1.00, 1.02]
+        ratio = self.slowdown.paired_ratio(base, head)
+        self.assertLess(ratio, 1.05)
+
+    def test_paired_ratio_sees_a_real_slowdown(self):
+        base = [1.00, 1.02, 0.99, 1.01, 1.00]
+        head = [1.30, 1.33, 1.28, 1.31, 1.29]
+        ratio = self.slowdown.paired_ratio(base, head)
+        self.assertGreater(ratio, 1.25)
+
+    def test_short_workloads_are_not_judged(self):
+        # A 10 ms program can look 50% slower from timer noise alone.
+        verdict = self.slowdown.judge_workload(
+            "tiny",
+            base_times=[0.010, 0.011, 0.010, 0.010, 0.011],
+            head_times=[0.016, 0.015, 0.016, 0.015, 0.016],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "skip")
+
+    def test_clear_slowdown_is_flagged(self):
+        verdict = self.slowdown.judge_workload(
+            "arith",
+            base_times=[0.40, 0.41, 0.39, 0.40, 0.40],
+            head_times=[0.56, 0.57, 0.55, 0.56, 0.56],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+
+    def test_small_relative_change_is_ok(self):
+        verdict = self.slowdown.judge_workload(
+            "arith",
+            base_times=[0.40, 0.41, 0.39, 0.40, 0.40],
+            head_times=[0.42, 0.43, 0.41, 0.42, 0.42],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "ok")
+
+    def test_workload_names_cover_speed_and_bench(self):
+        names = {row[0] for row in self.slowdown.WORKLOADS}
+        for needed in (
+            "arithmetic",
+            "function calls",
+            "real calls",
+            "field sum",
+            "regex filter",
+            "gsub",
+            "regex FS + arrays",
+            "printf",
+        ):
+            self.assertIn(needed, names)
+
+
 if __name__ == "__main__":
     unittest.main()
