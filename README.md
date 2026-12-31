@@ -35,7 +35,7 @@ one that cannot build hawkr). From a copy of this repository:
 
 ```sh
 cargo build --release
-target/release/hawkr --version       # prints: hawkr 1.2.1
+target/release/hawkr --version       # prints: hawkr 1.3.0
 cargo install --path .              # optional: puts hawkr in ~/.cargo/bin
 ```
 
@@ -58,7 +58,7 @@ your machine and `SHA256SUMS` from the same release. Check only that
 archive, and fail if its name is missing from the checksum file:
 
 ```sh
-archive=hawkr-1.2.1-aarch64-apple-darwin.tar.gz   # replace with the file you downloaded
+archive=hawkr-1.3.0-aarch64-apple-darwin.tar.gz   # replace with the file you downloaded
 grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one
 test -s SHA256SUMS.one
 # Linux:
@@ -111,7 +111,7 @@ under `docs/`.
 and the `-e` option, and the old `func` spelling (write `function`).
 Nothing is deferred at present.
 
-**Status:** version 1.2.1 (tag `v1.2.1`), complete for its POSIX scope.
+**Status:** version 1.3.0, complete for its POSIX scope.
 `make check` passes every suite. [HANDOVER.md](HANDOVER.md) lists the exact
 figures. Independent challenge results are in [docs/TESTING.md](docs/TESTING.md).
 
