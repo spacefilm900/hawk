@@ -16,6 +16,14 @@ if [ ! -x "$hawkr" ]; then
 	exit 2
 fi
 
+uname -a
+if command -v sysctl >/dev/null; then
+	sysctl -n machdep.cpu.brand_string 2>/dev/null || true
+fi
+# A second pass, and on macOS a pass with the allocator scribbling freed
+# and fresh memory, so a stale-byte bug shows up as something other than
+# a leftover space.
+
 for engine in vm walk; do
 	fails=0
 	saved=0
@@ -50,6 +58,37 @@ PY
 	done
 	echo "$engine failures: $fails/$runs"
 done
+
+if [ "$(uname -s)" = Darwin ]; then
+	for engine in vm walk; do
+		fails=0
+		i=1
+		while [ "$i" -le 100 ]; do
+			out="/tmp/t.set0b.$engine.scribble"
+			if [ "$engine" = walk ]; then
+				MallocScribble=1 MallocPreScribble=1 HAWKR_VM=0 LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
+			else
+				MallocScribble=1 MallocPreScribble=1 LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
+			fi
+			if ! cmp -s "$out" "$expf"; then
+				fails=$((fails + 1))
+				if [ "$fails" -eq 1 ]; then
+					echo "SCRIBBLE FAIL $engine"
+					python3 - "$expf" "$out" <<'PY'
+import sys
+exp = open(sys.argv[1], "rb").read().splitlines()
+got = open(sys.argv[2], "rb").read().splitlines()
+for n, (a, b) in enumerate(zip(exp, got), 1):
+    if a != b:
+        print(f"line {n}: expected {a!r} got {b!r}")
+PY
+				fi
+			fi
+			i=$((i + 1))
+		done
+		echo "$engine scribble failures: $fails/100"
+	done
+fi
 
 python3 - "$hawkr" "$awkf" "$inpf" "$expf" <<'PY'
 import os, subprocess, pathlib, sys, tempfile
