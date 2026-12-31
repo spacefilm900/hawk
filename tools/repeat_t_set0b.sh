@@ -134,18 +134,32 @@ for engine, extra in (("vm", {}), ("walk", {"HAWKR_VM": "0"})):
     # Prefixes: does the mismatch need the records before the passwd lines?
     for n in (2, 50, 139, 140, 144, 147):
         prefix = b"\n".join(lines[:n]) + b"\n"
-        # Expected output is the first 3*n lines of the committed output,
-        # but only when the prefix ends on a record boundary, which it does.
         want = b"\n".join(expected.splitlines()[: n * 3]) + b"\n"
         bad = 0
         sample = None
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "prefix.in"
             path.write_bytes(prefix)
-            for _ in range(50):
+            for _ in range(200):
                 p = run([hawkr, "-f", awk, str(path)], None, env)
                 if p.stdout != want:
                     bad += 1
                     sample = p.stdout
-        print(f"prefix {engine} {n}: {bad}/50 sample={sample!r}")
+        print(f"prefix {engine} {n}: {bad}/200 sample={sample!r}")
+
+    # Same one-field record, but after 139 copies of the preceding line.
+    history = (lines[138] + b"\n") * 139 + lines[139] + b"\n"
+    bad = 0
+    sample = None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "history.in"
+        path.write_bytes(history)
+        for _ in range(200):
+            p = run([hawkr, "-f", awk, str(path)], None, env)
+            # 139 records print "sidor" three times, then three empty lines.
+            want = b"sidor\n" * (139 * 3) + b"\n\n\n"
+            if p.stdout != want:
+                bad += 1
+                sample = p.stdout[-20:]
+    print(f"history {engine}: {bad}/200 sample_tail={sample!r}")
 PY
