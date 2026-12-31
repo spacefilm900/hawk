@@ -226,6 +226,42 @@ jobs:
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 
+  slowdown:
+    name: slowdown alarm (base vs head)
+    # Compare this revision with its base on one runner.  GitHub machines
+    # are noisy, so the harness builds both binaries here, interleaves the
+    # runs, and uses the median of per-round ratios.  A first slow result
+    # is measured again before the job fails.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version; cargo --version
+          python3 --version
+      - name: Compare release timings with the base revision
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            # Pin the baseline to the SHA recorded on the PR event.  The
+            # target branch can move while this job is queued.
+            base="${{ github.event.pull_request.base.sha }}"
+            git fetch origin "$base"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            base=$(git rev-parse HEAD~1)
+          else
+            echo "no parent commit; skipping the slowdown check"
+            exit 0
+          fi
+          echo "base $base"
+          echo "head $(git rev-parse HEAD)"
+          python3 tools/slowdown.py --base-rev "$base" --runs 9
+
   challenge:
     name: Independent POSIX AWK Challenge v0.6
     if: github.event_name != 'schedule'
