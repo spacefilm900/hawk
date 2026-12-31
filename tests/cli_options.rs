@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -380,6 +381,60 @@ fn dump_bytecode_fallback_exits_2_with_the_stats_reason() {
     assert_eq!(
         e,
         "hawkr: no bytecode listing: this program uses a feature the bytecode engine does not handle (limit), so hawkr would run it on the older engine\n"
+    );
+}
+
+#[test]
+fn dump_bytecode_reader_going_away_exits_quietly() {
+    // A closed listing pipe should end like the rest of the CLI: SIGPIPE,
+    // with no panic message.
+    let mut child = hawkr()
+        .args([
+            "--dump-bytecode",
+            "BEGIN { x = 1 } { s += $1 } END { print s }",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(
+        out.status.signal(),
+        Some(13),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[test]
+fn dump_bytecode_preserves_regex_bytes() {
+    let path = temp_path("regex.awk");
+    let mut prog = b"/a".to_vec();
+    prog.push(0xff);
+    prog.extend_from_slice(b"b/ { print }\n");
+    fs::write(&path, &prog).unwrap();
+    let out = hawkr()
+        .args(["--dump-bytecode", "-f", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        listing.contains("\\xff"),
+        "regex byte was not preserved:\n{listing}"
+    );
+    assert!(
+        !listing.contains('\u{fffd}'),
+        "regex byte was replaced:\n{listing}"
     );
 }
 
