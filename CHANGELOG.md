@@ -8,8 +8,11 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
-These changes will be in the next release. Until then the version
-number stays at 1.2.1.
+## [1.3.0] - 2026-12-31
+
+The first release under the name hawkr. It adds a faster bytecode engine,
+non-greedy repetition, a full help page, a manual page and ready-made
+downloads, and fixes a macOS bug with empty lines.
 
 ### Added
 
@@ -139,7 +142,8 @@ with no third-party libraries.
   that picks the leftmost, longest match, as POSIX requires.
 - `printf` output checked against the C library's `printf`.
 
-[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/spacefilm900/hawkr/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/spacefilm900/hawkr/compare/v1.2...v1.2.1
 [1.2.0]: https://github.com/spacefilm900/hawkr/compare/v1.1...v1.2
 [1.1.0]: https://github.com/spacefilm900/hawkr/compare/v1.0...v1.1

@@ -118,7 +118,7 @@ fn help_and_version_do_not_run_a_program() {
     assert_eq!(rc, 0, "{e}");
     assert!(!o.is_empty());
     let (o, e, rc) = hawkr(&["-V"]);
-    assert_eq!((o.as_str(), e.as_str(), rc), ("hawkr 1.2.1\n", "", 0));
+    assert_eq!((o.as_str(), e.as_str(), rc), ("hawkr 1.3.0\n", "", 0));
 }
 
 #[test]
