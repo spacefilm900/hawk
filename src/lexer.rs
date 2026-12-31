@@ -398,17 +398,36 @@ pub fn tokenize(src: &[u8]) -> Result<Vec<Token>, Error> {
 
 /// `tokenize`, tagging every token with source-unit index `unit`.
 pub fn tokenize_unit(src: &[u8], unit: u32) -> Result<Vec<Token>, Error> {
+    tokenize_located(src).map_err(|(e, _)| e).map(|mut tokens| {
+        for t in &mut tokens {
+            t.unit = unit;
+        }
+        tokens
+    })
+}
+
+/// `tokenize`, and on failure the span of the byte where lexing stopped.
+pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source::Span)> {
     let mut lx = Lexer {
         src,
         pos: 0,
         line: 1,
         line_start: 0,
         col: 1,
-        unit,
+        unit: 0,
         tokens: Vec::new(),
     };
-    lx.run()?; // `?` returns early with the error if `run` failed.
-    Ok(lx.tokens)
+    match lx.run() {
+        Ok(()) => Ok(lx.tokens),
+        Err(error) => Err((
+            error,
+            crate::source::Span {
+                unit: 0,
+                line: lx.line,
+                column: lx.col,
+            },
+        )),
+    }
 }
 
 /// Operators, longest first so that `**=` wins over `**` and `*`.

@@ -42,6 +42,60 @@ pub struct ResolvedPos {
     pub line_text: Vec<u8>,
 }
 
+/// Spans of AST nodes, looked up by the node's address.
+///
+/// The expression and statement enums cannot grow a span field: existing
+/// tests build those nodes by hand and compare them.  The parser therefore
+/// records a span for each node it creates, and after the tree is finished
+/// this table maps each node's address to that span.  The addresses stay
+/// valid for as long as the `Program` is alive and is not moved out of.
+#[derive(Debug, Clone, Default)]
+pub struct SpanIndex {
+    exprs: std::collections::HashMap<usize, Span>,
+    stmts: std::collections::HashMap<usize, Span>,
+}
+
+impl SpanIndex {
+    pub fn insert_expr(&mut self, expr: &crate::ast::Expr, span: Span) {
+        self.exprs
+            .insert(expr as *const crate::ast::Expr as usize, span);
+    }
+
+    pub fn insert_stmt(&mut self, stmt: &crate::ast::Stmt, span: Span) {
+        self.stmts
+            .insert(stmt as *const crate::ast::Stmt as usize, span);
+    }
+
+    pub fn expr(&self, expr: &crate::ast::Expr) -> Option<Span> {
+        self.exprs
+            .get(&(expr as *const crate::ast::Expr as usize))
+            .copied()
+    }
+
+    pub fn stmt(&self, stmt: &crate::ast::Stmt) -> Option<Span> {
+        self.stmts
+            .get(&(stmt as *const crate::ast::Stmt as usize))
+            .copied()
+    }
+}
+
+impl PartialEq for SpanIndex {
+    fn eq(&self, other: &Self) -> bool {
+        // Two programs parsed from the same text have the same spans even
+        // though the node addresses differ.  Compare the collected spans
+        // in address order so equality stays deterministic.
+        fn sorted(map: &std::collections::HashMap<usize, Span>) -> Vec<(u32, u32, u32)> {
+            let mut items: Vec<(u32, u32, u32)> =
+                map.values().map(|s| (s.unit, s.line, s.column)).collect();
+            items.sort();
+            items
+        }
+        sorted(&self.exprs) == sorted(&other.exprs) && sorted(&self.stmts) == sorted(&other.stmts)
+    }
+}
+
+impl Eq for SpanIndex {}
+
 /// The program units, in command-line order, plus the joined line at
 /// which each unit starts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -285,6 +285,20 @@ pub struct Program {
     /// The program units and how joined lines map back to a `-f` file.
     /// Existing tests that build a `Program` by hand leave this empty.
     pub source: crate::source::SourceMap,
+    /// Source spans of expressions and statements, filled in by the parser.
+    pub spans: crate::source::SpanIndex,
+}
+
+impl Program {
+    /// The span of an expression that belongs to this program, if recorded.
+    pub fn expr_span(&self, expr: &Expr) -> Option<crate::source::Span> {
+        self.spans.expr(expr)
+    }
+
+    /// The span of a statement that belongs to this program, if recorded.
+    pub fn stmt_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
+        self.spans.stmt(stmt)
+    }
 }
 
 impl Program {
