@@ -1086,6 +1086,15 @@ class Gen:
             seed = self.pick(["1", "2", "7", "99"])
             prog = f"BEGIN {{ srand({seed}); print \"rand\", rand(), rand() }}\n" + prog
 
+        # RS and long-record branches can drop the file operands.  Keep the
+        # coverage marks only when those operands are still on the command line.
+        self.features.discard("argv-assign")
+        self.features.discard("argv-rewrite")
+        if "FS=:" in operands:
+            self.mark("argv-assign")
+        if "filea" in operands or "fileb" in operands:
+            self.mark("argv-rewrite")
+
         argv = args + [prog] + operands
         return prog, argv, files, stdin
 
