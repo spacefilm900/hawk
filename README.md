@@ -53,13 +53,21 @@ pick the file for your machine:
 | Linux, aarch64 | `hawkr-*-aarch64-unknown-linux-musl.tar.gz` |
 
 Each archive holds the `hawkr` binary, the manual page, `README.md`,
-`LICENSE` and `CHANGELOG.md`. Check the download against `SHA256SUMS`
-from the same release (`sha256sum -c SHA256SUMS` on Linux;
-`shasum -a 256 -c SHA256SUMS` on macOS), then:
+`LICENSE`, `MINRX-LICENSE` and `CHANGELOG.md`. Download the archive for
+your machine and `SHA256SUMS` from the same release. Check only that
+archive, and fail if its name is missing from the checksum file:
 
 ```sh
-tar xf hawkr-*-aarch64-apple-darwin.tar.gz
-./hawkr-*-aarch64-apple-darwin/hawkr --version
+archive=hawkr-1.2.1-aarch64-apple-darwin.tar.gz   # replace with the file you downloaded
+grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one
+test -s SHA256SUMS.one
+# Linux:
+sha256sum -c SHA256SUMS.one
+# macOS:
+shasum -a 256 -c SHA256SUMS.one
+tar xf "$archive"
+dir=${archive%.tar.gz}
+./"$dir"/hawkr --version
 ```
 
 On macOS, a binary downloaded with a web browser is marked as
@@ -83,11 +91,11 @@ input in). To keep a longer program in a file, use `-f`:
 echo 'one two three' | target/release/hawkr '{ print $2 }'   # prints: two
 printf '{ total += $1 } END { print total }\n' > sum.awk
 printf '3\n4\n' | target/release/hawkr -f sum.awk            # prints: 7
-hawkr --help
+target/release/hawkr --help
 ```
 
 The exit status is the value of `exit expr` (0 by default). It is 2 for
-syntax and runtime errors. `hawkr --help` lists the options, the
+syntax and runtime errors. `target/release/hawkr --help` lists the options, the
 `HAWKR_VM` and `HAWKR_VM_STATS` environment variables, and the exit
 statuses.
 
