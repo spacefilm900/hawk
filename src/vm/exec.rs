@@ -29,7 +29,7 @@ impl Runner {
 
     pub fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, chunk: &Chunk) -> R<()> {
         self.vm.reset_for_chunk();
-        self.vm.run(interp, compiled, &chunk.code)
+        self.vm.run(interp, compiled, chunk)
     }
 
     pub fn run_cond(
@@ -102,6 +102,10 @@ struct Vm {
     /// `RS` snapshots for file and command `getline`.  A nested
     /// `getline` pushes its own snapshot and pops it when it reads.
     rs_snap: Vec<Rc<[u8]>>,
+    /// Function and instruction that were running when the last dispatch
+    /// started.  Used only after an error, to look up a span.
+    fail_func: Option<usize>,
+    fail_pc: usize,
 }
 
 impl Vm {
@@ -138,7 +142,21 @@ impl Vm {
             fmt_text: Vec::new(),
             fmt_compiled: Rc::new(crate::format::CompiledFormat::default()),
             rs_snap: Vec::new(),
+            fail_func: None,
+            fail_pc: 0,
         }
+    }
+
+    fn fail_span(
+        &self,
+        compiled: &Compiled,
+        top_spans: &[Option<crate::source::Span>],
+    ) -> Option<crate::source::Span> {
+        let table = match self.fail_func {
+            Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+            None => top_spans,
+        };
+        table.get(self.fail_pc).copied().flatten()
     }
 
     fn reset_for_chunk(&mut self) {
@@ -154,8 +172,8 @@ impl Vm {
         self.rs_snap.clear();
     }
 
-    fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, top: &[Op]) -> R<()> {
-        self.run_depth(interp, compiled, top, 0)
+    fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, chunk: &Chunk) -> R<()> {
+        self.run_depth(interp, compiled, &chunk.code, &chunk.spans, 0)
     }
 
     /// Run `top` until it ends and the frame stack is back to `depth`.
@@ -166,6 +184,7 @@ impl Vm {
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
+        spans: &[Option<crate::source::Span>],
         depth: usize,
     ) -> R<()> {
         // A `next`, `exit`, or error can leave this slice while a
@@ -173,10 +192,18 @@ impl Vm {
         // this slice pushed, including frames from nested calls.
         let frame_base = interp.vm_frame_len();
         let rs_base = self.rs_snap.len();
-        let result = self.run_ops(interp, compiled, top, depth);
+        let saved_fail = (self.fail_func, self.fail_pc);
+        let result = self.run_ops(interp, compiled, top, spans, depth);
         if result.is_err() {
+            if interp.error_span.is_none() {
+                interp.error_span = self.fail_span(compiled, spans);
+            }
             interp.vm_unwind_frames(frame_base);
             self.rs_snap.truncate(rs_base);
+            // A nested printf/sprintf slice overwrites fail_pc; put the
+            // caller's instruction back so an outer lookup still works.
+            self.fail_func = saved_fail.0;
+            self.fail_pc = saved_fail.1;
         }
         result
     }
@@ -186,9 +213,11 @@ impl Vm {
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
+        top_spans: &[Option<crate::source::Span>],
         depth: usize,
     ) -> R<()> {
         let mut code = top;
+        let _ = top_spans;
         let mut pc = 0usize;
         let mut func_ix: Option<usize> = None;
         loop {
@@ -208,6 +237,8 @@ impl Vm {
                 continue;
             }
             let op = &code[pc];
+            self.fail_func = func_ix;
+            self.fail_pc = pc;
             pc += 1;
             match op {
                 Op::ConstNum(n) => self.stack.push(Value::Num(*n)),
@@ -821,7 +852,7 @@ impl Vm {
                     let depth = self.frames.len();
                     let convfmt = interp.vm_convfmt();
                     for part in parts {
-                        self.run_depth(interp, compiled, part, depth)?;
+                        self.run_depth(interp, compiled, part, &[], depth)?;
                         args.push(self.stack.pop().expect("sprintf arg"));
                     }
                     let out = interp.vm_sprintf_values(&args, &convfmt)?;
@@ -1115,6 +1146,7 @@ impl Vm {
             Some(i) => &compiled.functions[i].chunk.code,
             None => top,
         };
+        // Spans travel with the code slice; the caller restores them below.
         self.arrays.fill(None);
         self.stack.push(value);
     }
@@ -1271,7 +1303,7 @@ impl Vm {
         let depth = self.frames.len();
         // The walker snapshots CONVFMT before the format expression runs.
         let convfmt = interp.vm_convfmt();
-        self.run_depth(interp, compiled, &parts[0], depth)?;
+        self.run_depth(interp, compiled, &parts[0], &[], depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
         if self.fmt_text.as_slice() != fmt.as_ref() {
@@ -1296,7 +1328,7 @@ impl Vm {
                     {
                         Value::Num(interp.vm_field_num(*n as usize)?)
                     } else {
-                        self.run_depth(interp, compiled, part, depth)?;
+                        self.run_depth(interp, compiled, part, &[], depth)?;
                         self.stack.pop().expect("printf arg")
                     }
                 } else {
@@ -1307,7 +1339,7 @@ impl Vm {
             });
         formatted?;
         while next < parts.len() {
-            self.run_depth(interp, compiled, &parts[next], depth)?;
+            self.run_depth(interp, compiled, &parts[next], &[], depth)?;
             self.stack.pop();
             next += 1;
         }

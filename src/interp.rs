@@ -335,6 +335,9 @@ pub struct Interp<'p> {
     vm: Option<crate::vm::Compiled>,
     /// Set when a compiled function executes `return`.
     vm_return: Option<Value>,
+    /// Span of the runtime error that stopped the run, if one was recorded.
+    /// User-visible messages do not read this yet.
+    pub(crate) error_span: Option<crate::source::Span>,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -465,6 +468,7 @@ impl<'p> Interp<'p> {
             ptr_slot: FxMap::default(),
             vm: None,
             vm_return: None,
+            error_span: None,
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
@@ -1849,6 +1853,14 @@ impl<'p> Interp<'p> {
     /// unwinding of `next`, `nextfile` and `exit`.
     fn exec(&mut self, s: &'p Stmt) -> R<Flow> {
         self.check_stack()?;
+        let result = self.exec_inner(s);
+        if result.is_err() && self.error_span.is_none() {
+            self.error_span = self.prog.stmt_span(s);
+        }
+        result
+    }
+
+    fn exec_inner(&mut self, s: &'p Stmt) -> R<Flow> {
         match s {
             Stmt::Block(b) => return self.exec_block(b),
             Stmt::Expr(e) => {
@@ -2165,6 +2177,14 @@ impl<'p> Interp<'p> {
 
     pub fn eval(&mut self, e: &'p Expr) -> R<Value> {
         self.check_stack()?;
+        let result = self.eval_inner(e);
+        if result.is_err() && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn eval_inner(&mut self, e: &'p Expr) -> R<Value> {
         Ok(match e {
             Expr::Num(n) => Value::Num(*n),
             Expr::Str(s) => Value::str(s),
@@ -3777,6 +3797,32 @@ mod tests {
         assert_eq!(assignment_operand(b"=1"), None);
         assert_eq!(assignment_operand(b"a.txt"), None);
         assert_eq!(assignment_operand(b"./x=1"), None);
+    }
+
+    fn division_error_span(force_walk: bool) -> (String, Option<crate::source::Span>) {
+        let prog = crate::parser::parse(b"BEGIN { x = 1 / 0 }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        if force_walk {
+            interp.vm = None;
+        }
+        let err = interp.run().unwrap_err().to_string();
+        (err, interp.error_span)
+    }
+
+    #[test]
+    fn walker_runtime_division_carries_the_operator_span() {
+        let (err, span) = division_error_span(true);
+        assert_eq!(err, "division by zero");
+        let span = span.expect("walker span");
+        assert_eq!((span.line, span.column), (1, 15));
+    }
+
+    #[test]
+    fn vm_runtime_division_carries_the_operator_span() {
+        let (err, span) = division_error_span(false);
+        assert_eq!(err, "division by zero");
+        let span = span.expect("vm span");
+        assert_eq!((span.line, span.column), (1, 15));
     }
 
     #[test]
