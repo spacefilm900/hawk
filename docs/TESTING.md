@@ -89,7 +89,10 @@ It has these jobs:
   release build, the harness tests, `run_corpus.py` (bytecode engine and
   tree walker) and `regex_check.py`. These are the same steps as
   `tools/regress.sh`, apart from `ast_check.py`, which needs the pyawk
-  checkout. The job runs on Linux and on macOS.
+  checkout. The job runs on Linux and on macOS. On macOS, `cargo test`
+  sets `RUST_MIN_STACK=2097152` because spawned threads there default to
+  512 KiB, while the unit tests assume 2 MiB. Existing tests are not
+  changed.
 * `challenge`: checks out awk-posix-challenge at the v0.6 commit, builds
   hawkr, and runs the challenge runner. A portable-case failure fails the
   job.

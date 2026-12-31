@@ -58,6 +58,18 @@ jobs:
       - name: cargo clippy -D warnings
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
+        if: runner.os != 'macOS'
+        run: cargo test
+      - name: cargo test (macOS spawned-thread stacks)
+        # macOS gives threads that Rust spawns 512 KiB by default. Several
+        # unit tests, and the parser's unknown-stack budget, assume the
+        # 2 MiB that Linux gives those threads. Raise the default for this
+        # step so the same tests run. Existing tests are not edited. The
+        # hawkr binary itself runs on a large stack, so the corpus does not
+        # need this.
+        if: runner.os == 'macOS'
+        env:
+          RUST_MIN_STACK: "2097152"
         run: cargo test
       - name: Release build
         run: cargo build --release
