@@ -248,8 +248,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            git fetch origin "${{ github.base_ref }}"
-            base=$(git merge-base HEAD "origin/${{ github.base_ref }}")
+            # Pin the baseline to the SHA recorded on the PR event.  The
+            # target branch can move while this job is queued.
+            base="${{ github.event.pull_request.base.sha }}"
+            git fetch origin "$base"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             base=$(git rev-parse HEAD~1)
           else

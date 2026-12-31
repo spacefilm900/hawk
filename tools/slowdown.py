@@ -349,6 +349,15 @@ def main(argv=None):
     if opts.runs < 3:
         print("slowdown.py: --runs must be at least 3", file=sys.stderr)
         return 2
+    known = {row[0] for row in WORKLOADS}
+    unknown = [name for name in opts.only if name not in known]
+    if unknown:
+        print(
+            "slowdown.py: unknown workload name: " + ", ".join(unknown),
+            file=sys.stderr,
+        )
+        print("known names: " + ", ".join(row[0] for row in WORKLOADS), file=sys.stderr)
+        return 2
     work_root = None
     base = opts.base
     head = opts.head
