@@ -57,22 +57,103 @@ jobs:
         run: cargo fmt --check
       - name: cargo clippy -D warnings
         run: cargo clippy --all-targets -- -D warnings
+      - name: Measure spawned-thread stack
+        # Rust documents a 2 MiB default on every Tier-1 platform. Print the
+        # size this runner actually gives a spawned thread and the main thread.
+        run: |
+          cat > /tmp/hawkr-stacksize.rs <<'EOF'
+          use std::mem::MaybeUninit;
+          #[repr(C)]
+          struct PthreadAttr { data: [u8; 128] }
+          unsafe extern "C" {
+              fn pthread_self() -> usize;
+              fn pthread_attr_getstacksize(attr: *const PthreadAttr, size: *mut usize) -> i32;
+          }
+          #[cfg(target_os = "linux")]
+          unsafe extern "C" {
+              fn pthread_getattr_np(thread: usize, attr: *mut PthreadAttr) -> i32;
+              fn pthread_attr_destroy(attr: *mut PthreadAttr) -> i32;
+          }
+          #[cfg(target_os = "macos")]
+          unsafe extern "C" {
+              fn pthread_get_stacksize_np(thread: usize) -> usize;
+          }
+          fn current_stack() -> usize {
+              unsafe {
+                  #[cfg(target_os = "macos")]
+                  { pthread_get_stacksize_np(pthread_self()) }
+                  #[cfg(target_os = "linux")]
+                  {
+                      let mut attr = MaybeUninit::<PthreadAttr>::zeroed();
+                      assert_eq!(pthread_getattr_np(pthread_self(), attr.as_mut_ptr()), 0);
+                      let mut size = 0usize;
+                      assert_eq!(pthread_attr_getstacksize(attr.as_ptr(), &mut size), 0);
+                      pthread_attr_destroy(attr.as_mut_ptr());
+                      size
+                  }
+              }
+          }
+          fn main() {
+              println!("os={} arch={}", std::env::consts::OS, std::env::consts::ARCH);
+              println!("main_stack_bytes={}", current_stack());
+              std::thread::spawn(|| {
+                  println!("spawned_default_stack_bytes={}", current_stack());
+              }).join().unwrap();
+          }
+          EOF
+          rustc /tmp/hawkr-stacksize.rs -o /tmp/hawkr-stacksize
+          /tmp/hawkr-stacksize
+      - name: Isolate the deep default-thread unit test
+        # The first macOS cargo test aborted in lib unit tests. Run the
+        # suspect by itself so a later crash names the test. Existing tests
+        # are not edited.
+        run: cargo test --lib -- --exact parser::tests::chains_fit_the_stack_of_a_default_thread --nocapture
       - name: cargo test
-        if: runner.os != 'macOS'
-        run: cargo test
-      - name: cargo test (macOS spawned-thread stacks)
-        # macOS gives threads that Rust spawns 512 KiB by default. Several
-        # unit tests, and the parser's unknown-stack budget, assume the
-        # 2 MiB that Linux gives those threads. Raise the default for this
-        # step so the same tests run. Existing tests are not edited. The
-        # hawkr binary itself runs on a large stack, so the corpus does not
-        # need this.
-        if: runner.os == 'macOS'
-        env:
-          RUST_MIN_STACK: "2097152"
-        run: cargo test
+        run: cargo test -- --test-threads=1
       - name: Release build
         run: cargo build --release
+      - name: Deep legal programs on the release binary
+        # End-user safety: nested parentheses, long chains, and recursion
+        # on both engines. A crash (status >= 128) fails the job. An error
+        # such as "nested too deeply" is acceptable at the documented limit.
+        run: |
+          set -euo pipefail
+          hawkr="$PWD/target/release/hawkr"
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('/tmp/p5020.awk').write_text('BEGIN { print ' + '('*5020 + '1' + ')'*5020 + ' }\n')
+          Path('/tmp/p5025.awk').write_text('BEGIN { print ' + '('*5025 + '1' + ')'*5025 + ' }\n')
+          Path('/tmp/c20000.awk').write_text('BEGIN { print 1' + '+1'*20000 + ' }\n')
+          Path('/tmp/r100000.awk').write_text('function f(n) { return n <= 0 ? 0 : 1 + f(n-1) } BEGIN { print f(100000) }\n')
+          Path('/tmp/r299000.awk').write_text('function f(n) { return n <= 0 ? 0 : 1 + f(n-1) } BEGIN { print f(299000) }\n')
+          Path('/tmp/r300000.awk').write_text('function f(n) { return n <= 0 ? 0 : 1 + f(n-1) } BEGIN { print f(300000) }\n')
+          PY
+          probe() {
+            local label=$1; shift
+            set +e
+            out=$("$@" 2>/tmp/hawkr-probe.err)
+            rc=$?
+            set -e
+            err=$(tr '\n' ' ' </tmp/hawkr-probe.err)
+            echo "$label rc=$rc stdout=$out stderr=$err"
+            if [[ $rc -ge 128 ]]; then
+              echo "crash: $label" >&2
+              exit 1
+            fi
+          }
+          probe vm_p5020 "$hawkr" -f /tmp/p5020.awk
+          probe walk_p5020 env HAWKR_VM=0 "$hawkr" -f /tmp/p5020.awk
+          probe vm_p5025 "$hawkr" -f /tmp/p5025.awk
+          probe walk_p5025 env HAWKR_VM=0 "$hawkr" -f /tmp/p5025.awk
+          probe vm_c20000 "$hawkr" -f /tmp/c20000.awk
+          probe walk_c20000 env HAWKR_VM=0 "$hawkr" -f /tmp/c20000.awk
+          probe vm_r100000 "$hawkr" -f /tmp/r100000.awk
+          probe walk_r100000 env HAWKR_VM=0 "$hawkr" -f /tmp/r100000.awk
+          probe vm_r299000 "$hawkr" -f /tmp/r299000.awk
+          probe walk_r299000 env HAWKR_VM=0 "$hawkr" -f /tmp/r299000.awk
+          probe vm_r300000 "$hawkr" -f /tmp/r300000.awk
+          probe walk_r300000 env HAWKR_VM=0 "$hawkr" -f /tmp/r300000.awk
+
       - name: Harness unit tests
         run: python3 tools/test_tools.py
       - name: Corpus (golden + imported onetrue/gawk suites)
