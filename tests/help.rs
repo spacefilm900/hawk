@@ -86,3 +86,14 @@ fn help_after_end_of_options_is_a_program() {
     let (o, e, rc) = hawkr(&["--", ""]);
     assert_eq!((o.as_str(), e.as_str(), rc), ("", "", 0));
 }
+
+#[test]
+fn help_token_after_double_dash_is_not_help() {
+    // `--help` after `--` is the program, not a request for help.
+    let (o, e, rc) = hawkr(&["--", "--help"]);
+    assert!(
+        !o.contains("hawkr: Haviland Awk"),
+        "help printed after --: {o}"
+    );
+    assert_eq!(rc, 0, "stderr {e}");
+}
