@@ -98,27 +98,26 @@ fn localize_syntax(error: Error, map: &SourceMap, parser: &Parser) -> Error {
             first.line, first.column
         );
     }
-    if msg.starts_with("the program ended before the '{'")
-        || msg.starts_with("expected '}' to close the '{'")
+    if (msg.starts_with("the program ended before the '{'")
+        || msg.starts_with("expected '}' to close the '{'"))
+        && let Some(open) = parser.open_braces.last().copied()
     {
-        if let Some(open) = parser.open_braces.last().copied() {
-            let pos = map.resolve(open);
-            msg = if msg.starts_with("the program ended") {
-                format!(
-                    "the program ended before the '{{' on line {}, column {} was closed",
-                    pos.line, pos.column
-                )
-            } else {
-                let found = msg
-                    .rsplit_once("but found ")
-                    .map(|(_, f)| f.to_string())
-                    .unwrap_or_default();
-                format!(
-                    "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
-                    pos.line, pos.column
-                )
-            };
-        }
+        let pos = map.resolve(open);
+        msg = if msg.starts_with("the program ended") {
+            format!(
+                "the program ended before the '{{' on line {}, column {} was closed",
+                pos.line, pos.column
+            )
+        } else {
+            let found = msg
+                .rsplit_once("but found ")
+                .map(|(_, f)| f.to_string())
+                .unwrap_or_default();
+            format!(
+                "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
+                pos.line, pos.column
+            )
+        };
     }
     Error::Syntax { msg, line }
 }
@@ -2795,7 +2794,7 @@ mod tests {
         // POSIX leaves `next` in BEGIN/END undefined; mawk and gawk reject
         // it while parsing (onetrue-awk only when it runs), so the program
         // never starts, even where the `next` could never run.
-        for (src, which) in [
+        for (src, _which) in [
             ("BEGIN { next }", "BEGIN"),
             ("END { next }", "END"),
             ("BEGIN { if (0) next }", "BEGIN"),

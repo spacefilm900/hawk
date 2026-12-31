@@ -214,6 +214,7 @@ impl Vm {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_ops(
         &mut self,
         interp: &mut Interp<'_>,
