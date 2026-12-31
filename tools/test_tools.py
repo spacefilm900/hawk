@@ -193,6 +193,52 @@ class SlowdownCompare(unittest.TestCase):
         self.assertNotIn(">= 1.300", verdict.detail)
 
 
+class VmFuzzCoverage(unittest.TestCase):
+    """The engine cross-check must exercise the areas the audit listed."""
+
+    def test_required_features_are_named(self):
+        import vm_fuzz
+
+        for name in (
+            "cli-v",
+            "cli-F",
+            "argv-rewrite",
+            "argv-assign",
+            "rs-regex",
+            "rs-paragraph",
+            "long-record",
+            "deep-recursion",
+            "rand",
+        ):
+            self.assertIn(name, vm_fuzz.REQUIRED_FEATURES)
+
+    def test_close_order_same_path_is_a_documented_non_goal(self):
+        import vm_fuzz
+
+        self.assertIn("close order", vm_fuzz.__doc__.lower())
+        self.assertIn("non-goal", vm_fuzz.__doc__.lower())
+
+    def test_feature_marks_match_the_final_operands(self):
+        # A later RS or long-record branch can drop file operands.  The
+        # coverage marks must follow the command line that actually runs.
+        import random
+        import vm_fuzz
+
+        rng = random.Random(1)
+        saw_assign = False
+        saw_rewrite = False
+        for _ in range(400):
+            gen = vm_fuzz.Gen(rng, False)
+            _prog, argv, _files, _stdin = gen.invocation(False)
+            if "argv-assign" in gen.features:
+                saw_assign = True
+                self.assertIn("FS=:", argv)
+            if "argv-rewrite" in gen.features:
+                saw_rewrite = True
+                self.assertTrue("filea" in argv or "fileb" in argv)
+        self.assertTrue(saw_assign, "seed 1 never produced argv-assign")
+        self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
+
+
 if __name__ == "__main__":
     unittest.main()
-

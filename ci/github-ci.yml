@@ -262,6 +262,30 @@ jobs:
           echo "head $(git rev-parse HEAD)"
           python3 tools/slowdown.py --base-rev "$base" --runs 9
 
+  vm-fuzz:
+    name: VM fuzzer (walker vs bytecode)
+    # A bounded cross-check of the two engines.  The seed changes with the
+    # run id and is printed so a failure can be reproduced.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version; cargo --version
+          python3 --version
+      - name: Release build
+        run: cargo build --release
+      - name: Fuzz walker against bytecode
+        run: |
+          set -euo pipefail
+          seed=$(( ${GITHUB_RUN_ID:-1} + ${GITHUB_RUN_ATTEMPT:-1} * 1000003 ))
+          echo "vm_fuzz seed=${seed}"
+          python3 tools/vm_fuzz.py --count 2500 --seed "$seed" --require-vm --require-features
+
+
   challenge:
     name: Independent POSIX AWK Challenge v0.6
     if: github.event_name != 'schedule'

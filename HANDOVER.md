@@ -71,6 +71,7 @@ set, the new name wins. Earlier releases keep the name hawk.
 | `tools/regress.sh` | Full local regression; stops on the first failure |
 | `tools/check.sh` | The same suites, with a pass/fail summary for every suite |
 | `tools/run_corpus.py`, `tools/regex_check.py` | Corpus and regex runners |
+| `tools/vm_fuzz.py` | compare the tree walker and the bytecode engine |
 | `tools/slowdown.py` | compare two hawkr builds; CI fails a confirmed slowdown |
 | `tools/ast_check.py` | Parser parity with pyawk, when `../pyawk` is present |
 | `tools/differential.py` | Slow live comparison with reference awks (CI's separate job) |
@@ -106,7 +107,7 @@ for regenerating tables.
 make check                     # the single command: every suite, then a summary
 python3 tools/speed.py --runs 9   # timings against gawk 5.3.2 and hawk 08ccc6e
 python3 tools/slowdown.py --base-rev origin/enhancements   # fail if this tree is slower
-python3 tools/vm_fuzz.py --count 5000 --require-vm  # walker and VM on random programs
+python3 tools/vm_fuzz.py --count 5000 --require-vm --require-features  # walker and VM on random programs
 make challenge                 # Independent POSIX AWK Challenge v0.6
 tools/check.sh                 # the same, invoked directly
 tools/regress.sh               # the same suites; stops on the first failure
@@ -184,6 +185,8 @@ regression.
   It runs on Linux and on macOS. The `slowdown` job builds the base
   revision and this revision on one Linux runner and fails if
   `tools/slowdown.py` confirms that this revision is slower. The
+  `vm-fuzz` job builds hawkr and runs `tools/vm_fuzz.py` with a seed
+  printed in the log. The
   `challenge` job checks out awk-posix-challenge at tag v0.6 and runs
   that project's runner; a portable-case failure fails the job. The
   `differential` job installs reference awks and runs
