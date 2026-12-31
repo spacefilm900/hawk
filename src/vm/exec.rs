@@ -855,8 +855,12 @@ impl Vm {
                     }
                     if let Some(fmt) = args.first() {
                         let fmt = interp.vm_to_str(fmt);
-                        let compiled_fmt = crate::format::compile_format(&fmt);
-                        let needed = crate::format::values_needed(&compiled_fmt);
+                        if self.fmt_text.as_slice() != fmt.as_ref() {
+                            self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
+                            self.fmt_text.clear();
+                            self.fmt_text.extend_from_slice(&fmt);
+                        }
+                        let needed = crate::format::values_needed(&self.fmt_compiled);
                         let given = args.len().saturating_sub(1);
                         if needed > given {
                             let span = interp.io_span.or_else(|| {
@@ -1341,7 +1345,12 @@ impl Vm {
         self.run_depth(interp, compiled, &parts[0].code, &parts[0].spans, depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
-        let needed = crate::format::values_needed(&crate::format::compile_format(&fmt));
+        if self.fmt_text.as_slice() != fmt.as_ref() {
+            self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
+            self.fmt_text.clear();
+            self.fmt_text.extend_from_slice(&fmt);
+        }
+        let needed = crate::format::values_needed(&self.fmt_compiled);
         let given = parts.len().saturating_sub(1);
         if needed > given {
             let span = interp.io_span.or_else(|| {
@@ -1350,11 +1359,6 @@ impl Vm {
                     .and_then(|p| p.spans.iter().flatten().next().copied())
             });
             interp.warn_too_few(span, needed, given, false);
-        }
-        if self.fmt_text.as_slice() != fmt.as_ref() {
-            self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
-            self.fmt_text.clear();
-            self.fmt_text.extend_from_slice(&fmt);
         }
         let mut out = std::mem::take(&mut self.print_line);
         out.clear();
