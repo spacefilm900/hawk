@@ -66,5 +66,179 @@ class HawkrEnvAlias(unittest.TestCase):
         self.assertEqual(corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"), "/old")
 
 
+class SlowdownCompare(unittest.TestCase):
+    """The slowdown alarm compares paired times, not two separate averages."""
+
+    def setUp(self):
+        import slowdown  # noqa: E402  (tools/ is already on sys.path)
+
+        self.slowdown = slowdown
+
+    def test_paired_ratio_ignores_a_shared_slow_round(self):
+        # Both binaries were slow on round 2, as a noisy runner would do.
+        # The paired median stays near 1, so this is not a slowdown.
+        base = [1.00, 1.80, 1.02, 0.99, 1.01]
+        head = [1.01, 1.82, 1.00, 1.00, 1.02]
+        ratio = self.slowdown.paired_ratio(base, head)
+        self.assertLess(ratio, 1.05)
+
+    def test_paired_ratio_sees_a_real_slowdown(self):
+        base = [1.00, 1.02, 0.99, 1.01, 1.00]
+        head = [1.30, 1.33, 1.28, 1.31, 1.29]
+        ratio = self.slowdown.paired_ratio(base, head)
+        self.assertGreater(ratio, 1.25)
+
+    def test_short_workloads_are_not_judged(self):
+        # A 10 ms program can look 50% slower from timer noise alone.
+        verdict = self.slowdown.judge_workload(
+            "tiny",
+            base_times=[0.010, 0.011, 0.010, 0.010, 0.011],
+            head_times=[0.016, 0.015, 0.016, 0.015, 0.016],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "skip")
+
+    def test_clear_slowdown_is_flagged(self):
+        verdict = self.slowdown.judge_workload(
+            "arith",
+            base_times=[0.40, 0.41, 0.39, 0.40, 0.40],
+            head_times=[0.56, 0.57, 0.55, 0.56, 0.56],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+
+    def test_small_relative_change_is_ok(self):
+        verdict = self.slowdown.judge_workload(
+            "arith",
+            base_times=[0.40, 0.41, 0.39, 0.40, 0.40],
+            head_times=[0.42, 0.43, 0.41, 0.42, 0.42],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "ok")
+
+    def test_workload_names_cover_speed_and_bench(self):
+        names = {row[0] for row in self.slowdown.WORKLOADS}
+        for needed in (
+            "arithmetic",
+            "function calls",
+            "real calls",
+            "field sum",
+            "regex filter",
+            "gsub",
+            "regex FS + arrays",
+            "printf",
+        ):
+            self.assertIn(needed, names)
+
+    def test_unknown_only_name_is_rejected(self):
+        # A mistyped --only must not report success without measuring.
+        rc = self.slowdown.main(
+            ["--base", "/no/such/hawkr", "--head", "/no/such/hawkr", "--only", "arithmatic"]
+        )
+        self.assertEqual(rc, 2)
+
+    def test_ci_pins_the_pull_request_base_sha(self):
+        root = Path(__file__).resolve().parent.parent
+        for rel in (".github/workflows/ci.yml", "ci/github-ci.yml"):
+            text = (root / rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "github.event.pull_request.base.sha",
+                text,
+                f"{rel} should compare against the PR event base SHA",
+            )
+
+    def test_file_inputs_are_long_enough_for_github_runners(self):
+        # The short GitHub file workloads were 0.07-0.13 s.  Scale them so
+        # a 20% slowdown is at least 0.06 s, above the 0.03 s noise guard.
+        self.assertGreaterEqual(self.slowdown.LARGE_LINES, 4_000_000)
+        self.assertGreaterEqual(self.slowdown.PRINTF_LINES, 800_000)
+
+    def test_effective_threshold_is_twenty_percent_on_a_third_second_run(self):
+        needed = self.slowdown.effective_ratio_threshold(0.30)
+        self.assertAlmostEqual(needed, 1.20)
+
+    def test_twenty_percent_slowdown_on_a_third_second_run_is_flagged(self):
+        verdict = self.slowdown.judge_workload(
+            "field sum",
+            base_times=[0.30, 0.30, 0.31, 0.30, 0.30],
+            head_times=[0.36, 0.36, 0.37, 0.36, 0.36],
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+
+    def test_slow_report_names_the_ratio_bar_and_the_delta_floor(self):
+        # Paired ratio 1.20 and median delta 0.04 s: the decision is slow.
+        # The report must not claim the ratio reached 1.30, which is what
+        # 0.03 s / 0.10 s would require if the floor were a ratio cutoff.
+        verdict = self.slowdown.judge_workload(
+            "short",
+            base_times=[0.05, 0.10, 0.10, 0.20, 0.20],
+            head_times=[0.06, 0.12, 0.14, 0.24, 0.24],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertAlmostEqual(verdict.ratio, 1.20)
+        self.assertIn("1.200", verdict.detail)
+        self.assertIn("0.030", verdict.detail)
+        self.assertNotIn("1.300", verdict.detail)
+        self.assertNotIn(">= 1.300", verdict.detail)
+
+
+class VmFuzzCoverage(unittest.TestCase):
+    """The engine cross-check must exercise the areas the audit listed."""
+
+    def test_required_features_are_named(self):
+        import vm_fuzz
+
+        for name in (
+            "cli-v",
+            "cli-F",
+            "argv-rewrite",
+            "argv-assign",
+            "rs-regex",
+            "rs-paragraph",
+            "long-record",
+            "deep-recursion",
+            "rand",
+        ):
+            self.assertIn(name, vm_fuzz.REQUIRED_FEATURES)
+
+    def test_close_order_same_path_is_a_documented_non_goal(self):
+        import vm_fuzz
+
+        self.assertIn("close order", vm_fuzz.__doc__.lower())
+        self.assertIn("non-goal", vm_fuzz.__doc__.lower())
+
+    def test_feature_marks_match_the_final_operands(self):
+        # A later RS or long-record branch can drop file operands.  The
+        # coverage marks must follow the command line that actually runs.
+        import random
+        import vm_fuzz
+
+        rng = random.Random(1)
+        saw_assign = False
+        saw_rewrite = False
+        for _ in range(400):
+            gen = vm_fuzz.Gen(rng, False)
+            _prog, argv, _files, _stdin = gen.invocation(False)
+            if "argv-assign" in gen.features:
+                saw_assign = True
+                self.assertIn("FS=:", argv)
+            if "argv-rewrite" in gen.features:
+                saw_rewrite = True
+                self.assertTrue("filea" in argv or "fileb" in argv)
+        self.assertTrue(saw_assign, "seed 1 never produced argv-assign")
+        self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
+
+
 if __name__ == "__main__":
     unittest.main()
