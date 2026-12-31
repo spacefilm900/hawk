@@ -960,6 +960,10 @@ impl<'a> Compiler<'a> {
                 self.store_elem_keep(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
@@ -968,6 +972,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the field.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1056,12 +1062,17 @@ impl<'a> Compiler<'a> {
                 self.store_elem(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
