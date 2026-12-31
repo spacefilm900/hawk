@@ -42,7 +42,7 @@ pyawk's scope. Gawk-only extensions such as `gensub()`,
 `BEGINFILE`/`ENDFILE`, `IGNORECASE` and the time functions are out of
 scope unless the owner asks for them as opt-in additions.
 
-The current version on the `enhancements` branch is 1.3.0.
+The current version on the `enhancements` branch is 1.4.0.
 
 On 31 December 2026 the owner approved renaming the project from hawk
 to hawkr, because other AWK tools are called hawk. Living documentation,
@@ -297,7 +297,7 @@ the hawkr tree.
 * CodeRabbit's last review on PR #2 covered commit `d24f8d1`; the
   later commits (licence notices, CI, this guide and the path clean-up)
   were not reviewed by it.
-* `PLAN.md` ends at the v1.1 port. The branch has since reached v1.3.0
+* `PLAN.md` ends at the v1.1 port. The branch has since reached v1.4.0
   (performance work, CI, `FILENAME`, licence notices). Treat DESIGN.md
   and this file as more current than the later pages of PLAN.md.
 

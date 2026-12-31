@@ -8,6 +8,12 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-31
+
+Two new command-line options: `--unbuffered`, for passing output straight
+to another program, and `--dump-bytecode`, for seeing how hawkr will run a
+program. There are also stronger automatic checks on speed and correctness.
+
 ### Added
 
 - `--unbuffered`, which sends output on as soon as it is written: standard
@@ -158,7 +164,8 @@ with no third-party libraries.
   that picks the leftmost, longest match, as POSIX requires.
 - `printf` output checked against the C library's `printf`.
 
-[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/spacefilm900/hawkr/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/spacefilm900/hawkr/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/spacefilm900/hawkr/compare/v1.2...v1.2.1
 [1.2.0]: https://github.com/spacefilm900/hawkr/compare/v1.1...v1.2
