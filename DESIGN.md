@@ -58,7 +58,7 @@ ordinary code: it reads a record, then runs the compiled action.
 ## Pipeline
 
 ```text
-source bytes --lexer.rs--> Vec<Token> --parser.rs--> ast.rs --interp.rs--> output
+source bytes --lexer.rs--> Vec<Token> --parser.rs--> ast.rs --vm.rs (or interp.rs)--> output
                                        value.rs, format.rs, array.rs, input.rs, io.rs, rand.rs, regex/
 ```
 
@@ -73,7 +73,8 @@ source bytes --lexer.rs--> Vec<Token> --parser.rs--> ast.rs --interp.rs--> outpu
 | `value.rs` | `Value` (number / string / strnum / uninit), conversions, comparison | 3 |
 | `format.rs` | `printf` formatting; checked against the C library (a 17,939-case table) | 3 / 5 |
 | `array.rs` | AWK arrays: insertion-ordered hash maps | 3 |
-| `interp.rs` | the tree-walking interpreter: variables, expressions, statements, functions, main loop, records and fields, builtins | 3–7 |
+| `interp.rs` | the tree-walking interpreter, used as the fallback and with `HAWKR_VM=0`: variables, expressions, statements, functions, main loop, records and fields, builtins | 3–7 |
+| `vm.rs`, `vm/` | the default bytecode engine: compile the tree, then run the instructions | later |
 | `input.rs` | record reading for every kind of `RS` | 4 |
 | `io.rs` | output redirections, pipes, `getline` sources, `close`, `system` | 3 / 7 |
 | `rand.rs` | `rand`/`srand`: CPython's Mersenne Twister, so numbers match pyawk | 7 |

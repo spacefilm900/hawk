@@ -31,8 +31,10 @@ not ship with hawkr.
 
 Programs and data are handled as bytes, so input that is not valid UTF-8
 passes through unchanged. In a UTF-8 locale, string functions, `printf`
-and regexes count characters, as in pyawk. The interpreter walks the
-syntax tree directly (pyawk compiles the tree to closures).
+and regexes count characters, as in pyawk. By default hawkr compiles the
+syntax tree to bytecode and runs that; the tree walker in `interp.rs` is
+the fallback, and `HAWKR_VM=0` selects it on purpose. pyawk compiles the
+tree to closures.
 
 The target is POSIX.1-2024 AWK (IEEE Std 1003.1-2024), including
 `nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`), matching
@@ -60,7 +62,7 @@ set, the new name wins. Earlier releases keep the name hawk.
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
-| `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs` | End-to-end tests of the `hawkr` binary |
+| `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs`, `tests/help.rs` | End-to-end tests of the `hawkr` binary |
 | `tests/corpus/golden/` | Golden corpus copied from pyawk (154 cases; see below) |
 | `tests/corpus/gawk/`, `tests/corpus/onetrue/` | Imported suites, with licence notices in those folders |
 | `tests/corpus/regex_differential.json` | Recorded C-locale regex majority answers (a hard gate) |
@@ -72,7 +74,10 @@ set, the new name wins. Earlier releases keep the name hawk.
 | `tools/ast_check.py` | Parser parity with pyawk, when `../pyawk` is present |
 | `tools/differential.py` | Slow live comparison with reference awks (CI's separate job) |
 | `ci/github-ci.yml` | Canonical GitHub Actions workflow (copied to `.github/workflows/ci.yml`) |
-| `docs/` | Copies of pyawk's DESIGN notes at v1.0 and v1.1, for reference |
+| `.github/workflows/release.yml` | Builds download archives on a `v*` tag; `workflow_dispatch` is a dry run |
+| `man/hawkr.1` | Manual page |
+| `CHANGELOG.md` | Notable changes by version (Keep a Changelog) |
+| `docs/` | Copies of pyawk's DESIGN notes at v1.0 and v1.1, plus `docs/TESTING.md` |
 | `DESIGN.md`, `PLAN.md` | Architecture, and the staged port plan |
 | `LICENSE` | MIT licence, copyright Keith Haviland |
 
@@ -100,6 +105,7 @@ for regenerating tables.
 make check                     # the single command: every suite, then a summary
 python3 tools/speed.py --runs 9   # timings against gawk 5.3.2 and hawk 08ccc6e
 python3 tools/vm_fuzz.py --count 5000 --require-vm  # walker and VM on random programs
+make challenge                 # Independent POSIX AWK Challenge v0.6
 tools/check.sh                 # the same, invoked directly
 tools/regress.sh               # the same suites; stops on the first failure
 cargo test                     # Rust unit and integration tests only
@@ -173,9 +179,15 @@ regression.
   `-D warnings`, `cargo test`, the release build, the harness tests,
   `run_corpus.py` and `regex_check.py` (the same steps as
   `tools/regress.sh`, apart from `ast_check.py`, which needs pyawk).
-  The `differential` job installs reference awks and runs
-  `tools/differential.py`. The workflow uses no third-party crates and
-  no secrets.
+  It runs on Linux and on macOS. The `challenge` job checks out
+  awk-posix-challenge at tag v0.6 and runs that project's runner; a
+  portable-case failure fails the job. The `differential` job installs
+  reference awks and runs `tools/differential.py`. The workflow uses no
+  third-party crates and no secrets.
+* **Release archives.** `.github/workflows/release.yml` builds macOS and
+  Linux downloads when a `v*` tag is pushed. Do not push a tag yourself.
+  `workflow_dispatch` on that workflow is a dry run: it uploads workflow
+  artifacts and publishes nothing.
 
 ## Standing rules
 
@@ -197,6 +209,22 @@ These come from the owner (Keith Haviland) and apply to every change:
    tie-break.
 7. **No third-party crates.** hawkr must keep an empty `[dependencies]`
    and `[dev-dependencies]`.
+
+## Code style
+
+These are the written rules. They are not extra CI gates.
+
+* **Comments.** Moderately generous, aimed at a bright reader who does
+  not know Rust well. Say what a part does and why. Explain a
+  non-obvious Rust idiom. Do not comment every line.
+* **Formatting and lints.** `cargo fmt` (default rustfmt) and
+  `cargo clippy --all-targets -- -D warnings`. CI also sets
+  `RUSTFLAGS=-D warnings`. Do not add pedantic or nursery clippy groups,
+  a complexity limit, or a missing-docs lint, unless the owner asks.
+* **No crates, no `unsafe`.** `[dependencies]` and `[dev-dependencies]`
+  stay empty. Production code does not add `unsafe`. The existing
+  SIGPIPE path in `src/cli.rs` is the documented exception: two C
+  library calls, wrapped in a safety comment.
 
 ## Licences
 
@@ -225,8 +253,9 @@ the hawkr tree.
   a checkout at `../pyawk`.
 * **[spacefilm900/awk-posix-challenge](https://github.com/spacefilm900/awk-posix-challenge)**
   — an independent POSIX AWK challenge (v0.6 is the final tagged
-  corpus). Run it with `python3 tools/runner.py --cmd /path/to/hawkr`.
-  Observational cases (including those that cite Austin Group
+  corpus). Run it with `make challenge`, or
+  `python3 tools/runner.py --cmd /path/to/hawkr` in a checkout of that
+  repository. Observational cases (including those that cite Austin Group
   interpretation #1198) are not POSIX failures. Do not edit the case
   files.
 * **[spacefilm900/awk-volume-tests](https://github.com/spacefilm900/awk-volume-tests)**

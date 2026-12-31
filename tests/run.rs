@@ -759,6 +759,29 @@ fn multi_subscript_read_joins_with_subsep() {
     );
 }
 
+#[test]
+fn assigning_an_empty_field_to_the_record_clears_what_print_writes() {
+    // `$2 = $1` on an empty record rebuilds $0 to OFS, a single space.
+    // `$0 = $2` must then make both $0 and the printed record empty.
+    // print writes the record buffer, so a stale space would show up here
+    // even when $0 itself looks empty.
+    let prog = r#"{ $0 = ""; $1 = ""; $2 = $1; $0 = $2; print; print length($0) }"#;
+    assert_eq!(out(&[prog], "x\n"), "\n0\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
+        .env("LC_ALL", "C")
+        .env("HAWKR_VM", "0")
+        .arg(prog)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("hawkr runs");
+    child.stdin.take().unwrap().write_all(b"x\n").unwrap();
+    let walked = child.wait_with_output().unwrap();
+    assert_eq!(walked.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&walked.stdout), "\n0\n");
+}
+
 /// A directory operand cannot be opened: the same message as a missing
 /// file, exit 2 (pyawk, mawk, gawk; onetrue skips it).
 #[test]

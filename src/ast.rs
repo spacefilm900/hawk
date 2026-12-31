@@ -1,5 +1,8 @@
 //! The abstract syntax tree: the program's structure with the punctuation
-//! removed.  The parser builds it; later phases compile it into closures.
+//! removed.  The parser builds it.  The bytecode compiler in `vm.rs`
+//! translates it into instructions; if a construct is outside that
+//! compiled language, the tree walker in `interp.rs` runs the tree
+//! instead.
 //!
 //! For example `print $1 + 2` becomes
 //! `Print { args: [Binary(Add, Field(Num(1)), Num(2))], .. }`.

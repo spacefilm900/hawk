@@ -1,0 +1,227 @@
+.TH HAWKR 1 "December 31, 2026" "hawkr 1.2.1" "User Commands"
+.SH NAME
+hawkr \- Haviland Awk, a POSIX AWK interpreter
+.SH SYNOPSIS
+.B hawkr
+.RB [ \-F
+.IR fs ]
+\&.\|.\|.
+.RB [ \-v
+.IR var = value ]
+\&.\|.\|.
+.RB [ \-\- ]
+.RI ( \(aqprog\(aq
+|
+.B \-f
+.IR progfile \&\|.\|.\|.)
+.RI [ file
+\&.\|.\|.]
+.br
+.B hawkr \-h
+|
+.B \-\-help
+.br
+.B hawkr \-V
+|
+.B \-\-version
+.SH DESCRIPTION
+.B hawkr
+is a POSIX AWK interpreter.
+It reads programs and data as bytes, so input that is not valid UTF-8
+passes through unchanged.
+In a UTF-8 locale
+.RB ( LC_ALL ,
+.B LC_CTYPE
+or
+.B LANG
+naming UTF-8), string functions,
+.BR printf
+and regular expressions count characters instead.
+.PP
+Options come first.
+Unless
+.B \-f
+names a program file, the first argument after the options is the AWK
+program itself, given as a single argument, usually in single quotes,
+for example
+.BR "\(aq{ print $1 }\(aq" .
+Any later arguments are input files, or assignments written
+.IR name = value ,
+such as
+.BR FS=: .
+An assignment takes effect when
+.B hawkr
+reaches it in the list, just before the next file is read, or before
+.B END
+if no file follows.
+Unlike
+.BR \-v ,
+it is not seen by
+.BR BEGIN .
+.PP
+By default
+.B hawkr
+compiles the program to bytecode and runs that.
+If a construct is outside the compiled language, or if
+.B HAWKR_VM
+is
+.BR 0 ,
+the older tree-walking engine runs the program instead.
+.PP
+.B hawkr
+was called
+.B hawk
+until 31 December 2026.
+Earlier releases carry that name.
+.SH OPTIONS
+.TP
+.BI \-F " fs"
+Set
+.BR FS ,
+the field separator, before the program starts.
+.TP
+.BI \-v " var" = value
+Set a variable before the program starts.
+This option may be repeated.
+.TP
+.BI \-f " progfile"
+Read the program from
+.IR progfile .
+This option may be repeated; the files are joined with newlines.
+.B \-f \-
+reads the program from standard input.
+.TP
+.B \-\-
+End of options.
+The next argument is the program or an input file.
+.TP
+.BR \-h , " \-\-help"
+Print help on standard output and exit with status 0.
+.B \-h
+is not a POSIX
+.BR awk
+option;
+.B hawkr
+treats it as help, the same as
+.BR \-\-help .
+.TP
+.BR \-V , " \-\-version"
+Print the version on standard output and exit with status 0.
+.SH ENVIRONMENT
+.TP
+.B HAWKR_VM
+.B hawkr
+normally runs programs on its faster bytecode engine.
+Set
+.B HAWKR_VM=0
+to use the older tree-walking engine instead, mainly for testing.
+Any other value, or leaving it unset, keeps the bytecode engine.
+.TP
+.B HAWKR_VM_STATS
+Set to a file name to record which engine ran each program.
+For each program
+.B hawkr
+adds one line to the file:
+.B vm
+if the bytecode engine ran it, or
+.B walk
+and the reason if it fell back to the older engine.
+Nothing is recorded when
+.BR HAWKR_VM=0 .
+Mainly for testing.
+.TP
+.BR HAWK_VM , " HAWK_VM_STATS"
+Older names from when the project was called
+.BR hawk .
+They are still accepted.
+If both the old and the new name are set, the
+.B HAWKR_*
+name wins.
+.TP
+.BR LC_ALL , " LC_CTYPE" , " LANG"
+Select the locale.
+A name containing
+.B UTF-8
+or
+.B utf8
+turns on character mode, as described under
+.BR DESCRIPTION .
+.SH EXIT STATUS
+.TP
+.B 0
+Success, including
+.B \-\-help
+and
+.BR \-\-version .
+.TP
+.I n
+The value given to
+.B exit
+.I n
+in the program, from 0 to 255.
+Larger values wrap around, so
+.B exit 256
+gives 0.
+Negative values wrap the same way, so
+.B exit \-1
+gives 255.
+A bare
+.B exit
+keeps a status set earlier, or 0 if none was set.
+.TP
+.B 2
+A usage error, a syntax error, or a runtime error.
+.TP
+.B 141
+The reader of standard output went away
+.RB ( SIGPIPE ).
+.SH EXAMPLES
+Print the second field of each input line:
+.PP
+.RS
+.EX
+echo \(aqone two three\(aq | hawkr \(aq{ print $2 }\(aq
+.EE
+.RE
+.PP
+Sum the first field, with the program in a file:
+.PP
+.RS
+.EX
+printf \(aq{ total += $1 } END { print total }\\n\(aq > sum.awk
+printf \(aq3\\n4\\n\(aq | hawkr \-f sum.awk
+.EE
+.RE
+.PP
+Set the field separator to a colon:
+.PP
+.RS
+.EX
+echo \(aqa:b:c\(aq | hawkr \-F: \(aq{ print $2 }\(aq
+.EE
+.RE
+.SH STANDARDS
+.B hawkr
+is based on POSIX.1-2024
+(IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8),
+including
+.B nextfile
+and non-greedy repetition, which matches as little text as possible
+.RB ( *? ,
+.BR +? ,
+.BR ?? ,
+.BR {m,n}? ).
+Extensions found only in gawk, such as
+.BR gensub (),
+are not supported.
+.SH SEE ALSO
+.BR awk (1),
+.BR gawk (1),
+.BR mawk (1)
+.PP
+The README, changelog and source code are at
+.BR https://github.com/spacefilm900/hawkr .
+.SH AUTHORS
+Keith Haviland.
+For how hawkr was made agentically, see the README at
+https://github.com/spacefilm900/hawkr\&.
