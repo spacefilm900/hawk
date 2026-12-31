@@ -136,6 +136,18 @@ jobs:
               echo "crash: $label" >&2
               exit 1
             fi
+            if grep -q 'internal error' /tmp/hawkr-probe.err; then
+              echo "internal error: $label" >&2
+              exit 1
+            fi
+            if [[ $rc -eq 0 ]]; then
+              return 0
+            fi
+            if [[ $rc -eq 2 ]] && grep -Eq 'nested too deeply|nesting too deep|too deeply nested' /tmp/hawkr-probe.err; then
+              return 0
+            fi
+            echo "unexpected status: $label" >&2
+            exit 1
           }
           probe vm_p5020 "$hawkr" -f /tmp/p5020.awk
           probe walk_p5020 env HAWKR_VM=0 "$hawkr" -f /tmp/p5020.awk
@@ -170,6 +182,18 @@ jobs:
               echo "crash: $label" >&2
               exit 1
             fi
+            if grep -q 'internal error' /tmp/hawkr-probe.err; then
+              echo "internal error: $label" >&2
+              exit 1
+            fi
+            if [[ $rc -eq 0 ]]; then
+              return 0
+            fi
+            if [[ $rc -eq 2 ]] && grep -q 'too deeply nested' /tmp/hawkr-probe.err; then
+              return 0
+            fi
+            echo "unexpected status: $label" >&2
+            exit 1
           }
           probe_regex vm_re1999 "$hawkr" -f /tmp/re1999.awk
           probe_regex walk_re1999 env HAWKR_VM=0 "$hawkr" -f /tmp/re1999.awk
