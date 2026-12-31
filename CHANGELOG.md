@@ -37,6 +37,14 @@ next release.
 - The README front page is shorter; detailed test and layout notes
   moved to `docs/TESTING.md`.
 
+### Fixed
+
+- Assigning `$0` now replaces the record buffer even when the new text
+  shares a pointer with the old buffer but has a different length. On
+  macOS that collision could leave a rebuilt OFS space in the buffer, so
+  `print` wrote a space while `$0` itself was empty. `onetrue/t.set0b`
+  hit this intermittently.
+
 ## [1.2.1] - 2026-11-08
 
 Released as hawk v1.2.1 (tag `v1.2.1`, commit `ea3a54d`). Bug-fix

@@ -773,19 +773,48 @@ impl<'p> Interp<'p> {
     // ===================================================== records, fields
 
     /// Install `text` as `$0`, reusing the record buffer.  Fields are
-    /// split when first needed.  `text` must not borrow `self.record`.
+    /// split when first needed.
+    ///
+    /// The copy is skipped only when `text` is already this buffer: same
+    /// pointer and same length.  Pointer equality alone is not enough.
+    /// An empty string can share an address with a non-empty record, and
+    /// `print` writes the record buffer, so leaving the old bytes in
+    /// place prints them even though `$0` was assigned the empty string.
     fn set_record(&mut self, text: &[u8]) {
-        if self.record.as_ptr() != text.as_ptr() {
-            let mut rec = std::mem::take(&mut self.record);
-            rec.clear();
-            rec.extend_from_slice(text);
-            self.record = rec;
+        let same_buffer = self.record.len() == text.len()
+            && (text.is_empty() || self.record.as_ptr() == text.as_ptr());
+        if !same_buffer {
+            if Self::overlaps(&self.record, text) {
+                // `text` borrows these bytes, so copy them out before the
+                // record buffer is cleared.
+                let owned = text.to_vec();
+                self.record.clear();
+                self.record.extend_from_slice(&owned);
+            } else {
+                let mut rec = std::mem::take(&mut self.record);
+                rec.clear();
+                rec.extend_from_slice(text);
+                self.record = rec;
+            }
         }
         self.record_value = None;
         self.record_is_string = false;
         self.fields.ready = false;
         self.fields.owned = false;
         self.record_fs = self.var_str("FS");
+    }
+
+    /// True when `text` shares any byte with `record`.  An empty slice
+    /// shares nothing, even if its pointer falls inside the record.
+    fn overlaps(record: &[u8], text: &[u8]) -> bool {
+        if record.is_empty() || text.is_empty() {
+            return false;
+        }
+        let record_start = record.as_ptr() as usize;
+        let record_end = record_start + record.len();
+        let text_start = text.as_ptr() as usize;
+        let text_end = text_start + text.len();
+        text_start < record_end && record_start < text_end
     }
 
     /// The record buffer already holds the next record (see
@@ -3772,5 +3801,24 @@ mod tests {
         assert_eq!(arith(BinOp::Mod, -7.0, 3.0).unwrap(), -1.0);
         assert_eq!(arith(BinOp::Pow, 10.0, 400.0).unwrap(), f64::INFINITY);
         assert!(arith(BinOp::Pow, -8.0, 1.0 / 3.0).unwrap().is_nan());
+    }
+
+    #[test]
+    fn empty_assignment_replaces_a_record_that_shares_its_pointer() {
+        // print writes the record buffer, not the saved $0 value. An empty
+        // string can share a pointer with that buffer, and the old check
+        // then left the previous bytes in place. length 0 must still
+        // replace a one-byte record.
+        let prog = crate::parser::parse(b"BEGIN { }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        interp.set_record(b" ");
+        assert_eq!(interp.record, b" ");
+        let ptr = interp.record.as_ptr();
+        // SAFETY: length 0 reads no bytes. The pointer is the record's own
+        // start, which is the collision seen when an empty string and the
+        // record buffer share an address.
+        let empty_at_record = unsafe { std::slice::from_raw_parts(ptr, 0) };
+        interp.set_record(empty_at_record);
+        assert_eq!(interp.record, b"");
     }
 }
