@@ -1,0 +1,137 @@
+# Build download archives for hawkr.
+#
+# On a v* tag: build, package, attach the archives and SHA256SUMS to a
+# GitHub release for that tag.
+# On workflow_dispatch: the same build, uploaded as workflow artifacts
+# only. Nothing is published.
+#
+# Linux builds are statically linked musl binaries, produced on native
+# runners (ubuntu-24.04 and ubuntu-24.04-arm). macOS builds run on
+# Apple Silicon (macos-latest) and Intel (macos-26-intel).
+#
+# hawkr has no third-party crates. This workflow uses only official
+# GitHub actions, pinned to commit SHAs, plus the rustup, Python and
+# GitHub CLI already on the runner. Publishing needs contents: write
+# on the publish job; the dry run does not.
+name: Release
+
+"on":
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: -D warnings
+
+jobs:
+  build:
+    name: ${{ matrix.archive }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: aarch64-apple-darwin
+            musl: false
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+            archive: x86_64-apple-darwin
+            musl: false
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            archive: x86_64-unknown-linux-musl
+            musl: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: aarch64-unknown-linux-musl
+            musl: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "${{ matrix.target }}"
+          rustc --version; cargo --version
+      - name: musl linker
+        if: matrix.musl
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          command -v musl-gcc
+      - name: Build
+        run: |
+          if [[ "${{ matrix.musl }}" == "true" ]]; then
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          fi
+          cargo build --release --target "${{ matrix.target }}"
+      - name: Package
+        run: |
+          version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
+          name="hawkr-${version}-${{ matrix.archive }}"
+          mkdir -p "dist/${name}"
+          cp "target/${{ matrix.target }}/release/hawkr" "dist/${name}/hawkr"
+          cp man/hawkr.1 README.md LICENSE CHANGELOG.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+          ls -l "dist/${name}.tar.gz"
+          file "dist/${name}/hawkr" || true
+          if [[ "${{ matrix.musl }}" == "true" ]]; then
+            # A static musl binary should not name a dynamic loader.
+            if command -v ldd >/dev/null; then
+              ldd "dist/${name}/hawkr" || true
+            fi
+          fi
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hawkr-${{ matrix.archive }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: attach archives to the GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Download the four archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        run: |
+          cd dist
+          ls -l
+          sha256sum hawkr-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/hawkr-*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/hawkr-*.tar.gz dist/SHA256SUMS \
+              --title "hawkr ${GITHUB_REF_NAME}" --generate-notes
+          fi
