@@ -162,4 +162,37 @@ for engine, extra in (("vm", {}), ("walk", {"HAWKR_VM": "0"})):
                 bad += 1
                 sample = p.stdout[-20:]
     print(f"history {engine}: {bad}/200 sample_tail={sample!r}")
+
+    for n in (1, 2, 4, 8, 16, 32, 64, 100, 139):
+        history = (lines[138] + b"\n") * n + lines[139] + b"\n"
+        want = b"sidor\n" * (n * 3) + b"\n\n\n"
+        bad = 0
+        for _ in range(80):
+            p = run([hawkr, "-f", awk], history, env)
+            if p.stdout != want:
+                bad += 1
+        print(f"history-len {engine} {n}: {bad}/80")
+
+    trace_awk = pathlib.Path("/tmp/t.set0b.trace.awk")
+    trace_awk.write_text(
+        "function dump(tag) {\n"
+        "  printf \"%s NR=%d NF=%d len=%d $0=[%s] $1=[%s] $2=[%s]\\n\", tag, NR, NF, length($0), $0, $1, $2 > \"/dev/stderr\"\n"
+        "}\n"
+        "{ dump(\"before1\"); x=$1 = $0 = $2; dump(\"after1\"); print }\n"
+        "{ dump(\"before2\"); $0 = $2 = $1; dump(\"after2\"); print }\n"
+        "{ dump(\"before3\"); $(0) = $(2) = $(1); dump(\"after3\"); print }\n"
+    )
+    history = (lines[138] + b"\n") * 139 + lines[139] + b"\n"
+    want = b"sidor\n" * (139 * 3) + b"\n\n\n"
+    traced = 0
+    for _ in range(80):
+        p = run([hawkr, "-f", str(trace_awk)], history, env)
+        if p.stdout != want:
+            err = p.stderr.decode("utf-8", "replace").splitlines()
+            print(f"trace {engine} failing run, last lines:")
+            print("\n".join(err[-12:]))
+            traced = 1
+            break
+    if not traced:
+        print(f"trace {engine}: no failing run in 80")
 PY
