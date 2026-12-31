@@ -106,7 +106,7 @@ impl Regex {
         let limit = nfa::limit(utf8);
         if size > limit {
             return Err(Error::Runtime(format!(
-                "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                 String::from_utf8_lossy(src)
             )));
         }
@@ -115,14 +115,14 @@ impl Regex {
         let kept = if let Some(grouped) = grouped.as_ref().filter(|_| minimal) {
             if minimal::program_size(grouped) > limit {
                 return Err(Error::Runtime(format!(
-                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                     String::from_utf8_lossy(src)
                 )));
             }
             let prog = minimal::compile(grouped);
             if prog.len() > limit {
                 return Err(Error::Runtime(format!(
-                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                     String::from_utf8_lossy(src)
                 )));
             }

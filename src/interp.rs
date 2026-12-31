@@ -127,11 +127,15 @@ pub enum Unwind {
 }
 
 pub(crate) fn vm_array_scalar<T>(name: &str) -> R<T> {
-    rt(format!("can't use array {name} in scalar context"))
+    rt(format!(
+        "'{name}' is an array, so it can't be used as a single value"
+    ))
 }
 
 pub(crate) fn vm_assign_array<T>(name: &str) -> R<T> {
-    rt(format!("can't assign to {name}; it's an array name"))
+    rt(format!(
+        "'{name}' is an array, so it can't be given a single value"
+    ))
 }
 
 /// `From` lets `?` turn an `Error` into an `Unwind` automatically.
@@ -336,8 +340,13 @@ pub struct Interp<'p> {
     /// Set when a compiled function executes `return`.
     vm_return: Option<Value>,
     /// Span of the runtime error that stopped the run, if one was recorded.
-    /// User-visible messages do not read this yet.
     pub(crate) error_span: Option<crate::source::Span>,
+    /// printf/sprintf statements that have already warned about too few
+    /// values.  The warning is once per statement, not once per record.
+    printf_warned: std::collections::HashSet<(u32, u32, u32, bool)>,
+    /// Span of the print, printf or getline now running, used when an
+    /// I/O error happens after the statement has started.
+    pub(crate) io_span: Option<crate::source::Span>,
     /// Input file, record and phase, kept apart from NR/FNR/FILENAME so
     /// a program cannot spoof the location a later error message names.
     input_file: Option<Vec<u8>>,
@@ -399,7 +408,7 @@ impl<'p> Interp<'p> {
     /// (about 1 KiB in a release build, several in a debug build).
     fn check_stack(&self) -> R<()> {
         if self.stack_base.saturating_sub(stack_position()) > self.eval_limit {
-            return rt("expression nesting too deep");
+            return rt("this expression is nested too deeply to work out");
         }
         Ok(())
     }
@@ -474,6 +483,8 @@ impl<'p> Interp<'p> {
             vm: None,
             vm_return: None,
             error_span: None,
+            printf_warned: std::collections::HashSet::new(),
+            io_span: None,
             input_file: None,
             input_record: 0,
             phase: crate::source::Phase::Begin,
@@ -549,6 +560,9 @@ impl<'p> Interp<'p> {
         let result = self.run_inner();
         // Close files and pipes, flush stdout, whatever happened.
         let closed = self.io.close_all();
+        if closed.is_err() && self.error_span.is_none() {
+            self.error_span = self.io_span;
+        }
         match result {
             Ok(()) | Err(Unwind::Exit) => {
                 closed?;
@@ -556,8 +570,10 @@ impl<'p> Interp<'p> {
             }
             Err(Unwind::Err(e)) => Err(e),
             // run_special and main_loop catch every `next`.
-            Err(Unwind::Next) => Err(Error::Runtime("next outside a rule".into())),
-            Err(Unwind::NextFile) => Err(Error::Runtime("nextfile outside a rule".into())),
+            Err(Unwind::Next) => Err(Error::Runtime("internal error: next outside a rule".into())),
+            Err(Unwind::NextFile) => Err(Error::Runtime(
+                "internal error: nextfile outside a rule".into(),
+            )),
         }
     }
 
@@ -623,7 +639,17 @@ impl<'p> Interp<'p> {
     /// (as in gawk).
     fn run_special(&mut self, block: &'p [Stmt], which: &str) -> R<()> {
         match self.exec_block(block) {
-            Err(Unwind::Next) => rt(format!("next called from a function in {which}")),
+            Err(Unwind::Next) => {
+                if which == "BEGIN" {
+                    rt(
+                        "next can't be used in a function called from a BEGIN action, because no input has been read yet",
+                    )
+                } else {
+                    rt(
+                        "next can't be used in a function called from an END action, because all the input has been read",
+                    )
+                }
+            }
             Err(e) => Err(e),
             Ok(_) => Ok(()),
         }
@@ -724,9 +750,24 @@ impl<'p> Interp<'p> {
             };
             let finder: Option<RegexFinder> = re.is_some().then_some(&find);
             let got = match &mut self.main {
-                Main::Stdin => self.io.stdin_reader().read_record_into(&rs, finder, out)?,
-                Main::File(r) => r.read_record_into(&rs, finder, out)?,
-                Main::None => false,
+                Main::Stdin => self.io.stdin_reader().read_record_into(&rs, finder, out),
+                Main::File(r) => r.read_record_into(&rs, finder, out),
+                Main::None => Ok(false),
+            };
+            let got = match got {
+                Ok(got) => got,
+                Err(Error::Runtime(msg)) if msg.starts_with("can't read standard input:") => {
+                    let reason = msg.trim_start_matches("can't read standard input: ");
+                    let text = match &self.input_file {
+                        Some(name) => format!(
+                            "can't read input file {}: {reason}",
+                            String::from_utf8_lossy(name)
+                        ),
+                        None => msg,
+                    };
+                    return Err(Unwind::Err(Error::Runtime(text)));
+                }
+                Err(e) => return Err(Unwind::Err(e)),
             };
             if got {
                 return Ok(true);
@@ -796,7 +837,7 @@ impl<'p> Interp<'p> {
                     Ok(f) => self.main = Main::File(RecordReader::new(Box::new(f))),
                     Err(e) => {
                         return rt(format!(
-                            "cannot open {} ({})",
+                            "can't read input file {}: {}",
                             bytes_to_string(&arg),
                             strerror(&e)
                         ));
@@ -1188,7 +1229,10 @@ impl<'p> Interp<'p> {
     fn set_nf(&mut self, v: &Value) -> R<()> {
         let n = v.to_num();
         if n < 0.0 {
-            return rt(format!("NF set to negative value {}", n.trunc() as i64));
+            return rt(format!(
+                "NF is the number of fields, so it can't be negative, but it was set to {}",
+                n.trunc() as i64
+            ));
         }
         let n = if n.is_finite() { n as usize } else { 0 };
         self.ensure_fields()?;
@@ -1207,11 +1251,14 @@ impl<'p> Interp<'p> {
     /// negative numbers are out of range.
     fn field_index(&self, n: f64) -> R<usize> {
         if !n.is_finite() {
-            return rt("invalid field index");
+            return rt("this field number isn't a number");
         }
         let i = n.trunc();
         if i < 0.0 {
-            return rt(format!("trying to access out of range field {}", i as i64));
+            return rt(format!(
+                "there is no field {}; fields are numbered from 1, and $0 is the whole record",
+                i as i64
+            ));
         }
         Ok(i as usize)
     }
@@ -1543,7 +1590,9 @@ impl<'p> Interp<'p> {
         let slot = self.slot_of(name);
         match &self.slots[slot] {
             Some(Var::Scalar(v)) => Ok(v.clone()),
-            Some(Var::Array(_)) => rt(format!("can't use array {name} in scalar context")),
+            Some(Var::Array(_)) => rt(format!(
+                "'{name}' is an array, so it can't be used as a single value"
+            )),
             None => {
                 // First scalar use decides the name: it becomes an
                 // uninitialized scalar, which reads as 0 and "".
@@ -1563,7 +1612,9 @@ impl<'p> Interp<'p> {
         }
         let slot = self.slot_of(name);
         match &self.slots[slot] {
-            Some(Var::Array(_)) => rt(format!("can't assign to {name}; it's an array name")),
+            Some(Var::Array(_)) => rt(format!(
+                "'{name}' is an array, so it can't be given a single value"
+            )),
             Some(Var::Scalar(_)) | None => {
                 self.slots[slot] = Some(Var::Scalar(v));
                 Ok(())
@@ -1577,7 +1628,9 @@ impl<'p> Interp<'p> {
             Cell::Scalar(v) => Ok(v.clone()),
             Cell::Array(_) => {
                 let name = self.frames.last().unwrap().params[slot].clone();
-                rt(format!("can't use array {name} in scalar context"))
+                rt(format!(
+                    "'{name}' is an array, so it can't be used as a single value"
+                ))
             }
             Cell::Untyped(_) => {
                 *cell = Cell::Scalar(Value::Uninit);
@@ -1590,7 +1643,9 @@ impl<'p> Interp<'p> {
         let cell = &mut self.frames.last_mut().unwrap().cells[slot];
         if let Cell::Array(_) = cell {
             let name = self.frames.last().unwrap().params[slot].clone();
-            return rt(format!("can't assign to {name}; it's an array name"));
+            return rt(format!(
+                "'{name}' is an array, so it can't be given a single value"
+            ));
         }
         *cell = Cell::Scalar(v);
         Ok(())
@@ -1600,7 +1655,9 @@ impl<'p> Interp<'p> {
         let cell = &mut self.frames.last_mut().unwrap().cells[slot];
         match cell {
             Cell::Scalar(v) => Ok(v.clone()),
-            Cell::Array(_) => rt(format!("can't use array {name} in scalar context")),
+            Cell::Array(_) => rt(format!(
+                "'{name}' is an array, so it can't be used as a single value"
+            )),
             Cell::Untyped(_) => {
                 *cell = Cell::Scalar(Value::Uninit);
                 Ok(Value::Uninit)
@@ -1611,7 +1668,9 @@ impl<'p> Interp<'p> {
     fn set_local(&mut self, slot: usize, name: &str, v: Value) -> R<()> {
         let cell = &mut self.frames.last_mut().unwrap().cells[slot];
         if let Cell::Array(_) = cell {
-            return rt(format!("can't assign to {name}; it's an array name"));
+            return rt(format!(
+                "'{name}' is an array, so it can't be given a single value"
+            ));
         }
         *cell = Cell::Scalar(v);
         Ok(())
@@ -1620,12 +1679,16 @@ impl<'p> Interp<'p> {
     /// The global array `name`, created empty on first use.
     fn global_array(&mut self, name: &str) -> R<ArrayRef> {
         if name == "NF" || self.special_slot(name).is_some() {
-            return rt(format!("can't use scalar {name} as array"));
+            return rt(format!(
+                "'{name}' already holds a single value, so it can't be used as an array"
+            ));
         }
         let slot = self.slot_of(name);
         match &self.slots[slot] {
             Some(Var::Array(a)) => Ok(a.clone()),
-            Some(Var::Scalar(_)) => rt(format!("can't use scalar {name} as array")),
+            Some(Var::Scalar(_)) => rt(format!(
+                "'{name}' already holds a single value, so it can't be used as an array"
+            )),
             None => {
                 let a: ArrayRef = Rc::default();
                 self.slots[slot] = Some(Var::Array(a.clone()));
@@ -1641,7 +1704,11 @@ impl<'p> Interp<'p> {
     fn cell_array(&mut self, frame: usize, slot: usize, name: &str) -> R<ArrayRef> {
         let link = match &self.frames[frame].cells[slot] {
             Cell::Array(a) => return Ok(a.clone()),
-            Cell::Scalar(_) => return rt(format!("can't use scalar {name} as array")),
+            Cell::Scalar(_) => {
+                return rt(format!(
+                    "'{name}' already holds a single value, so it can't be used as an array"
+                ));
+            }
             Cell::Untyped(link) => link.clone(),
         };
         let arr = match link {
@@ -1819,6 +1886,14 @@ impl<'p> Interp<'p> {
     /// Work out what an lvalue refers to.  This evaluates subscripts and
     /// field numbers, so it happens before the right-hand side.
     fn place(&mut self, e: &'p Expr) -> R<Place<'p>> {
+        let result = self.place_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn place_inner(&mut self, e: &'p Expr) -> R<Place<'p>> {
         match e {
             Expr::Var(name) => Ok(match self.local_index(name) {
                 Some(slot) => Place::Local(slot),
@@ -1835,7 +1910,7 @@ impl<'p> Interp<'p> {
                 Ok(Place::Field(self.field_number(&v)?))
             }
             // The parser only builds assignments to lvalues.
-            _ => rt("assignment to a non-lvalue"),
+            _ => rt("internal error: assignment to a non-lvalue"),
         }
     }
 
@@ -1895,6 +1970,12 @@ impl<'p> Interp<'p> {
     /// unwinding of `next`, `nextfile` and `exit`.
     fn exec(&mut self, s: &'p Stmt) -> R<Flow> {
         self.check_stack()?;
+        if matches!(
+            s,
+            Stmt::Print { .. } | Stmt::Printf { .. } | Stmt::Next | Stmt::Expr(_)
+        ) {
+            self.io_span = self.prog.stmt_span(s);
+        }
         let result = self.exec_inner(s);
         if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
             self.error_span = self.prog.stmt_span(s);
@@ -2009,8 +2090,14 @@ impl<'p> Interp<'p> {
             }
             Stmt::Break => return Ok(Flow::Break),
             Stmt::Continue => return Ok(Flow::Continue),
-            Stmt::Next => return Ok(Flow::Next),
-            Stmt::NextFile => return Ok(Flow::NextFile),
+            Stmt::Next => {
+                self.error_span = self.prog.stmt_span(s);
+                return Ok(Flow::Next);
+            }
+            Stmt::NextFile => {
+                self.error_span = self.prog.stmt_span(s);
+                return Ok(Flow::NextFile);
+            }
             Stmt::Exit(status) => {
                 if let Some(e) = status {
                     let n = self.eval(e)?.to_num();
@@ -2071,6 +2158,10 @@ impl<'p> Interp<'p> {
     /// number, so `printf "%d", $2` does not allocate the field's text.
     /// `%s` still needs that text.
     fn printf_into(&mut self, out: &mut Vec<u8>, args: &'p [Expr]) -> R<()> {
+        self.printf_into_kind(out, args, false)
+    }
+
+    fn printf_into_kind(&mut self, out: &mut Vec<u8>, args: &'p [Expr], sprintf: bool) -> R<()> {
         let convfmt = self.convfmt();
         let utf8 = self.utf8;
         // Move the compiled pieces out of `self` so arguments can be
@@ -2091,6 +2182,14 @@ impl<'p> Interp<'p> {
             }
             None => return Ok(()),
         };
+        let needed = crate::format::values_needed(&compiled);
+        let given = args.len().saturating_sub(1);
+        if needed > given {
+            let span = self
+                .io_span
+                .or_else(|| args.first().and_then(|e| self.prog.expr_span(e)));
+            self.warn_too_few(span, needed, given, sprintf);
+        }
         let mut i = 1; // args[0] is the format
         let result: R<()> = format_compiled(out, &compiled, &convfmt, utf8, |kind| {
             let Some(e) = args.get(i) else {
@@ -2123,8 +2222,47 @@ impl<'p> Interp<'p> {
     /// Evaluate `args` (the format first) and format them as printf does.
     fn sprintf(&mut self, args: &'p [Expr]) -> R<Vec<u8>> {
         let mut out = Vec::new();
-        self.printf_into(&mut out, args)?;
+        self.printf_into_kind(&mut out, args, true)?;
         Ok(out)
+    }
+
+    /// Warn once that a printf or sprintf format wants more values than
+    /// it was given.  The program continues with empty values.
+    pub(crate) fn warn_too_few(
+        &mut self,
+        span: Option<crate::source::Span>,
+        needed: usize,
+        given: usize,
+        sprintf: bool,
+    ) {
+        let key = match span {
+            Some(s) => (s.unit, s.line, s.column, sprintf),
+            None => (0, 0, 0, sprintf),
+        };
+        if !self.printf_warned.insert(key) {
+            return;
+        }
+        let word = if sprintf { "sprintf" } else { "printf" };
+        let values = if needed == 1 { "value" } else { "values" };
+        let missing = needed - given;
+        let one = if missing == 1 { "one" } else { "ones" };
+        let is = if missing == 1 { "is" } else { "are" };
+        let message = format!(
+            "this {word} format asks for {needed} {values} but is given only {given}; the missing {one} {is} printed as empty"
+        );
+        let diag = crate::diagnostic::describe(
+            &Error::syntax(&message, span.map(|s| s.line).unwrap_or(0)),
+            span,
+            &self.prog.source,
+            None,
+        );
+        let bytes = crate::diagnostic::render(
+            crate::diagnostic::Shape::Warning,
+            &message,
+            Some(&diag),
+            None,
+        );
+        let _ = self.io.write_stderr(&bytes);
     }
 
     // ======================================================= expressions
@@ -2268,7 +2406,9 @@ impl<'p> Interp<'p> {
                 let i = self.field_number(&v)?;
                 self.get_field(i)?
             }
-            Expr::Group(_) => return rt("parenthesised expression list used as a value"),
+            Expr::Group(_) => {
+                return rt("internal error: parenthesised expression list used as a value");
+            }
             Expr::Assign(op, target, value) => {
                 let place = self.place(target)?;
                 // The target is resolved first, then the right-hand side,
@@ -2358,7 +2498,7 @@ impl<'p> Interp<'p> {
         let func: &'p Function = match prog.function(name) {
             Some(f) => f,
             // Not a parse error: AWK only complains if the call happens.
-            None => return rt(format!("calling undefined function {name}")),
+            None => return rt(format!("there is no function called '{name}'")),
         };
         let nparams = func.params.len();
         let mut cells = Vec::with_capacity(nparams);
@@ -2373,7 +2513,9 @@ impl<'p> Interp<'p> {
             cells.push(Cell::Untyped(None)); // the function's own locals
         }
         if self.stack_base.saturating_sub(stack_position()) > self.stack_budget {
-            return rt("function call nesting too deep (runaway recursion?)");
+            return rt(
+                "functions are calling each other too deeply; a function may be calling itself without ever stopping",
+            );
         }
         self.frames.push(Frame {
             params: &func.params,
@@ -2508,7 +2650,7 @@ impl<'p> Interp<'p> {
     fn arity(b: Builtin, args: &[Expr], lo: usize, hi: usize) -> R<()> {
         if args.len() < lo || args.len() > hi {
             return rt(format!(
-                "function {} called with {} args",
+                "internal error: function {} called with {} args",
                 b.name(),
                 args.len()
             ));
@@ -2627,7 +2769,7 @@ impl<'p> Interp<'p> {
                 let s = self.eval(&args[0])?;
                 let name = match &args[1] {
                     Expr::Var(name) => name,
-                    _ => return rt("split: second argument must be an array name"),
+                    _ => return rt("internal error: split: second argument must be an array name"),
                 };
                 let arr = self.array(name)?;
                 let text = self.to_str(&s);
@@ -2718,7 +2860,7 @@ impl<'p> Interp<'p> {
             }
             Sprintf => {
                 if args.is_empty() {
-                    return rt("sprintf: no format");
+                    return rt("internal error: sprintf: no format");
                 }
                 Ok(Value::Str(Rc::from(self.sprintf(args)?)))
             }
@@ -2860,7 +3002,9 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_enter(&mut self, name: &str, mut cells: Vec<Cell>) -> R<()> {
         let prog = self.prog;
         let func = prog.function(name).ok_or_else(|| {
-            Unwind::Err(Error::Runtime(format!("calling undefined function {name}")))
+            Unwind::Err(Error::Runtime(format!(
+                "there is no function called '{name}'"
+            )))
         })?;
         while cells.len() < func.params.len() {
             cells.push(Cell::Untyped(None));
@@ -2871,7 +3015,9 @@ impl<'p> Interp<'p> {
         let too_deep = self.frames.len() >= Self::vm_call_limit(self.stack_budget)
             || self.stack_base.saturating_sub(stack_position()) > self.stack_budget;
         if too_deep {
-            return rt("function call nesting too deep (runaway recursion?)");
+            return rt(
+                "functions are calling each other too deeply; a function may be calling itself without ever stopping",
+            );
         }
         self.frames.push(Frame {
             params: &func.params,
@@ -3040,7 +3186,9 @@ impl<'p> Interp<'p> {
     pub(crate) fn vm_array_slot(&mut self, slot: usize, name: &str) -> R<ArrayRef> {
         match &self.slots[slot] {
             Some(Var::Array(a)) => Ok(a.clone()),
-            Some(Var::Scalar(_)) => rt(format!("can't use scalar {name} as array")),
+            Some(Var::Scalar(_)) => rt(format!(
+                "'{name}' already holds a single value, so it can't be used as an array"
+            )),
             None => {
                 let a: ArrayRef = Rc::default();
                 self.slots[slot] = Some(Var::Array(a.clone()));
@@ -3396,10 +3544,15 @@ impl<'p> Interp<'p> {
 
     pub(crate) fn vm_sprintf_values(&self, args: &[Value], convfmt: &[u8]) -> R<Vec<u8>> {
         let Some(fmt) = args.first() else {
-            return rt("sprintf: no format");
+            return rt("internal error: sprintf: no format");
         };
         let fmt = self.to_str(fmt);
         let compiled = crate::format::compile_format(&fmt);
+        let needed = crate::format::values_needed(&compiled);
+        let given = args.len().saturating_sub(1);
+        if needed > given {
+            // The VM records the warning itself, where the span is known.
+        }
         let mut out = Vec::new();
         let mut i = 1usize;
         crate::format::format_compiled(&mut out, &compiled, convfmt, self.utf8, |_kind| {
@@ -3564,7 +3717,9 @@ impl<'p> Interp<'p> {
             for chunk in &compiled.begin {
                 match crate::vm::run_chunk(self, &compiled, chunk) {
                     Err(Unwind::Next) => {
-                        return rt("next called from a function in BEGIN");
+                        return rt(
+                            "next can't be used in a function called from a BEGIN action, because no input has been read yet",
+                        );
                     }
                     other => other?,
                 }
@@ -3591,7 +3746,11 @@ impl<'p> Interp<'p> {
         self.phase = crate::source::Phase::End;
         for chunk in &compiled.end {
             match crate::vm::run_chunk(self, &compiled, chunk) {
-                Err(Unwind::Next) => return rt("next called from a function in END"),
+                Err(Unwind::Next) => {
+                    return rt(
+                        "next can't be used in a function called from an END action, because all the input has been read",
+                    );
+                }
                 other => other?,
             }
         }
@@ -3732,7 +3891,7 @@ fn arith(op: BinOp, a: f64, b: f64) -> R<f64> {
         }
         BinOp::Mod => {
             if b == 0.0 {
-                return rt("division by zero in %");
+                return rt("division by zero: the number on the right of % is 0");
             }
             a % b // Rust's `%` on floats is C's fmod
         }

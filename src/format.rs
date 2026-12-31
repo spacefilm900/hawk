@@ -482,6 +482,29 @@ pub struct CompiledFormat {
     pieces: Vec<OwnedPiece>,
 }
 
+/// How many values this format asks for.  A `*` width or precision
+/// counts as one value, and so does each conversion other than `%%`.
+pub fn values_needed(compiled: &CompiledFormat) -> usize {
+    let mut n = 0;
+    for piece in &compiled.pieces {
+        if let OwnedPiece::Conv(spec, _) = piece {
+            if spec.conv == b'%' {
+                continue;
+            }
+            if spec.width_star {
+                n += 1;
+            }
+            if spec.prec_star {
+                n += 1;
+            }
+            if b"diouxXeEfFgGcs".contains(&spec.conv) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// Parse `fmt` into pieces that do not borrow it.
 pub fn compile_format(fmt: &[u8]) -> CompiledFormat {
     CompiledFormat {

@@ -845,6 +845,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn effect(&mut self, e: &Expr) -> Result<bool, Fallback> {
+        let saved = self.span;
+        if let Some(span) = self.prog.expr_span(e) {
+            self.span = Some(span);
+        }
+        let result = self.effect_inner(e);
+        self.span = saved;
+        result
+    }
+
+    fn effect_inner(&mut self, e: &Expr) -> Result<bool, Fallback> {
         match e {
             Expr::Assign(op, target, value) => {
                 self.assign_store(*op, target, value)?;
@@ -929,6 +939,9 @@ impl<'a> Compiler<'a> {
         match target {
             Expr::Var(name) => self.assign_value(op, name, value)?,
             Expr::Index(name, subs) => {
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {
@@ -1024,6 +1037,9 @@ impl<'a> Compiler<'a> {
                 self.store_var(name);
             }
             Expr::Index(name, subs) => {
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {

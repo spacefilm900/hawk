@@ -195,7 +195,7 @@ impl Vm {
         let saved_fail = (self.fail_func, self.fail_pc);
         let mut pc = 0usize;
         let mut func_ix: Option<usize> = None;
-        let result = self.run_ops(interp, compiled, top, depth, &mut pc, &mut func_ix);
+        let result = self.run_ops(interp, compiled, top, spans, depth, &mut pc, &mut func_ix);
         if result.is_err() {
             // Record the failing instruction only on the error path, so
             // the dispatch loop does not write span state on every step.
@@ -219,6 +219,7 @@ impl Vm {
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
+        spans: &[Option<crate::source::Span>],
         depth: usize,
         pc: &mut usize,
         func_ix: &mut Option<usize>,
@@ -642,6 +643,7 @@ impl Vm {
                     )));
                 }
                 Op::PrintBegin => {
+                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
                     let (ofs, ors) = interp.vm_ofs_ors();
                     self.print_ofs = ofs;
                     self.print_ors = ors;
@@ -842,12 +844,27 @@ impl Vm {
                     self.stack.push(Value::Num(n));
                 }
                 Op::Sprintf(parts) => {
+                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
                     let mut args = Vec::new();
                     let depth = self.frames.len();
                     let convfmt = interp.vm_convfmt();
                     for part in parts {
                         self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
                         args.push(self.stack.pop().expect("sprintf arg"));
+                    }
+                    if let Some(fmt) = args.first() {
+                        let fmt = interp.vm_to_str(fmt);
+                        let compiled_fmt = crate::format::compile_format(&fmt);
+                        let needed = crate::format::values_needed(&compiled_fmt);
+                        let given = args.len().saturating_sub(1);
+                        if needed > given {
+                            let span = interp.io_span.or_else(|| {
+                                parts
+                                    .first()
+                                    .and_then(|p| p.spans.first().copied().flatten())
+                            });
+                            interp.warn_too_few(span, needed, given, true);
+                        }
                     }
                     let out = interp.vm_sprintf_values(&args, &convfmt)?;
                     self.stack.push(Value::Str(Rc::from(out)));
@@ -992,6 +1009,7 @@ impl Vm {
                     self.stack.push(n);
                 }
                 Op::Getline { kind, target } => {
+                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
                     // The source is evaluated first, then the target, so the
                     // target's index or key is on top of the source.
                     let place = self.getline_place(interp, target)?;
@@ -1029,8 +1047,22 @@ impl Vm {
                     interp.vm_regex_text(&src)?;
                     self.stack.push(Value::Str(src));
                 }
-                Op::Next => return Err(crate::interp::Unwind::Next),
-                Op::NextFile => return Err(crate::interp::Unwind::NextFile),
+                Op::Next => {
+                    let table = match *func_ix {
+                        Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+                        None => spans,
+                    };
+                    interp.error_span = table.get(pc.saturating_sub(1)).copied().flatten();
+                    return Err(crate::interp::Unwind::Next);
+                }
+                Op::NextFile => {
+                    let table = match *func_ix {
+                        Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+                        None => spans,
+                    };
+                    interp.error_span = table.get(pc.saturating_sub(1)).copied().flatten();
+                    return Err(crate::interp::Unwind::NextFile);
+                }
                 Op::Exit { has_status } => {
                     let status = if *has_status {
                         Some(self.stack.pop().expect("exit").to_num())
@@ -1042,10 +1074,13 @@ impl Vm {
                 Op::CallUndefined(i) => {
                     let name = String::from_utf8_lossy(&compiled.strings[*i as usize]);
                     return Err(crate::interp::Unwind::Err(crate::error::Error::Runtime(
-                        format!("calling undefined function {name}"),
+                        format!("there is no function called '{name}'"),
                     )));
                 }
-                Op::Printf(parts) => self.printf(interp, compiled, parts)?,
+                Op::Printf(parts) => {
+                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
+                    self.printf(interp, compiled, parts)?;
+                }
             }
         }
         Ok(())
@@ -1305,6 +1340,16 @@ impl Vm {
         self.run_depth(interp, compiled, &parts[0].code, &parts[0].spans, depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
+        let needed = crate::format::values_needed(&crate::format::compile_format(&fmt));
+        let given = parts.len().saturating_sub(1);
+        if needed > given {
+            let span = interp.io_span.or_else(|| {
+                parts
+                    .first()
+                    .and_then(|p| p.spans.iter().flatten().next().copied())
+            });
+            interp.warn_too_few(span, needed, given, false);
+        }
         if self.fmt_text.as_slice() != fmt.as_ref() {
             self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
             self.fmt_text.clear();

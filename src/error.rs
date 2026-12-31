@@ -2,8 +2,8 @@
 //!
 //! Rust has no exceptions.  A function that can fail returns
 //! `Result<T, Error>`, and callers pass errors upwards with the `?` operator
-//! (see DESIGN.md, "Errors").  `cli::main` prints the error as
-//! `hawkr: <message>` and exits with status 2, the same as pyawk.
+//! (see DESIGN.md, "Errors").  `cli::main` prints the full diagnostic and
+//! exits with status 2.
 
 use std::fmt;
 
@@ -12,9 +12,11 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     /// Bad program text, found by the lexer or the parser.  `line` is the
-    /// 1-based source line, when the error belongs to one.
+    /// 1-based joined source line, when the error belongs to one.  The
+    /// printed diagnostic uses the file-local line and column instead.
     Syntax { msg: String, line: Option<u32> },
-    /// A fatal problem while the program runs.
+    /// A fatal problem while the program runs.  The text is the sentence
+    /// after `error at line L, column C:`, or a one-line I/O message.
     Runtime(String),
     /// The reader of our output went away (e.g. `hawkr ... | head`, or
     /// `print | "head -1"`): the run ends quietly by the SIGPIPE signal,
@@ -32,9 +34,7 @@ impl Error {
             line: Some(line),
         }
     }
-}
 
-impl Error {
     /// A syntax error that belongs to no particular line.
     pub fn syntax_no_line(msg: impl Into<String>) -> Error {
         Error::Syntax {
@@ -42,15 +42,24 @@ impl Error {
             line: None,
         }
     }
+
+    /// The sentence stored on the error, without the `hawkr:` prefix.
+    pub fn message(&self) -> &str {
+        match self {
+            Error::Syntax { msg, .. } | Error::Runtime(msg) => msg,
+            Error::BrokenPipe => "broken pipe",
+        }
+    }
 }
 
-/// `Display` is the trait behind `{}` in format strings: the user-facing
-/// text.  The wording matches pyawk's messages.
+/// `Display` is the trait behind `{}` in format strings.  The command line
+/// prints a fuller diagnostic; this is the first line without a column,
+/// used when a caller only has the error value.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Syntax { msg, line: Some(n) } => {
-                write!(f, "syntax error at source line {n}: {msg}")
+                write!(f, "syntax error at line {n}: {msg}")
             }
             Error::Syntax { msg, line: None } => write!(f, "syntax error: {msg}"),
             Error::Runtime(msg) => write!(f, "{msg}"),

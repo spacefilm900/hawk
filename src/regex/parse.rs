@@ -166,9 +166,57 @@ pub fn parse_mode(src: &[u8], utf8: bool) -> Result<Parsed, Error> {
 
 fn bad(src: &[u8], why: &str) -> Error {
     Error::Runtime(format!(
-        "bad regular expression /{}/: {why}",
-        String::from_utf8_lossy(src)
+        "/{}/ isn't a valid regular expression: {}",
+        String::from_utf8_lossy(src),
+        reword_regex(why)
     ))
+}
+
+/// Turn the parser's short reason into the approved sentence.
+fn reword_regex(why: &str) -> String {
+    if why == "unexpected )" {
+        "there is a ')' with no '(' before it".into()
+    } else if why == "too deeply nested" {
+        "it has more than 2000 levels of brackets inside brackets".into()
+    } else if why == "empty alternative" {
+        "there is nothing on one side of a '|'".into()
+    } else if let Some(op) = why.strip_suffix(" with nothing to repeat") {
+        format!("'{op}' has nothing before it to repeat")
+    } else if why == "{ with nothing to repeat" {
+        "'{' has nothing before it to repeat".into()
+    } else if why == "unmatched (" {
+        "a '(' is never closed".into()
+    } else if why == "unterminated interval {" {
+        "a repeat count such as {2} or {2,5} is missing its closing '}'".into()
+    } else if let Some(rest) = why.strip_prefix("interval {")
+        && let Some((nums, _)) = rest.split_once('}')
+    {
+        format!("in {{{nums}}} the second number is smaller than the first")
+    } else if why == "unterminated [" {
+        "a '[' is never closed by ']'".into()
+    } else if why == "character class as range end" {
+        "a range can't end with a class such as [:digit:]".into()
+    } else if let Some(range) = why.strip_prefix("invalid range ") {
+        format!("the range {range} runs backwards")
+    } else if why == "unterminated [:" {
+        "'[:' is never closed by ':]'".into()
+    } else if why == "unterminated [." {
+        "'[.' is never closed by '.]'".into()
+    } else if why == "unterminated [=" {
+        "'[=' is never closed by '=]'".into()
+    } else if let Some(name) = why.strip_prefix("unknown character class ") {
+        format!(
+            "there is no class called {name}; the classes are alnum, alpha, blank, cntrl, digit, graph, lower, print, punct, space, upper and xdigit"
+        )
+    } else if let Some(elem) = why.strip_prefix("invalid collating element ") {
+        format!(
+            "hawkr supports only a single character inside [. .] and [= =], as in [.a.], so {elem} can't be used"
+        )
+    } else if why.starts_with("repetition count above ") {
+        "a repeat count can't be more than 32767".into()
+    } else {
+        why.to_string()
+    }
 }
 
 /// Parse `src` and keep each parenthesized group as [`Node::Group`].
@@ -703,7 +751,7 @@ impl Parser<'_> {
         if let Some(h) = hi
             && h < lo
         {
-            return Err("interval {n,m} with m < n".into());
+            return Err(format!("interval {{{lo},{h}}} with m < n"));
         }
         Ok(Some((lo, hi, k + 1)))
     }

@@ -117,11 +117,11 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             break;
         }
         if arg == b"--version" || arg == b"-V" {
-            println!("hawkr {VERSION}");
+            write_stdout(format!("hawkr {VERSION}\n").as_bytes())?;
             return Err(None);
         }
         if arg == b"-h" || arg == b"--help" {
-            print!("{HELP}");
+            write_stdout(HELP.as_bytes())?;
             return Err(None);
         }
         if arg == b"--unbuffered" {
@@ -142,10 +142,15 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             i += 1;
             match args.get(i) {
                 Some(v) => Ok(v.clone()),
-                None => Err(Some(format!(
-                    "option {} requires an argument",
-                    String::from_utf8_lossy(flag)
-                ))),
+                None => Err(Some(match flag {
+                    b"-v" => "-v needs a value after it, for example -v limit=10".into(),
+                    b"-F" => "-F needs a value after it, for example -F ':'".into(),
+                    b"-f" => "-f needs a file name after it, for example -f prog.awk".into(),
+                    _ => format!(
+                        "option {} requires an argument",
+                        String::from_utf8_lossy(flag)
+                    ),
+                })),
             }
         };
         match flag {
@@ -167,7 +172,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
                         .push((spec[..eq].to_vec(), spec[eq + 1..].to_vec())),
                     None => {
                         return Err(Some(format!(
-                            "improper assignment: -v {}",
+                            "-v needs name=value, for example -v limit=10, but got '{}'",
                             String::from_utf8_lossy(&spec)
                         )));
                     }
@@ -176,7 +181,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             b"-f" => progfiles.push(value()?),
             _ => {
                 return Err(Some(format!(
-                    "unknown option {}",
+                    "unknown option {}; run hawkr --help to see the options",
                     String::from_utf8_lossy(arg)
                 )));
             }
@@ -200,7 +205,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
                 }),
                 Err(e) => {
                     return Err(Some(format!(
-                        "couldn't open file {}: {}",
+                        "can't read program file {}: {}",
                         String::from_utf8_lossy(path),
                         crate::io::strerror(&e)
                     )));
@@ -221,6 +226,24 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     Ok(Parsed { units, config })
 }
 
+/// Write bytes to standard output.  A closed pipe ends quietly; any other
+/// failure is the same one-line error as a failed program write.
+fn write_stdout(bytes: &[u8]) -> Result<(), Option<String>> {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+            die_of_sigpipe();
+            Ok(())
+        }
+        Err(e) => Err(Some(format!(
+            "can't write to standard output: {}",
+            crate::io::strerror(&e)
+        ))),
+    }
+}
+
 /// Run hawkr with `args` (the command line without the program name) and
 /// return the process exit status.
 pub fn main(args: Vec<Vec<u8>>) -> i32 {
@@ -234,7 +257,11 @@ pub fn main(args: Vec<Vec<u8>>) -> i32 {
         Ok(p) => p,
         Err(None) => return 0,
         Err(Some(msg)) => {
-            report(&format!("hawkr: {msg}\n{USAGE}"));
+            if msg.starts_with("can't write to standard output:") {
+                report(&format!("hawkr: {msg}\n"));
+            } else {
+                report(&format!("hawkr: {msg}\n{USAGE}"));
+            }
             return 2;
         }
     };
@@ -272,7 +299,12 @@ fn on_big_stack<F: FnOnce(usize) -> i32 + Send + 'static>(job: F) -> i32 {
             return match handle.join() {
                 Ok(Some(status)) => status,
                 _ => {
-                    report("hawkr: internal error\n");
+                    report_bytes(&crate::diagnostic::render(
+                        crate::diagnostic::Shape::Internal,
+                        "internal error: internal error",
+                        None,
+                        None,
+                    ));
                     2
                 }
             };
@@ -289,28 +321,88 @@ fn on_big_stack<F: FnOnce(usize) -> i32 + Send + 'static>(job: F) -> i32 {
 /// or error on standard error, and return the exit status.
 fn run(parsed: Parsed) -> i32 {
     let stack_size = parsed.config.stack_size;
-    let result =
-        crate::parser::parse_units_with_stack(&parsed.units, stack_size).and_then(|program| {
-            for warning in &program.warnings {
-                report(&format!("hawkr: warning: {warning}\n"));
-            }
-            let mut interp = Interp::new(&program, &parsed.config).map_err(|u| match u {
-                crate::interp::Unwind::Err(e) => e,
-                crate::interp::Unwind::Exit => Error::Runtime("exit".into()),
-                crate::interp::Unwind::Next => Error::Runtime("next".into()),
-                crate::interp::Unwind::NextFile => Error::Runtime("nextfile".into()),
-            })?;
-            interp.run()
-        });
-    match result {
+    let program = match crate::parser::parse_units_located(&parsed.units, stack_size) {
+        Ok(program) => program,
+        Err(located) => {
+            report_bytes(&crate::diagnostic::render_error(
+                &located.error,
+                located.span,
+                &parsed.units,
+                None,
+            ));
+            return 2;
+        }
+    };
+    for warning in &program.warnings {
+        let diag = crate::diagnostic::describe(
+            &Error::syntax(&warning.message, warning.span.line),
+            Some(warning.span),
+            &program.source,
+            None,
+        );
+        report_bytes(&crate::diagnostic::render(
+            crate::diagnostic::Shape::Warning,
+            &warning.message,
+            Some(&diag),
+            None,
+        ));
+    }
+    let mut interp = match Interp::new(&program, &parsed.config) {
+        Ok(interp) => interp,
+        Err(crate::interp::Unwind::Err(e)) => {
+            report_runtime(&program, None, None, &e);
+            return 2;
+        }
+        Err(other) => {
+            let detail = match other {
+                crate::interp::Unwind::Exit => "exit",
+                crate::interp::Unwind::Next => "next",
+                crate::interp::Unwind::NextFile => "nextfile",
+                crate::interp::Unwind::Err(_) => unreachable!(),
+            };
+            report_runtime(
+                &program,
+                None,
+                None,
+                &Error::Runtime(format!("internal error: {detail}")),
+            );
+            return 2;
+        }
+    };
+    match interp.run() {
         Ok(status) => status,
         Err(Error::BrokenPipe) => die_of_sigpipe(),
         Err(e) => {
             let _ = std::io::stdout().flush();
-            report(&format!("hawkr: {e}\n"));
+            report_runtime(
+                &program,
+                interp.error_span,
+                Some(interp.input_location()),
+                &e,
+            );
             2
         }
     }
+}
+
+/// Print a runtime or internal error with whatever location is known.
+fn report_runtime(
+    program: &crate::ast::Program,
+    span: Option<crate::source::Span>,
+    input: Option<crate::source::InputLocation>,
+    error: &Error,
+) {
+    report_bytes(&crate::diagnostic::render_error(
+        error,
+        span,
+        &program.source,
+        input,
+    ));
+}
+
+fn report_bytes(bytes: &[u8]) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(bytes);
 }
 
 /// Write a message to standard error.  `eprintln!` would panic if standard
@@ -364,7 +456,7 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
         }
     };
     on_big_stack(move |stack_size| {
-        match crate::parser::parse_units_with_stack(&parsed.units, stack_size) {
+        match crate::parser::parse_units_located(&parsed.units, stack_size) {
             Ok(program) => match crate::vm::compile_program(&program) {
                 Ok(compiled) => {
                     let listing = crate::vm::dump_compiled(&compiled);
@@ -374,7 +466,7 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
                         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => die_of_sigpipe(),
                         Err(e) => {
                             report(&format!(
-                                "hawkr: write error on standard output ({})\n",
+                                "hawkr: can't write to standard output: {}\n",
                                 crate::io::strerror(&e)
                             ));
                             2
@@ -390,8 +482,13 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
                     2
                 }
             },
-            Err(e) => {
-                report(&format!("hawkr: {e}\n"));
+            Err(located) => {
+                report_bytes(&crate::diagnostic::render_error(
+                    &located.error,
+                    located.span,
+                    &parsed.units,
+                    None,
+                ));
                 2
             }
         }
@@ -413,13 +510,25 @@ fn dump_ast(args: &[Vec<u8>]) -> i32 {
     };
     // The parser recurses too, so it also gets the big stack.
     on_big_stack(move |stack_size| {
-        match crate::parser::parse_units_with_stack(&parsed.units, stack_size) {
+        match crate::parser::parse_units_located(&parsed.units, stack_size) {
             Ok(program) => {
-                println!("{}", crate::ast::dump_program(&program));
-                0
+                let text = format!("{}\n", crate::ast::dump_program(&program));
+                match write_stdout(text.as_bytes()) {
+                    Ok(()) => 0,
+                    Err(Some(msg)) => {
+                        report(&format!("hawkr: {msg}\n"));
+                        2
+                    }
+                    Err(None) => 0,
+                }
             }
-            Err(e) => {
-                report(&format!("hawkr: {e}\n"));
+            Err(located) => {
+                report_bytes(&crate::diagnostic::render_error(
+                    &located.error,
+                    located.span,
+                    &parsed.units,
+                    None,
+                ));
                 2
             }
         }

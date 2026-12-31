@@ -44,7 +44,7 @@ use crate::ast::{
 };
 use crate::error::Error;
 use crate::interp::stack_position;
-use crate::lexer::{Builtin, Tok, Token, tokenize};
+use crate::lexer::{Builtin, Tok, Token};
 use crate::source::{SourceMap, Span};
 
 /// The special variables.  POSIX forbids using one as a function name or a
@@ -75,20 +75,52 @@ pub fn parse_with_stack(source: &[u8], stack_size: usize) -> Result<Program, Err
 /// today's messages stay the same; the map is kept on the program so a
 /// later message can name the file.
 pub fn parse_units_with_stack(map: &SourceMap, stack_size: usize) -> Result<Program, Error> {
-    let source = map.joined_text();
-    let mut tokens = tokenize(&source)?;
-    for t in &mut tokens {
-        t.unit = map.unit_for_joined_line(t.line);
+    parse_units_located(map, stack_size).map_err(|e| e.error)
+}
+
+/// Turn joined line numbers inside a syntax message into file-local ones.
+fn localize_syntax(error: Error, map: &SourceMap, parser: &Parser) -> Error {
+    let Error::Syntax { msg, line } = error else {
+        return error;
+    };
+    let mut msg = msg;
+    if let Some(rest) = msg.strip_prefix("function ")
+        && let Some((name, tail)) = rest.split_once(" is already defined on line ")
+        && let Some(first) = parser
+            .function_spans
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, span)| map.resolve(*span))
+    {
+        let _ = tail;
+        msg = format!(
+            "function {name} is already defined on line {}, column {}",
+            first.line, first.column
+        );
     }
-    let mut parser = Parser::new(tokens);
-    parser.stack_budget = match stack_size {
-        0 => 2 << 20,
-        n => n,
-    } / 2;
-    let mut prog = parser.parse_program()?;
-    prog.source = map.clone();
-    prog.spans = index_spans(&prog, &parser.expr_spans, &parser.stmt_spans);
-    Ok(prog)
+    if msg.starts_with("the program ended before the '{'")
+        || msg.starts_with("expected '}' to close the '{'")
+    {
+        if let Some(open) = parser.open_braces.last().copied() {
+            let pos = map.resolve(open);
+            msg = if msg.starts_with("the program ended") {
+                format!(
+                    "the program ended before the '{{' on line {}, column {} was closed",
+                    pos.line, pos.column
+                )
+            } else {
+                let found = msg
+                    .rsplit_once("but found ")
+                    .map(|(_, f)| f.to_string())
+                    .unwrap_or_default();
+                format!(
+                    "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
+                    pos.line, pos.column
+                )
+            };
+        }
+    }
+    Error::Syntax { msg, line }
 }
 
 /// A parse failure together with the span of the syntax-error site.
@@ -130,7 +162,7 @@ pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program
             Ok(prog)
         }
         Err(error) => Err(LocatedError {
-            error,
+            error: localize_syntax(error, map, &parser),
             span: parser.last_error_span,
         }),
     }
@@ -248,7 +280,16 @@ struct Parser {
     /// built into the program, so storing one costs nothing.
     in_special: Option<&'static str>,
     /// Every name used as a variable or array, with its span.
-    var_uses: Vec<(String, Span)>,
+    /// The flag is true when the next token is `(`, as in `f (1)`.
+    var_uses: Vec<(String, Span, bool)>,
+    /// Parameter names, with the function and the parameter span.
+    param_spans: Vec<(String, String, Span)>,
+    /// Function definitions, so a second one can name the first.
+    function_spans: Vec<(String, Span)>,
+    /// Spans of `{` tokens whose blocks are still open.
+    open_braces: Vec<Span>,
+    /// Opening `(` of the most recent parenthesised list.
+    last_group_span: Option<Span>,
     /// Every user function call: name, number of arguments, span.
     calls: Vec<(String, usize, Span)>,
     /// How deeply the recursive parsing functions are nested (see `nested`).
@@ -299,6 +340,10 @@ impl Parser {
             loop_depth: 0,
             in_special: None,
             var_uses: Vec::new(),
+            param_spans: Vec::new(),
+            function_spans: Vec::new(),
+            open_braces: Vec::new(),
+            last_group_span: None,
             calls: Vec::new(),
             depth: 0,
             links: 0,
@@ -346,7 +391,7 @@ impl Parser {
         // the stack were laid out unexpectedly; the check then just fails.
         let used = self.stack_base.wrapping_sub(stack_position());
         if self.too_deep(used) {
-            return Err(nested_too_deeply());
+            return Err(self.nested_error());
         }
         let (depth, links) = (self.depth, self.links);
         self.depth += 1;
@@ -381,7 +426,7 @@ impl Parser {
     fn link(&mut self) -> Result<(), Error> {
         let used = self.stack_base.wrapping_sub(stack_position());
         if self.too_deep(used) {
-            return Err(nested_too_deeply());
+            return Err(self.nested_error());
         }
         self.depth += 1;
         self.links += 1;
@@ -443,22 +488,35 @@ impl Parser {
         }
     }
 
-    /// Consume a token of `t`'s kind, or fail with "expected ...".
+    /// Consume a token of `t`'s kind, or fail with the general
+    /// "expected WHAT, but found THING" message.
     fn expect(&mut self, t: &Tok) -> Result<Token, Error> {
         if !self.at_kind(t) {
-            return Err(self.error(&format!("expected {}", py_repr(t.type_name().as_bytes()))));
+            let what = py_repr(t.type_name().as_bytes());
+            return Err(self.expected_error(&what));
         }
         Ok(self.advance())
     }
 
-    /// A syntax error at the current token: "msg, found 'x'".
-    fn error(&mut self, msg: &str) -> Error {
-        let shown = match self.tok() {
-            Tok::Eof => "end of input".to_string(),
-            t => py_repr(&t.shown()),
+    /// `expected WHAT, but found THING`, or `but the program ended`.
+    fn expected_error(&mut self, what: &str) -> Error {
+        let msg = if matches!(self.tok(), Tok::Eof) {
+            format!("expected {what}, but the program ended")
+        } else {
+            format!("expected {what}, but found {}", self.found_thing())
         };
+        self.error(&msg)
+    }
+
+    /// The current token as a message shows it, in quotes.
+    fn found_thing(&self) -> String {
+        py_repr(&self.tok().shown())
+    }
+
+    /// A syntax error at the current token.
+    fn error(&mut self, msg: &str) -> Error {
         self.last_error_span = Some(self.span());
-        Error::syntax(format!("{msg}, found {shown}"), self.line())
+        Error::syntax(msg, self.line())
     }
 
     fn skip_newlines(&mut self) {
@@ -499,6 +557,7 @@ impl Parser {
                 line: t.line,
                 column: t.column,
             },
+            self.at(&Tok::LParen),
         ));
         name
     }
@@ -511,15 +570,20 @@ impl Parser {
 
     fn check_no_group(&mut self, e: &Expr) -> Result<(), Error> {
         if matches!(e, Expr::Group(_)) {
+            if let Some(span) = self.last_group_span {
+                self.last_error_span = Some(span);
+            }
             return Err(self.group_error());
         }
         Ok(())
     }
 
     fn group_error(&mut self) -> Error {
-        self.last_error_span = Some(self.span());
+        if self.last_error_span.is_none() {
+            self.last_error_span = Some(self.span());
+        }
         Error::syntax(
-            "parenthesised list is only valid before 'in' or after print",
+            "a list in brackets, such as (1, 2), can only be used before 'in', as in (i, j) in arr, or after print",
             self.line(),
         )
     }
@@ -546,18 +610,23 @@ impl Parser {
                     | Tok::Pipe
             );
             if !(ends_print && self.print_group_at == Some(start)) {
+                let t = &self.tokens[start];
+                self.last_error_span = Some(Span {
+                    unit: t.unit,
+                    line: t.line,
+                    column: t.column,
+                });
                 return Err(self.group_error());
             }
         }
         let t = &self.tokens[start];
-        Ok(self.note_expr(
-            Span {
-                unit: t.unit,
-                line: t.line,
-                column: t.column,
-            },
-            Expr::Group(exprs),
-        ))
+        let span = Span {
+            unit: t.unit,
+            line: t.line,
+            column: t.column,
+        };
+        self.last_group_span = Some(span);
+        Ok(self.note_expr(span, Expr::Group(exprs)))
     }
 
     // -------------------------------------------------------------- program
@@ -585,37 +654,45 @@ impl Parser {
     /// Calling a function that is never defined is not an error here: like
     /// onetrue-awk and gawk, it fails only if the call actually runs.
     fn check_functions(&mut self, prog: &mut Program) -> Result<(), Error> {
-        for (name, span) in &self.var_uses {
+        for (name, span, call_with_space) in &self.var_uses {
             if prog.function(name).is_some() {
+                self.last_error_span = Some(*span);
+                let msg = if *call_with_space {
+                    format!(
+                        "there must be no space between a function name and its '(': write {name}(1), not {name} (1)"
+                    )
+                } else {
+                    format!("'{name}' is a function, so it can't be used as a variable or array")
+                };
+                return Err(Error::syntax(msg, span.line));
+            }
+        }
+        for (func, param, span) in &self.param_spans {
+            if prog.function(param).is_some() {
                 self.last_error_span = Some(*span);
                 return Err(Error::syntax(
                     format!(
-                        "function {name} called with a space before '(' or used as a variable or array"
+                        "parameter '{param}' of function {func} has the same name as a function; rename the parameter"
                     ),
                     span.line,
                 ));
-            }
-        }
-        for f in &prog.functions {
-            for p in &f.params {
-                if prog.function(p).is_some() {
-                    return Err(Error::syntax_no_line(format!(
-                        "function {}: parameter {p} has the name of a function",
-                        f.name
-                    )));
-                }
             }
         }
         for (name, nargs, span) in &self.calls {
             if let Some(f) = prog.function(name)
                 && *nargs > f.params.len()
             {
-                let line = span.line;
-                let msg = format!(
-                    "line {line}: function {name} called with {nargs} args, accepts only {}",
-                    f.params.len()
-                );
-                prog.warnings.push(msg);
+                let accepts = f.params.len();
+                let value = if accepts == 1 { "value" } else { "values" };
+                let given = if *nargs == 1 { "value" } else { "values" };
+                let extra = if *nargs - accepts == 1 { "one" } else { "ones" };
+                let used = if *nargs - accepts == 1 { "is" } else { "are" };
+                prog.warnings.push(crate::ast::Warning {
+                    message: format!(
+                        "function {name} accepts only {accepts} {value} but is given {nargs} {given}; the extra {extra} {used} not used"
+                    ),
+                    span: *span,
+                });
             }
         }
         Ok(())
@@ -650,7 +727,7 @@ impl Parser {
                 // fail confusingly later.
                 self.last_error_span = Some(self.span());
                 return Err(Error::syntax(
-                    "'func' is not POSIX awk; write 'function' to define a function",
+                    "'func' isn't part of POSIX AWK; write 'function' instead",
                     self.line(),
                 ));
             }
@@ -674,9 +751,9 @@ impl Parser {
                 if self.accept(&Tok::Comma) {
                     self.skip_newlines();
                     if matches!(self.tok(), Tok::Begin | Tok::End | Tok::LBrace) {
-                        return Err(
-                            self.error("expected an expression after ',' in a range pattern")
-                        );
+                        return Err(self.error(
+                            "a range pattern needs a second pattern after the ',', as in /start/, /end/",
+                        ));
                     }
                     end = Some(self.parse_pattern()?);
                 }
@@ -685,7 +762,10 @@ impl Parser {
                 } else if matches!(self.tok(), Tok::Newline | Tok::Semicolon | Tok::Eof) {
                     None
                 } else {
-                    return Err(self.error("expected newline or '{' after pattern"));
+                    let found = self.found_thing();
+                    return Err(self.error(&format!(
+                        "after a pattern, expected '{{' or a new line, but found {found}"
+                    )));
                 };
                 prog.item_order
                     .push(crate::ast::TopItem::Rule(prog.rules.len()));
@@ -716,23 +796,38 @@ impl Parser {
         let name_span = self.span();
         let name = match self.tok() {
             Tok::Name(n) | Tok::FuncName(n) => n.clone(),
-            _ => return Err(self.error("expected function name")),
+            _ => {
+                let found = self.found_thing();
+                return Err(self.error(&format!(
+                    "expected a function name after 'function', but found {found}"
+                )));
+            }
         };
         self.advance();
         if SPECIAL_VARS.contains(&name.as_str()) {
             self.last_error_span = Some(name_span);
             return Err(Error::syntax(
-                format!("{name} is a special variable and cannot be a function name"),
+                format!("{name} is a built-in variable, so it can't be a function name"),
                 line,
             ));
         }
-        if prog.function(&name).is_some() {
+        if let Some(first) = self.function_spans.iter().find(|(n, _)| n == &name) {
+            let first = first.1;
             self.last_error_span = Some(name_span);
+            // The first definition's line is the file-local line once the
+            // source map resolves it.  Joined lines are resolved later, so
+            // store both positions in the sentence after resolution... the
+            // parser only has joined lines here.  The CLI rewrites this
+            // placeholder from the stored first span.
             return Err(Error::syntax(
-                format!("function {name} is defined twice"),
+                format!(
+                    "function {name} is already defined on line {}, column {}",
+                    first.line, first.column
+                ),
                 line,
             ));
         }
+        self.function_spans.push((name.clone(), name_span));
         self.expect(&Tok::LParen)?;
         let mut params: Vec<String> = Vec::new();
         if !self.at(&Tok::RParen) {
@@ -740,19 +835,23 @@ impl Parser {
                 let pline = self.line();
                 let pspan = self.span();
                 let Tok::Name(p) = self.tok().clone() else {
-                    return Err(self.error("expected parameter name"));
+                    let found = self.found_thing();
+                    return Err(
+                        self.error(&format!("expected a parameter name, but found {found}"))
+                    );
                 };
                 self.advance();
+                self.param_spans.push((name.clone(), p.clone(), pspan));
                 let problem = if p == name {
                     Some(format!(
-                        "function {name}: parameter has the same name as the function"
+                        "function {name} has a parameter also called {name}; rename the parameter"
                     ))
                 } else if SPECIAL_VARS.contains(&p.as_str()) {
                     Some(format!(
-                        "function {name}: special variable {p} cannot be a parameter"
+                        "{p} is a built-in variable, so it can't be a parameter of function {name}"
                     ))
                 } else if params.contains(&p) {
-                    Some(format!("function {name}: parameter {p} appears twice"))
+                    Some(format!("parameter {p} appears twice in function {name}"))
                 } else {
                     None
                 };
@@ -794,18 +893,42 @@ impl Parser {
     // ----------------------------------------------------------- statements
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, Error> {
+        let open = self.span();
         self.expect(&Tok::LBrace)?;
+        self.open_braces.push(open);
         let mut body = Vec::new();
         loop {
             self.skip_terminators();
             if self.accept(&Tok::RBrace) {
+                self.open_braces.pop();
                 return Ok(body);
             }
             if self.at(&Tok::Eof) {
-                return Err(self.error("missing '}'"));
+                let open = self.open_braces.last().copied().unwrap_or(open);
+                return Err(self.error(&format!(
+                    "the program ended before the '{{' on line {}, column {} was closed",
+                    open.line, open.column
+                )));
+            }
+            if !self.starts_statement() {
+                let open = self.open_braces.last().copied().unwrap_or(open);
+                let found = self.found_thing();
+                return Err(self.error(&format!(
+                    "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
+                    open.line, open.column
+                )));
             }
             body.push(self.parse_statement()?);
         }
+    }
+
+    /// Whether the current token can begin a statement.  Anything else
+    /// inside a block is reported as a missing `}`.
+    fn starts_statement(&self) -> bool {
+        !matches!(
+            self.tok(),
+            Tok::RBrace | Tok::Eof | Tok::Else | Tok::RParen | Tok::RBracket
+        )
     }
 
     /// A simple statement ends at `;` or newline, or just before `}`.
@@ -813,7 +936,8 @@ impl Parser {
         if matches!(self.tok(), Tok::Semicolon | Tok::Newline) {
             self.advance();
         } else if !matches!(self.tok(), Tok::RBrace | Tok::Eof) {
-            return Err(self.error("expected ';' or newline"));
+            let found = self.found_thing();
+            return Err(self.error(&format!("unexpected {found}")));
         }
         Ok(())
     }
@@ -908,7 +1032,10 @@ impl Parser {
     fn parse_if(&mut self) -> Result<Stmt, Error> {
         let span = self.span();
         self.expect(&Tok::If)?;
-        self.expect(&Tok::LParen)?;
+        if !self.at(&Tok::LParen) {
+            return Err(self.expected_error("'(' after if"));
+        }
+        self.advance();
         let test = self.parse_paren_expr()?;
         self.expect(&Tok::RParen)?;
         let then = Box::new(self.parse_body()?);
@@ -1017,7 +1144,10 @@ impl Parser {
                 if self.loop_depth == 0 {
                     let word = if is_break { "break" } else { "continue" };
                     self.last_error_span = Some(stmt_span);
-                    return Err(Error::syntax(format!("{word} is not inside a loop"), line));
+                    return Err(Error::syntax(
+                        format!("{word} can only be used inside a loop (while, do or for)"),
+                        line,
+                    ));
                 }
                 self.advance();
                 Ok(self.note_stmt(
@@ -1035,7 +1165,12 @@ impl Parser {
                 // parsing (onetrue-awk only when it runs), and so do we.
                 if let Some(which) = self.in_special {
                     self.last_error_span = Some(stmt_span);
-                    return Err(Error::syntax(format!("next used in {which} action"), line));
+                    let msg = if which == "BEGIN" {
+                        "next can't be used in a BEGIN action, because no input has been read yet"
+                    } else {
+                        "next can't be used in an END action, because all the input has been read"
+                    };
+                    return Err(Error::syntax(msg, line));
                 }
                 // In a function body it is allowed: POSIX restricts `next`
                 // only when "invoked in a BEGIN or END action" (gawk agrees;
@@ -1052,13 +1187,16 @@ impl Parser {
                 // it, gawk allows it, and we follow the majority.
                 if let Some(which) = self.in_special {
                     self.last_error_span = Some(stmt_span);
-                    return Err(Error::syntax(
-                        format!("nextfile used in {which} action"),
-                        line,
-                    ));
+                    let msg = if which == "BEGIN" {
+                        "nextfile can't be used in a BEGIN action, because no input has been read yet"
+                    } else {
+                        "nextfile can't be used in an END action, because all the input has been read"
+                    };
+                    return Err(Error::syntax(msg, line));
                 }
                 if let Some(f) = &self.in_function {
-                    let msg = format!("nextfile is not allowed inside a function ({f})");
+                    let msg =
+                        format!("nextfile can't be used inside a function (here, function {f})");
                     self.last_error_span = Some(stmt_span);
                     return Err(Error::syntax(msg, line));
                 }
@@ -1068,7 +1206,10 @@ impl Parser {
             Tok::Return => {
                 if self.in_function.is_none() {
                     self.last_error_span = Some(stmt_span);
-                    return Err(Error::syntax("return outside a function", line));
+                    return Err(Error::syntax(
+                        "return can only be used inside a function",
+                        line,
+                    ));
                 }
                 self.advance();
                 let value = self.parse_optional_expr()?;
@@ -1193,7 +1334,9 @@ impl Parser {
         let left = self.parse_ternary()?;
         if let Some(op) = assign_op(self.tok()) {
             if !left.is_lvalue() {
-                return Err(self.error("assignment to non-lvalue"));
+                return Err(
+                    self.error("only a variable, an array element or a field can be assigned to")
+                );
             }
             let span = self.span();
             self.advance();
@@ -1490,7 +1633,12 @@ impl Parser {
             let target = self.parse_postfix()?;
             if !target.is_lvalue() {
                 let op = if incr { "++" } else { "--" };
-                return Err(self.error(&format!("{op} applied to non-lvalue")));
+                // Point at the operator, which has already been consumed.
+                self.last_error_span = Some(span);
+                return Err(Error::syntax(
+                    format!("{op} only works on a variable, an array element or a field"),
+                    span.line,
+                ));
             }
             return Ok(self.note_expr(
                 span,
@@ -1669,7 +1817,10 @@ impl Parser {
                     },
                 ))
             }
-            _ => Err(self.error("unexpected token")),
+            _ => {
+                let found = self.found_thing();
+                Err(self.error(&format!("unexpected {found}")))
+            }
         }
     }
 
@@ -1688,7 +1839,11 @@ impl Parser {
             if b == Builtin::Length {
                 return Ok(self.note_expr(builtin_span, Expr::Call(b, Vec::new())));
             }
-            return Err(self.error(&format!("expected '(' after {}", b.name())));
+            return Err(self.error(&format!(
+                "{} needs brackets around its argument, as in {}(4)",
+                b.name(),
+                b.name()
+            )));
         }
         let mut parenthesised = Vec::new();
         let args = self.parse_call_args(Some(&mut parenthesised))?;
@@ -1696,18 +1851,26 @@ impl Parser {
         // never runs (mawk and gawk; onetrue-awk for most builtins).
         let (lo, hi) = b.arity();
         if !(lo..=hi).contains(&args.len()) {
-            let want = if lo == hi {
-                lo.to_string()
+            let msg = if lo == hi {
+                let word = if lo == 1 { "argument" } else { "arguments" };
+                format!(
+                    "{} takes {lo} {word}, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             } else if hi == usize::MAX {
-                format!("at least {lo}")
+                format!(
+                    "{} takes at least {lo} arguments, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             } else {
-                format!("{lo} to {hi}")
+                format!(
+                    "{} takes {lo} or {hi} arguments, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             };
-            let msg = format!(
-                "function {} called with {} args (takes {want})",
-                b.name(),
-                args.len()
-            );
             self.last_error_span = Some(builtin_span);
             return Err(Error::syntax(msg, line));
         }
@@ -1715,9 +1878,10 @@ impl Parser {
         // anything else while parsing (gawk only when it runs).  `(a)` makes
         // the same tree as `a`, hence the separate `parenthesised` record.
         if b == Builtin::Split && !(matches!(args[1], Expr::Var(_)) && !parenthesised[1]) {
+            // Point at the second argument when the parser still knows it.
             self.last_error_span = Some(builtin_span);
             return Err(Error::syntax(
-                "split: second argument must be an array name",
+                "the second argument to split must be an array name, as in split(s, parts)",
                 line,
             ));
         }
@@ -1730,7 +1894,8 @@ impl Parser {
             && (!args[2].is_lvalue() || parenthesised[2])
         {
             let msg = format!(
-                "{}: third argument must be a variable, element or field",
+                "the third argument to {} must be a variable, an array element or a field, because {} changes it",
+                b.name(),
                 b.name()
             );
             self.last_error_span = Some(builtin_span);
@@ -2036,12 +2201,12 @@ fn index_expr(
     *ei += 1;
 }
 
-/// The error for a program nested past the parser's limit.  It has no
-/// "syntax error at source line N" prefix: the text is not wrong, just too
-/// deep to handle, and pyawk words it the same way ("program is nested too
-/// deeply").
-fn nested_too_deeply() -> Error {
-    Error::Runtime("program is nested too deeply".into())
+impl Parser {
+    /// The program is nested past the parser's limit.  This is a syntax
+    /// error at the place the limit was reached.
+    fn nested_error(&mut self) -> Error {
+        self.error("the program is nested too deeply to read")
+    }
 }
 
 #[cfg(test)]

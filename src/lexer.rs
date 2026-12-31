@@ -416,16 +416,17 @@ pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source:
         col: 1,
         unit: 0,
         tokens: Vec::new(),
+        error_span: None,
     };
     match lx.run() {
         Ok(()) => Ok(lx.tokens),
         Err(error) => Err((
             error,
-            crate::source::Span {
+            lx.error_span.unwrap_or(crate::source::Span {
                 unit: 0,
                 line: lx.line,
                 column: lx.col,
-            },
+            }),
         )),
     }
 }
@@ -545,13 +546,33 @@ struct Lexer<'a> {
     col: u32,
     unit: u32,
     tokens: Vec<Token>,
+    /// Where a lexer error should point.  Unterminated strings and
+    /// regular expressions point at the opening quote or slash, not at
+    /// the place the scan gave up.
+    error_span: Option<crate::source::Span>,
 }
 
 // `impl` blocks hold the methods of a type.  `&mut self` means the method
 // may modify the lexer.
 impl Lexer<'_> {
-    fn error(&self, msg: &str) -> Error {
+    fn error(&mut self, msg: &str) -> Error {
+        if self.error_span.is_none() {
+            self.error_span = Some(crate::source::Span {
+                unit: self.unit,
+                line: self.line,
+                column: self.col,
+            });
+        }
         Error::syntax(msg, self.line)
+    }
+
+    /// Point a later lexer error at this line and column.
+    fn mark_error_at(&mut self, line: u32, column: u32) {
+        self.error_span = Some(crate::source::Span {
+            unit: self.unit,
+            line,
+            column,
+        });
     }
 
     /// The previous token, if any.  `Option<&Tok>` is either `None` or a
@@ -671,7 +692,9 @@ impl Lexer<'_> {
             let c = match self.at(i) {
                 None | Some(b'\n') => {
                     self.sync_error_col(i);
-                    return Err(self.error("unterminated string"));
+                    // The approved message points at the opening quote.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this string has no closing \""));
                 }
                 Some(c) => c,
             };
@@ -737,7 +760,9 @@ impl Lexer<'_> {
             let c = match self.at(i) {
                 None | Some(b'\n') => {
                     self.sync_error_col(i);
-                    return Err(self.error("unterminated regular expression"));
+                    // The approved message points at the opening slash.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this regular expression has no closing /"));
                 }
                 Some(c) => c,
             };
@@ -885,12 +910,24 @@ impl Lexer<'_> {
                 Ok(())
             }
             None => {
-                // `escape_ascii` shows a non-printable byte as `\xNN`.
-                let shown = rest[0].escape_ascii();
-                Err(self.error(&format!("unexpected character '{shown}'")))
+                // Show the character itself, including a non-ASCII letter
+                // such as é.  A byte that is not part of a UTF-8 character
+                // is shown as that one byte.
+                let shown = show_unexpected(rest);
+                self.mark_error_at(self.line, self.col);
+                Err(self.error(&format!("'{shown}' isn't part of the AWK language")))
             }
         }
     }
+}
+
+/// The character an unexpected-character error names.
+///
+/// A valid UTF-8 sequence is shown as that character, so `é` is not
+/// printed as a byte code.  Any other byte is shown as itself.
+fn show_unexpected(rest: &[u8]) -> String {
+    let n = crate::charset::char_len(rest, 0).max(1).min(rest.len());
+    String::from_utf8_lossy(&rest[..n]).into_owned()
 }
 
 /// Position of `needle` within `hay`, if present.

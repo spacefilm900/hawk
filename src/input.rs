@@ -119,7 +119,7 @@ impl RecordReader {
                     self.buf.truncate(old);
                     self.eof = true;
                     return Err(Error::Runtime(format!(
-                        "read error ({})",
+                        "can't read standard input: {}",
                         crate::io::strerror(&e)
                     )));
                 }
@@ -152,7 +152,9 @@ impl RecordReader {
             1 => self.read_byte_into(rs[0], out),
             _ => match regex {
                 Some(find) => self.read_regex_into(find, out),
-                None => Err(Error::Runtime("multi-character RS needs a regex".into())),
+                None => Err(Error::Runtime(
+                    "internal error: multi-character RS needs a regex".into(),
+                )),
             },
         }
     }
