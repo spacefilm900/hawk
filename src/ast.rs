@@ -282,6 +282,9 @@ pub struct Program {
     pub end: Vec<Vec<Stmt>>,
     pub functions: Vec<Function>,
     pub warnings: Vec<String>,
+    /// The program units and how joined lines map back to a `-f` file.
+    /// Existing tests that build a `Program` by hand leave this empty.
+    pub source: crate::source::SourceMap,
 }
 
 impl Program {

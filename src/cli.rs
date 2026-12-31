@@ -97,7 +97,7 @@ const STACK_SIZES: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
 
 /// What the options asked for.
 struct Parsed {
-    source: Vec<u8>,
+    units: crate::source::SourceMap,
     config: Config,
 }
 
@@ -183,8 +183,8 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
         }
         i += 1;
     }
-    let source = if !progfiles.is_empty() {
-        let mut chunks = Vec::new();
+    let units = if !progfiles.is_empty() {
+        let mut units = Vec::new();
         for path in &progfiles {
             let text = if path == b"-" {
                 let mut buf = Vec::new();
@@ -194,7 +194,10 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
                 std::fs::read(std::ffi::OsStr::from_bytes(path))
             };
             match text {
-                Ok(t) => chunks.push(t),
+                Ok(t) => units.push(crate::source::SourceUnit {
+                    name: Some(path.clone()),
+                    text: t,
+                }),
                 Err(e) => {
                     return Err(Some(format!(
                         "couldn't open file {}: {}",
@@ -204,18 +207,18 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
                 }
             }
         }
-        chunks.join(&b'\n')
+        crate::source::SourceMap::from_units(units)
     } else {
         match args.get(i) {
             Some(text) => {
                 i += 1;
-                text.clone()
+                crate::source::SourceMap::command_line(text)
             }
             None => return Err(Some("no program given".into())),
         }
     };
     config.operands = args[i..].to_vec();
-    Ok(Parsed { source, config })
+    Ok(Parsed { units, config })
 }
 
 /// Run hawkr with `args` (the command line without the program name) and
@@ -286,18 +289,19 @@ fn on_big_stack<F: FnOnce(usize) -> i32 + Send + 'static>(job: F) -> i32 {
 /// or error on standard error, and return the exit status.
 fn run(parsed: Parsed) -> i32 {
     let stack_size = parsed.config.stack_size;
-    let result = crate::parser::parse_with_stack(&parsed.source, stack_size).and_then(|program| {
-        for warning in &program.warnings {
-            report(&format!("hawkr: warning: {warning}\n"));
-        }
-        let mut interp = Interp::new(&program, &parsed.config).map_err(|u| match u {
-            crate::interp::Unwind::Err(e) => e,
-            crate::interp::Unwind::Exit => Error::Runtime("exit".into()),
-            crate::interp::Unwind::Next => Error::Runtime("next".into()),
-            crate::interp::Unwind::NextFile => Error::Runtime("nextfile".into()),
-        })?;
-        interp.run()
-    });
+    let result =
+        crate::parser::parse_units_with_stack(&parsed.units, stack_size).and_then(|program| {
+            for warning in &program.warnings {
+                report(&format!("hawkr: warning: {warning}\n"));
+            }
+            let mut interp = Interp::new(&program, &parsed.config).map_err(|u| match u {
+                crate::interp::Unwind::Err(e) => e,
+                crate::interp::Unwind::Exit => Error::Runtime("exit".into()),
+                crate::interp::Unwind::Next => Error::Runtime("next".into()),
+                crate::interp::Unwind::NextFile => Error::Runtime("nextfile".into()),
+            })?;
+            interp.run()
+        });
     match result {
         Ok(status) => status,
         Err(Error::BrokenPipe) => die_of_sigpipe(),
@@ -360,7 +364,7 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
         }
     };
     on_big_stack(move |stack_size| {
-        match crate::parser::parse_with_stack(&parsed.source, stack_size) {
+        match crate::parser::parse_units_with_stack(&parsed.units, stack_size) {
             Ok(program) => match crate::vm::compile_program(&program) {
                 Ok(compiled) => {
                     let listing = crate::vm::dump_compiled(&compiled);
@@ -409,7 +413,7 @@ fn dump_ast(args: &[Vec<u8>]) -> i32 {
     };
     // The parser recurses too, so it also gets the big stack.
     on_big_stack(move |stack_size| {
-        match crate::parser::parse_with_stack(&parsed.source, stack_size) {
+        match crate::parser::parse_units_with_stack(&parsed.units, stack_size) {
             Ok(program) => {
                 println!("{}", crate::ast::dump_program(&program));
                 0

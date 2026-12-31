@@ -45,6 +45,7 @@ use crate::ast::{
 use crate::error::Error;
 use crate::interp::stack_position;
 use crate::lexer::{Builtin, Tok, Token, tokenize};
+use crate::source::SourceMap;
 
 /// The special variables.  POSIX forbids using one as a function name or a
 /// function parameter name (gawk enforces this for all of them; mawk and
@@ -66,13 +67,27 @@ pub fn parse(source: &[u8]) -> Result<Program, Error> {
 /// parser uses at most half of it, leaving the rest for the interpreter's
 /// own recursion over the deepest expressions.
 pub fn parse_with_stack(source: &[u8], stack_size: usize) -> Result<Program, Error> {
-    let tokens = tokenize(source)?;
+    parse_units_with_stack(&SourceMap::command_line(source), stack_size)
+}
+
+/// Parse program units (a command-line program, or each `-f` file).  The
+/// units are joined with newlines exactly as before, so line numbers in
+/// today's messages stay the same; the map is kept on the program so a
+/// later message can name the file.
+pub fn parse_units_with_stack(map: &SourceMap, stack_size: usize) -> Result<Program, Error> {
+    let source = map.joined_text();
+    let mut tokens = tokenize(&source)?;
+    for t in &mut tokens {
+        t.unit = map.unit_for_joined_line(t.line);
+    }
     let mut parser = Parser::new(tokens);
     parser.stack_budget = match stack_size {
         0 => 2 << 20,
         n => n,
     } / 2;
-    parser.parse_program()
+    let mut prog = parser.parse_program()?;
+    prog.source = map.clone();
+    Ok(prog)
 }
 
 /// Can this token begin an operand of implicit concatenation?  `+ - !`
@@ -1605,6 +1620,39 @@ mod tests {
             Expr::Assign(_, _, value) => *value,
             other => panic!("not an assignment: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_keeps_the_command_line_source_map() {
+        let prog = p("BEGIN { print 1 }");
+        assert_eq!(prog.source.units.len(), 1);
+        assert_eq!(prog.source.units[0].name, None);
+        assert_eq!(prog.source.units[0].text, b"BEGIN { print 1 }");
+    }
+
+    #[test]
+    fn parse_units_keeps_each_f_file() {
+        let map = crate::source::SourceMap::from_units(vec![
+            crate::source::SourceUnit {
+                name: Some(b"a.awk".to_vec()),
+                text: b"BEGIN { x = 1 }".to_vec(),
+            },
+            crate::source::SourceUnit {
+                name: Some(b"b.awk".to_vec()),
+                text: b"BEGIN { print x }".to_vec(),
+            },
+        ]);
+        let prog = parse_units_with_stack(&map, 0).unwrap();
+        assert_eq!(prog.source.units.len(), 2);
+        assert_eq!(prog.begin.len(), 2);
+        let pos = prog.source.resolve(crate::source::Span {
+            unit: 1,
+            line: 2,
+            column: 9,
+        });
+        assert_eq!(pos.file.as_deref(), Some(&b"b.awk"[..]));
+        assert_eq!(pos.line, 1);
+        assert_eq!(pos.line_text, b"BEGIN { print x }");
     }
 
     #[test]

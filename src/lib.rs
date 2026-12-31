@@ -30,6 +30,7 @@ pub mod lexer;
 pub mod parser;
 pub mod rand;
 pub mod regex;
+pub mod source;
 pub mod subst;
 mod unicode_tables;
 pub mod value;
