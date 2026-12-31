@@ -93,7 +93,8 @@ It has these jobs:
   test `regex::parse::tests::deep_nesting_is_an_error_not_a_crash` is
   skipped in the runner: it overflows an 8 MiB debug thread there, while
   the release binary completed the same depth of regex without crashing.
-  The test itself is not edited.
+  `runs_when_the_big_stack_cannot_be_reserved` is also skipped on macOS,
+  because `ulimit -v` is not supported there. Neither test is edited.
 * `challenge`: checks out awk-posix-challenge at the v0.6 commit, builds
   hawkr, and runs the challenge runner. A portable-case failure fails the
   job.
