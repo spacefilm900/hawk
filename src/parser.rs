@@ -127,6 +127,8 @@ fn localize_syntax(error: Error, map: &SourceMap, parser: &Parser) -> Error {
 pub struct LocatedError {
     pub error: Error,
     pub span: Option<Span>,
+    /// Raw message bytes when the text form would replace an invalid byte.
+    pub raw_message: Option<Vec<u8>>,
 }
 
 /// `parse`, keeping the span of a syntax error.  The error text is unchanged.
@@ -136,13 +138,14 @@ pub fn parse_located(source: &[u8]) -> Result<Program, LocatedError> {
 
 pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program, LocatedError> {
     let source = map.joined_text();
-    let mut tokens = match crate::lexer::tokenize_located(&source) {
+    let mut tokens = match crate::lexer::tokenize_located_raw(&source) {
         Ok(t) => t,
-        Err((error, mut span)) => {
+        Err((error, mut span, raw_message)) => {
             span.unit = map.unit_for_joined_line(span.line);
             return Err(LocatedError {
                 error,
                 span: Some(span),
+                raw_message,
             });
         }
     };
@@ -163,6 +166,7 @@ pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program
         Err(error) => Err(LocatedError {
             error: localize_syntax(error, map, &parser),
             span: parser.last_error_span,
+            raw_message: None,
         }),
     }
 }
@@ -579,7 +583,7 @@ impl Parser {
 
     fn group_error(&mut self) -> Error {
         if self.last_error_span.is_none() {
-            self.last_error_span = Some(self.span());
+            self.last_error_span = self.last_group_span.or(Some(self.span()));
         }
         Error::syntax(
             "a list in brackets, such as (1, 2), can only be used before 'in', as in (i, j) in arr, or after print",

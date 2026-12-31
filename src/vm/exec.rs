@@ -147,6 +147,20 @@ impl Vm {
         }
     }
 
+    fn op_span(
+        &self,
+        compiled: &Compiled,
+        top_spans: &[Option<crate::source::Span>],
+        func_ix: Option<usize>,
+        pc: usize,
+    ) -> Option<crate::source::Span> {
+        let table = match func_ix {
+            Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+            None => top_spans,
+        };
+        table.get(pc.saturating_sub(1)).copied().flatten()
+    }
+
     fn fail_span(
         &self,
         compiled: &Compiled,
@@ -644,7 +658,7 @@ impl Vm {
                     )));
                 }
                 Op::PrintBegin => {
-                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
+                    interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let (ofs, ors) = interp.vm_ofs_ors();
                     self.print_ofs = ofs;
                     self.print_ors = ors;
@@ -845,13 +859,16 @@ impl Vm {
                     self.stack.push(Value::Num(n));
                 }
                 Op::Sprintf(parts) => {
-                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
+                    let span = self.op_span(compiled, spans, *func_ix, *pc);
                     let mut args = Vec::new();
                     let depth = self.frames.len();
                     let convfmt = interp.vm_convfmt();
-                    for part in parts {
+                    // Evaluate the format first, then warn, then the other
+                    // arguments.  A nested sprintf therefore warns after
+                    // this call, the same order as the tree walker.
+                    if let Some(part) = parts.first() {
                         self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
-                        args.push(self.stack.pop().expect("sprintf arg"));
+                        args.push(self.stack.pop().expect("sprintf format"));
                     }
                     if let Some(fmt) = args.first() {
                         let fmt = interp.vm_to_str(fmt);
@@ -861,15 +878,14 @@ impl Vm {
                             self.fmt_text.extend_from_slice(&fmt);
                         }
                         let needed = crate::format::values_needed(&self.fmt_compiled);
-                        let given = args.len().saturating_sub(1);
+                        let given = parts.len().saturating_sub(1);
                         if needed > given {
-                            let span = interp.io_span.or_else(|| {
-                                parts
-                                    .first()
-                                    .and_then(|p| p.spans.first().copied().flatten())
-                            });
                             interp.warn_too_few(span, needed, given, true);
                         }
+                    }
+                    for part in parts.iter().skip(1) {
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
+                        args.push(self.stack.pop().expect("sprintf arg"));
                     }
                     let out = interp.vm_sprintf_values(&args, &convfmt)?;
                     self.stack.push(Value::Str(Rc::from(out)));
@@ -1014,7 +1030,7 @@ impl Vm {
                     self.stack.push(n);
                 }
                 Op::Getline { kind, target } => {
-                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
+                    interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
                     // The source is evaluated first, then the target, so the
                     // target's index or key is on top of the source.
                     let place = self.getline_place(interp, target)?;
@@ -1083,7 +1099,7 @@ impl Vm {
                     )));
                 }
                 Op::Printf(parts) => {
-                    interp.io_span = spans.get(pc.saturating_sub(1)).copied().flatten();
+                    interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
                     self.printf(interp, compiled, parts)?;
                 }
             }
@@ -1353,12 +1369,7 @@ impl Vm {
         let needed = crate::format::values_needed(&self.fmt_compiled);
         let given = parts.len().saturating_sub(1);
         if needed > given {
-            let span = interp.io_span.or_else(|| {
-                parts
-                    .first()
-                    .and_then(|p| p.spans.iter().flatten().next().copied())
-            });
-            interp.warn_too_few(span, needed, given, false);
+            interp.warn_too_few(interp.io_span, needed, given, false);
         }
         let mut out = std::mem::take(&mut self.print_line);
         out.clear();

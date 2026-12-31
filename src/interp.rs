@@ -158,6 +158,27 @@ pub(crate) enum VmPlace {
     Nf,
 }
 
+/// Turn a reader failure into the approved input message.
+fn rewrite_read_error(error: Error, name: Option<&[u8]>) -> Unwind {
+    let Error::Runtime(msg) = error else {
+        return Unwind::Err(error);
+    };
+    let Some(reason) = msg
+        .strip_prefix("read error (")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return Unwind::Err(Error::Runtime(msg));
+    };
+    let text = match name {
+        Some(name) => format!(
+            "can't read input file {}: {reason}",
+            String::from_utf8_lossy(name)
+        ),
+        None => format!("can't read standard input: {reason}"),
+    };
+    Unwind::Err(Error::Runtime(text))
+}
+
 /// A runtime error as an `Unwind`.
 fn rt<T>(msg: impl Into<String>) -> R<T> {
     Err(Unwind::Err(Error::Runtime(msg.into())))
@@ -347,6 +368,8 @@ pub struct Interp<'p> {
     /// Span of the print, printf or getline now running, used when an
     /// I/O error happens after the statement has started.
     pub(crate) io_span: Option<crate::source::Span>,
+    /// Span of the sprintf call now being evaluated.
+    call_span: Option<crate::source::Span>,
     /// Input file, record and phase, kept apart from NR/FNR/FILENAME so
     /// a program cannot spoof the location a later error message names.
     input_file: Option<Vec<u8>>,
@@ -485,6 +508,7 @@ impl<'p> Interp<'p> {
             error_span: None,
             printf_warned: std::collections::HashSet::new(),
             io_span: None,
+            call_span: None,
             input_file: None,
             input_record: 0,
             phase: crate::source::Phase::Begin,
@@ -667,7 +691,12 @@ impl<'p> Interp<'p> {
             match self.run_rules() {
                 // `next` inside a function called from a pattern or an
                 // action: abandon this record's rules just the same.
-                Ok(()) | Err(Unwind::Next) => {}
+                Ok(()) => {}
+                Err(Unwind::Next) => {
+                    // A valid `next` is not an error.  Drop its span so a
+                    // later runtime error can record its own location.
+                    self.error_span = None;
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -693,8 +722,12 @@ impl<'p> Interp<'p> {
                     self.io.write_stdout(&line)?;
                 }
                 Some(body) => match self.exec_block(body)? {
-                    Flow::Next => break,
+                    Flow::Next => {
+                        self.error_span = None;
+                        break;
+                    }
                     Flow::NextFile => {
+                        self.error_span = None;
                         self.skip_file();
                         break;
                     }
@@ -756,16 +789,9 @@ impl<'p> Interp<'p> {
             };
             let got = match got {
                 Ok(got) => got,
-                Err(Error::Runtime(msg)) if msg.starts_with("can't read standard input:") => {
-                    let reason = msg.trim_start_matches("can't read standard input: ");
-                    let text = match &self.input_file {
-                        Some(name) => format!(
-                            "can't read input file {}: {reason}",
-                            String::from_utf8_lossy(name)
-                        ),
-                        None => msg,
-                    };
-                    return Err(Unwind::Err(Error::Runtime(text)));
+                Err(e) if matches!(&e, Error::Runtime(msg) if msg.starts_with("read error (")) => {
+                    let name = self.input_file.clone();
+                    return Err(rewrite_read_error(e, name.as_deref()));
                 }
                 Err(e) => return Err(Unwind::Err(e)),
             };
@@ -1970,10 +1996,7 @@ impl<'p> Interp<'p> {
     /// unwinding of `next`, `nextfile` and `exit`.
     fn exec(&mut self, s: &'p Stmt) -> R<Flow> {
         self.check_stack()?;
-        if matches!(
-            s,
-            Stmt::Print { .. } | Stmt::Printf { .. } | Stmt::Next | Stmt::Expr(_)
-        ) {
+        if matches!(s, Stmt::Print { .. } | Stmt::Printf { .. }) {
             self.io_span = self.prog.stmt_span(s);
         }
         let result = self.exec_inner(s);
@@ -2185,9 +2208,13 @@ impl<'p> Interp<'p> {
         let needed = crate::format::values_needed(&compiled);
         let given = args.len().saturating_sub(1);
         if needed > given {
-            let span = self
-                .io_span
-                .or_else(|| args.first().and_then(|e| self.prog.expr_span(e)));
+            // Use this call's own span.  A nested sprintf is evaluated as an
+            // argument afterwards, so the outer warning is printed first.
+            let span = if sprintf {
+                self.call_span
+            } else {
+                self.io_span
+            };
             self.warn_too_few(span, needed, given, sprintf);
         }
         let mut i = 1; // args[0] is the format
@@ -2478,7 +2505,13 @@ impl<'p> Interp<'p> {
                     Value::Num(if *prefix { new } else { old })
                 }
             }
-            Expr::Call(b, args) => self.builtin(*b, args)?,
+            Expr::Call(b, args) => {
+                let saved = self.call_span;
+                self.call_span = self.prog.expr_span(e);
+                let result = self.builtin(*b, args);
+                self.call_span = saved;
+                result?
+            }
             Expr::UserCall(name, args) => self.call_user(name, args)?,
             Expr::Getline {
                 kind,
@@ -2616,10 +2649,15 @@ impl<'p> Interp<'p> {
                 let got = if kind == GetlineKind::File {
                     match self.io.input_file(&name)? {
                         None => return Ok(Value::Num(-1.0)),
-                        Some(reader) => reader.read_record(&rs, finder)?,
+                        Some(reader) => reader
+                            .read_record(&rs, finder)
+                            .map_err(|e| rewrite_read_error(e, Some(&name)))?,
                     }
                 } else {
-                    self.io.input_cmd(&name)?.read_record(&rs, finder)?
+                    self.io
+                        .input_cmd(&name)?
+                        .read_record(&rs, finder)
+                        .map_err(|e| rewrite_read_error(e, Some(&name)))?
                 };
                 // NR and FNR are left alone by both forms: mawk, onetrue-awk
                 // and gawk agree, although POSIX says `cmd | getline`
@@ -3672,10 +3710,15 @@ impl<'p> Interp<'p> {
                 let got = if kind == crate::ast::GetlineKind::File {
                     match self.io.input_file(name)? {
                         None => return Ok(-1.0),
-                        Some(reader) => reader.read_record(&rs, finder)?,
+                        Some(reader) => reader
+                            .read_record(&rs, finder)
+                            .map_err(|e| rewrite_read_error(e, Some(name)))?,
                     }
                 } else {
-                    self.io.input_cmd(name)?.read_record(&rs, finder)?
+                    self.io
+                        .input_cmd(name)?
+                        .read_record(&rs, finder)
+                        .map_err(|e| rewrite_read_error(e, Some(name)))?
                 };
                 match got {
                     None => return Ok(0.0),
@@ -3732,7 +3775,8 @@ impl<'p> Interp<'p> {
                     self.note_input_record();
                     self.note_record();
                     match self.run_vm_rules(&compiled, &mut runner, &mut pattern_runner) {
-                        Ok(()) | Err(Unwind::Next) => {}
+                        Ok(()) => {}
+                        Err(Unwind::Next) => self.error_span = None,
                         Err(e) => return Err(e),
                     }
                 }

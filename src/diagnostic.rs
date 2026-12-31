@@ -160,16 +160,26 @@ pub fn hint_for(msg: &str) -> Option<&'static str> {
 /// Render one diagnostic as the bytes written to stderr, including the
 /// final newline.  `hint` is printed last, starting at column 1.
 pub fn render(shape: Shape, msg: &str, diag: Option<&Diagnostic>, hint: Option<&str>) -> Vec<u8> {
+    render_bytes(shape, msg.as_bytes(), diag, hint)
+}
+
+/// Render a diagnostic whose message may contain bytes that are not UTF-8.
+pub fn render_bytes(
+    shape: Shape,
+    msg: &[u8],
+    diag: Option<&Diagnostic>,
+    hint: Option<&str>,
+) -> Vec<u8> {
     let mut out = Vec::new();
     match shape {
         Shape::Plain => {
             out.extend_from_slice(b"hawkr: ");
-            out.extend_from_slice(msg.as_bytes());
+            out.extend_from_slice(msg);
             out.push(b'\n');
         }
         Shape::Internal => {
             out.extend_from_slice(b"hawkr: ");
-            out.extend_from_slice(msg.as_bytes());
+            out.extend_from_slice(msg);
             out.push(b'\n');
             out.extend_from_slice(
                 b"This is a bug in hawkr. Please report it, with the program that caused it, at https://github.com/spacefilm900/hawkr/issues\n",
@@ -200,14 +210,14 @@ pub fn render(shape: Shape, msg: &str, diag: Option<&Diagnostic>, hint: Option<&
             } else {
                 out.extend_from_slice(b": ");
             }
-            out.extend_from_slice(msg.as_bytes());
+            out.extend_from_slice(msg);
             out.push(b'\n');
             if shape == Shape::Runtime
                 && let Some(d) = diag
                 && let Some(input) = &d.input
             {
                 out.extend_from_slice(b"    ");
-                out.extend_from_slice(input_line(input).as_bytes());
+                out.extend_from_slice(&input_line(input));
                 out.push(b'\n');
             }
             if let Some(d) = diag
@@ -219,8 +229,26 @@ pub fn render(shape: Shape, msg: &str, diag: Option<&Diagnostic>, hint: Option<&
                 // Four spaces for the source indent, then one space per
                 // character before the column.  A tab counts as one column,
                 // the same rule the lexer uses.
-                let pad = 4 + d.column.saturating_sub(1) as usize;
-                out.extend(std::iter::repeat_n(b' ', pad));
+                out.extend_from_slice(b"    ");
+                // Keep tabs from the source prefix so a terminal expands
+                // them the same way on the caret line.  Other characters
+                // become one space, matching the lexer's column rule.
+                let mut seen = 0u32;
+                let mut i = 0usize;
+                while seen + 1 < d.column && i < d.line_text.len() {
+                    let n = crate::charset::char_len(&d.line_text, i).max(1);
+                    if d.line_text[i] == b'\t' {
+                        out.push(b'\t');
+                    } else {
+                        out.push(b' ');
+                    }
+                    i += n;
+                    seen += 1;
+                }
+                while seen + 1 < d.column {
+                    out.push(b' ');
+                    seen += 1;
+                }
                 out.extend_from_slice(b"^\n");
             }
         }
@@ -233,16 +261,17 @@ pub fn render(shape: Shape, msg: &str, diag: Option<&Diagnostic>, hint: Option<&
     out
 }
 
-fn input_line(input: &InputLocation) -> String {
+fn input_line(input: &InputLocation) -> Vec<u8> {
     match input.phase {
-        Phase::Begin => "before reading any input".into(),
-        Phase::End => "after reading all the input".into(),
+        Phase::Begin => b"before reading any input".to_vec(),
+        Phase::End => b"after reading all the input".to_vec(),
         Phase::Main => {
-            let file = match &input.file {
-                Some(name) => String::from_utf8_lossy(name).into_owned(),
-                None => "standard input".into(),
-            };
-            format!("while reading record {} of {file}", input.record)
+            let mut line = format!("while reading record {} of ", input.record).into_bytes();
+            match &input.file {
+                Some(name) => line.extend_from_slice(name),
+                None => line.extend_from_slice(b"standard input"),
+            }
+            line
         }
     }
 }
@@ -265,6 +294,20 @@ pub fn render_error(
         Shape::Plain | Shape::Internal => None,
     };
     render(shape, msg, diag.as_ref(), hint_for(msg))
+}
+
+/// Render a located syntax error, preferring raw message bytes when present.
+pub fn render_located(
+    error: &Error,
+    span: Option<Span>,
+    map: &SourceMap,
+    raw_message: Option<&[u8]>,
+) -> Vec<u8> {
+    let Some(raw) = raw_message else {
+        return render_error(error, span, map, None);
+    };
+    let diag = describe(error, span, map, None);
+    render_bytes(Shape::Syntax, raw, Some(&diag), None)
 }
 
 #[cfg(test)]

@@ -119,7 +119,7 @@ impl RecordReader {
                     self.buf.truncate(old);
                     self.eof = true;
                     return Err(Error::Runtime(format!(
-                        "can't read standard input: {}",
+                        "read error ({})",
                         crate::io::strerror(&e)
                     )));
                 }

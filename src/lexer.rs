@@ -408,6 +408,15 @@ pub fn tokenize_unit(src: &[u8], unit: u32) -> Result<Vec<Token>, Error> {
 
 /// `tokenize`, and on failure the span of the byte where lexing stopped.
 pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source::Span)> {
+    tokenize_located_raw(src).map_err(|(error, span, _)| (error, span))
+}
+
+/// A lex failure: the text error, its span, and raw message bytes when the
+/// text form would replace an invalid byte.
+pub type LexerFailure = (Error, crate::source::Span, Option<Vec<u8>>);
+
+/// Like `tokenize_located`, and on an unexpected byte also the raw message.
+pub fn tokenize_located_raw(src: &[u8]) -> Result<Vec<Token>, LexerFailure> {
     let mut lx = Lexer {
         src,
         pos: 0,
@@ -417,6 +426,7 @@ pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source:
         unit: 0,
         tokens: Vec::new(),
         error_span: None,
+        error_bytes: None,
     };
     match lx.run() {
         Ok(()) => Ok(lx.tokens),
@@ -427,6 +437,7 @@ pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source:
                 line: lx.line,
                 column: lx.col,
             }),
+            lx.error_bytes,
         )),
     }
 }
@@ -550,6 +561,9 @@ struct Lexer<'a> {
     /// regular expressions point at the opening quote or slash, not at
     /// the place the scan gave up.
     error_span: Option<crate::source::Span>,
+    /// Raw bytes of an unexpected-character message, so an invalid byte
+    /// such as 0xff is not replaced with U+FFFD.
+    error_bytes: Option<Vec<u8>>,
 }
 
 // `impl` blocks hold the methods of a type.  `&mut self` means the method
@@ -915,7 +929,11 @@ impl Lexer<'_> {
                 // is shown as that one byte.
                 let shown = show_unexpected(rest);
                 self.mark_error_at(self.line, self.col);
-                Err(self.error(&format!("'{shown}' isn't part of the AWK language")))
+                let mut msg = Vec::from(&b"'"[..]);
+                msg.extend_from_slice(&shown);
+                msg.extend_from_slice(b"' isn't part of the AWK language");
+                self.error_bytes = Some(msg.clone());
+                Err(self.error(&String::from_utf8_lossy(&msg)))
             }
         }
     }
@@ -925,9 +943,9 @@ impl Lexer<'_> {
 ///
 /// A valid UTF-8 sequence is shown as that character, so `é` is not
 /// printed as a byte code.  Any other byte is shown as itself.
-fn show_unexpected(rest: &[u8]) -> String {
+fn show_unexpected(rest: &[u8]) -> Vec<u8> {
     let n = crate::charset::char_len(rest, 0).max(1).min(rest.len());
-    String::from_utf8_lossy(&rest[..n]).into_owned()
+    rest[..n].to_vec()
 }
 
 /// Position of `needle` within `hay`, if present.

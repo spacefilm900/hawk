@@ -639,6 +639,78 @@ fn compound_array_division_points_at_the_operator() {
 }
 
 #[test]
+fn review_locations_stay_on_the_failing_construct() {
+    check(
+        &["{ if (NR == 1) next; print 1/0 }"],
+        "a\nb\n",
+        "hawkr: error at line 1, column 29: division by zero\n    while reading record 2 of standard input\n    { if (NR == 1) next; print 1/0 }\n                                ^\n",
+        2,
+    );
+    check(
+        &["BEGIN { print \"previous\"; if (sprintf(\"%s%s\")) print 1 }"],
+        "",
+        "hawkr: warning at line 1, column 31: this sprintf format asks for 2 values but is given only 0; the missing ones are printed as empty\n    BEGIN { print \"previous\"; if (sprintf(\"%s%s\")) print 1 }\n                                  ^\n",
+        0,
+    );
+    let nested = "hawkr: warning at line 1, column 15: this sprintf format asks for 2 values but is given only 1; the missing one is printed as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                  ^\nhawkr: warning at line 1, column 31: this sprintf format asks for 1 value but is given only 0; the missing one is printed as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                                  ^\n";
+    check(
+        &["BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }"],
+        "",
+        nested,
+        0,
+    );
+    check(
+        &["function f() { printf \"%s\" } BEGIN { f() }"],
+        "",
+        "hawkr: warning at line 1, column 16: this printf format asks for 1 value but is given only 0; the missing one is printed as empty\n    function f() { printf \"%s\" } BEGIN { f() }\n                   ^\n",
+        0,
+    );
+    if std::path::Path::new("/dev/full").exists() {
+        check(
+            &["BEGIN { print \"x\" > \"/dev/full\"; x = 1 }"],
+            "",
+            "hawkr: error at line 1, column 9: can't write to /dev/full: No space left on device\n    after reading all the input\n    BEGIN { print \"x\" > \"/dev/full\"; x = 1 }\n            ^\n",
+            2,
+        );
+    }
+    check(
+        &["BEGIN { print !(1, 2) in a }"],
+        "",
+        "hawkr: syntax error at line 1, column 16: a list in brackets, such as (1, 2), can only be used before 'in', as in (i, j) in arr, or after print\n    BEGIN { print !(1, 2) in a }\n                   ^\n",
+        2,
+    );
+    check(
+        &["BEGIN {\t@ }"],
+        "",
+        "hawkr: syntax error at line 1, column 9: '@' isn't part of the AWK language\n    BEGIN {\t@ }\n           \t^\n",
+        2,
+    );
+}
+
+#[test]
+fn unexpected_invalid_byte_is_shown_unchanged() {
+    let child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
+        .env("LC_ALL", "C")
+        .arg({
+            use std::os::unix::ffi::OsStrExt;
+            std::ffi::OsStr::from_bytes(b"BEGIN { \xff }")
+        })
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stderr.windows(1).any(|b| b == [0xff]),
+        "{:?}",
+        out.stderr
+    );
+    assert!(!out.stderr.windows(3).any(|b| b == [0xef, 0xbf, 0xbd]));
+}
+
+#[test]
 fn missing_span_omits_the_column_and_the_caret() {
     let err = hawkr::error::Error::syntax("unexpected ')'", 4);
     let diag = hawkr::diagnostic::describe(

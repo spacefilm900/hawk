@@ -324,11 +324,11 @@ fn run(parsed: Parsed) -> i32 {
     let program = match crate::parser::parse_units_located(&parsed.units, stack_size) {
         Ok(program) => program,
         Err(located) => {
-            report_bytes(&crate::diagnostic::render_error(
+            report_bytes(&crate::diagnostic::render_located(
                 &located.error,
                 located.span,
                 &parsed.units,
-                None,
+                located.raw_message.as_deref(),
             ));
             return 2;
         }
@@ -483,11 +483,11 @@ fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
                 }
             },
             Err(located) => {
-                report_bytes(&crate::diagnostic::render_error(
+                report_bytes(&crate::diagnostic::render_located(
                     &located.error,
                     located.span,
                     &parsed.units,
-                    None,
+                    located.raw_message.as_deref(),
                 ));
                 2
             }
@@ -523,11 +523,11 @@ fn dump_ast(args: &[Vec<u8>]) -> i32 {
                 }
             }
             Err(located) => {
-                report_bytes(&crate::diagnostic::render_error(
+                report_bytes(&crate::diagnostic::render_located(
                     &located.error,
                     located.span,
                     &parsed.units,
-                    None,
+                    located.raw_message.as_deref(),
                 ));
                 2
             }
