@@ -193,8 +193,14 @@ impl Vm {
         let frame_base = interp.vm_frame_len();
         let rs_base = self.rs_snap.len();
         let saved_fail = (self.fail_func, self.fail_pc);
-        let result = self.run_ops(interp, compiled, top, spans, depth);
+        let mut pc = 0usize;
+        let mut func_ix: Option<usize> = None;
+        let result = self.run_ops(interp, compiled, top, depth, &mut pc, &mut func_ix);
         if result.is_err() {
+            // Record the failing instruction only on the error path, so
+            // the dispatch loop does not write span state on every step.
+            self.fail_func = func_ix;
+            self.fail_pc = pc.saturating_sub(1);
             if interp.error_span.is_none() {
                 interp.error_span = self.fail_span(compiled, spans);
             }
@@ -213,33 +219,21 @@ impl Vm {
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
-        top_spans: &[Option<crate::source::Span>],
         depth: usize,
+        pc: &mut usize,
+        func_ix: &mut Option<usize>,
     ) -> R<()> {
         let mut code = top;
-        let _ = top_spans;
-        let mut pc = 0usize;
-        let mut func_ix: Option<usize> = None;
         loop {
-            if pc >= code.len() {
+            if *pc >= code.len() {
                 if self.frames.len() == depth {
                     break;
                 }
-                self.return_from(
-                    interp,
-                    compiled,
-                    Value::Uninit,
-                    top,
-                    &mut code,
-                    &mut pc,
-                    &mut func_ix,
-                );
+                self.return_from(interp, compiled, Value::Uninit, top, &mut code, pc, func_ix);
                 continue;
             }
-            let op = &code[pc];
-            self.fail_func = func_ix;
-            self.fail_pc = pc;
-            pc += 1;
+            let op = &code[*pc];
+            *pc += 1;
             match op {
                 Op::ConstNum(n) => self.stack.push(Value::Num(*n)),
                 Op::ConstStr(i) => self
@@ -357,11 +351,11 @@ impl Vm {
                     self.pending.push(Cell::Scalar(v));
                 }
                 Op::Call(func) => {
-                    self.enter_call(interp, *func as usize, func_ix, pc)?;
+                    self.enter_call(interp, *func as usize, *func_ix, *pc)?;
                     let fi = *func as usize;
-                    func_ix = Some(fi);
+                    *func_ix = Some(fi);
                     code = &compiled.functions[fi].chunk.code;
-                    pc = 0;
+                    *pc = 0;
                 }
                 Op::Return | Op::ReturnNone => {
                     let v = if matches!(op, Op::Return) {
@@ -373,7 +367,7 @@ impl Vm {
                         interp.vm_set_return(v);
                         return Ok(());
                     }
-                    self.return_from(interp, compiled, v, top, &mut code, &mut pc, &mut func_ix);
+                    self.return_from(interp, compiled, v, top, &mut code, pc, func_ix);
                 }
                 Op::Concat => {
                     let right = self.stack.pop().expect("concat right");
@@ -546,15 +540,15 @@ impl Vm {
                     let v = self.stack.pop().expect("unary plus");
                     self.stack.push(Value::Num(v.to_num()));
                 }
-                Op::Jump(d) => pc = *d as usize,
+                Op::Jump(d) => *pc = *d as usize,
                 Op::JumpIfFalse(d) => {
                     if !self.stack.last().expect("jump").to_bool() {
-                        pc = *d as usize;
+                        *pc = *d as usize;
                     }
                 }
                 Op::JumpIfTrue(d) => {
                     if self.stack.last().expect("jump").to_bool() {
-                        pc = *d as usize;
+                        *pc = *d as usize;
                     }
                 }
                 Op::Pop => {
@@ -715,7 +709,7 @@ impl Vm {
                         Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
                         None => {
                             self.fors.pop();
-                            pc = *end as usize;
+                            *pc = *end as usize;
                         }
                     }
                 }
@@ -727,7 +721,7 @@ impl Vm {
                     Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
                     None => {
                         self.fors.pop();
-                        pc = *end as usize;
+                        *pc = *end as usize;
                     }
                 },
                 Op::PopFor => {
