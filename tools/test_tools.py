@@ -154,6 +154,25 @@ class SlowdownCompare(unittest.TestCase):
                 f"{rel} should compare against the PR event base SHA",
             )
 
+    def test_file_inputs_are_long_enough_for_github_runners(self):
+        # The short GitHub file workloads were 0.07-0.13 s.  Scale them so
+        # a 20% slowdown is at least 0.06 s, above the 0.03 s noise guard.
+        self.assertGreaterEqual(self.slowdown.LARGE_LINES, 4_000_000)
+        self.assertGreaterEqual(self.slowdown.PRINTF_LINES, 800_000)
+
+    def test_effective_threshold_is_twenty_percent_on_a_third_second_run(self):
+        needed = self.slowdown.effective_ratio_threshold(0.30)
+        self.assertAlmostEqual(needed, 1.20)
+
+    def test_twenty_percent_slowdown_on_a_third_second_run_is_flagged(self):
+        verdict = self.slowdown.judge_workload(
+            "field sum",
+            base_times=[0.30, 0.30, 0.31, 0.30, 0.30],
+            head_times=[0.36, 0.36, 0.37, 0.36, 0.36],
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+
 
 if __name__ == "__main__":
     unittest.main()
