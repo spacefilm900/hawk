@@ -51,33 +51,53 @@ PY
 	echo "$engine failures: $fails/$runs"
 done
 
-python3 - "$hawkr" "$awkf" "$inpf" <<'PY'
-import os, subprocess, pathlib, sys
-hawkr, awk, inp = sys.argv[1:]
-lines = pathlib.Path(inp).read_bytes().splitlines()
-cases = {
-    "rec1": lines[0] + b"\n",
-    "rec2": lines[1] + b"\n",
-    "rec140": lines[139] + b"\n",
-    "rec139-140": lines[138] + b"\n" + lines[139] + b"\n",
-    "rec144": lines[143] + b"\n",
-    "rec146": lines[145] + b"\n",
-}
+python3 - "$hawkr" "$awkf" "$inpf" "$expf" <<'PY'
+import os, subprocess, pathlib, sys, tempfile
+hawkr, awk, inp, exp = sys.argv[1:]
+raw = pathlib.Path(inp).read_bytes()
+lines = raw.splitlines()
+expected = pathlib.Path(exp).read_bytes()
+
+def run(args, data, env):
+    return subprocess.run(args, input=data, capture_output=True, env=env)
+
 for engine, extra in (("vm", {}), ("walk", {"HAWKR_VM": "0"})):
     env = os.environ.copy()
     env["LC_ALL"] = "C"
     env.update(extra)
-    for name, data in cases.items():
+    # Full input on stdin, and the same bytes written to a fresh file.
+    stdin_bad = file_bad = 0
+    stdin_sample = file_sample = None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "t.set0b.in"
+        path.write_bytes(raw)
+        for _ in range(100):
+            p = run([hawkr, "-f", awk], raw, env)
+            if p.stdout != expected:
+                stdin_bad += 1
+                stdin_sample = p.stdout
+            p = run([hawkr, "-f", awk, str(path)], None, env)
+            if p.stdout != expected:
+                file_bad += 1
+                file_sample = p.stdout
+    print(f"full stdin {engine}: {stdin_bad}/100 sample_differs={stdin_sample is not None}")
+    print(f"full file {engine}: {file_bad}/100 sample_differs={file_sample is not None}")
+
+    # Prefixes: does the mismatch need the records before the passwd lines?
+    for n in (2, 50, 139, 140, 144, 147):
+        prefix = b"\n".join(lines[:n]) + b"\n"
+        # Expected output is the first 3*n lines of the committed output,
+        # but only when the prefix ends on a record boundary, which it does.
+        want = b"\n".join(expected.splitlines()[: n * 3]) + b"\n"
         bad = 0
         sample = None
-        for _ in range(200):
-            p = subprocess.run([hawkr, "-f", awk], input=data, capture_output=True, env=env)
-            if name == "rec139-140":
-                ok = p.stdout == b"sidor\nsidor\nsidor\n\n\n\n"
-            else:
-                ok = p.stdout == b"\n\n\n"
-            if not ok:
-                bad += 1
-                sample = p.stdout
-        print(f"isolated {engine} {name}: {bad}/200 bad sample={sample!r}")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "prefix.in"
+            path.write_bytes(prefix)
+            for _ in range(50):
+                p = run([hawkr, "-f", awk, str(path)], None, env)
+                if p.stdout != want:
+                    bad += 1
+                    sample = p.stdout
+        print(f"prefix {engine} {n}: {bad}/50 sample={sample!r}")
 PY
