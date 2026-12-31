@@ -226,7 +226,7 @@ jobs:
       - name: Repeat onetrue/t.set0b on macOS
         # The case has both passed and failed on this runner. Repeat it so a
         # later skip, if needed, is based on a measured failure rate.
-        if: runner.os == 'macOS'
+        if: ${{ always() && runner.os == 'macOS' }}
         run: |
           set -euo pipefail
           for engine in vm walk; do
