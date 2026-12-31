@@ -584,8 +584,9 @@ impl<'p> Interp<'p> {
     }
 
     fn note_input_record(&mut self) {
+        // A `getline` in BEGIN or END reads a record but does not leave
+        // that phase.  The main loops set `Phase::Main` themselves.
         self.input_record = self.input_record.saturating_add(1);
-        self.phase = crate::source::Phase::Main;
     }
 
     /// BEGIN, the main loop and END, with `exit` handled as POSIX says:
@@ -631,6 +632,7 @@ impl<'p> Interp<'p> {
     /// Read every main input record and run the pattern-action rules on
     /// it (`next` and `nextfile` end the rules early).
     fn main_loop(&mut self) -> R<()> {
+        self.phase = crate::source::Phase::Main;
         while self.next_main_record()? {
             self.bump("NR");
             self.bump("FNR");
@@ -1894,7 +1896,7 @@ impl<'p> Interp<'p> {
     fn exec(&mut self, s: &'p Stmt) -> R<Flow> {
         self.check_stack()?;
         let result = self.exec_inner(s);
-        if result.is_err() && self.error_span.is_none() {
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
             self.error_span = self.prog.stmt_span(s);
         }
         result
@@ -2187,6 +2189,14 @@ impl<'p> Interp<'p> {
     /// (a function call, a comparison, a string) falls back to `eval`.
     fn eval_num(&mut self, e: &'p Expr) -> R<f64> {
         self.check_stack()?;
+        let result = self.eval_num_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn eval_num_inner(&mut self, e: &'p Expr) -> R<f64> {
         match e {
             Expr::Num(n) => Ok(*n),
             Expr::Field(index) => {
@@ -2218,7 +2228,7 @@ impl<'p> Interp<'p> {
     pub fn eval(&mut self, e: &'p Expr) -> R<Value> {
         self.check_stack()?;
         let result = self.eval_inner(e);
-        if result.is_err() && self.error_span.is_none() {
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
             self.error_span = self.prog.expr_span(e);
         }
         result
@@ -3552,6 +3562,7 @@ impl<'p> Interp<'p> {
                 }
             }
             if !compiled.rules.is_empty() || !compiled.end.is_empty() {
+                self.phase = crate::source::Phase::Main;
                 while self.next_main_record()? {
                     self.bump("NR");
                     self.bump("FNR");
@@ -3844,6 +3855,79 @@ mod tests {
         assert_eq!(assignment_operand(b"=1"), None);
         assert_eq!(assignment_operand(b"a.txt"), None);
         assert_eq!(assignment_operand(b"./x=1"), None);
+    }
+
+    #[test]
+    fn getline_in_begin_does_not_change_the_phase() {
+        let prog = crate::parser::parse(b"BEGIN { getline; x = 1 / 0 }").unwrap();
+        let path = std::env::temp_dir().join(format!("hawkr-getline-{}", std::process::id()));
+        std::fs::write(&path, b"one\n").unwrap();
+        let config = Config {
+            operands: vec![path.as_os_str().as_encoded_bytes().to_vec()],
+            ..Config::default()
+        };
+        let mut interp = Interp::new(&prog, &config).unwrap();
+        interp.vm = None;
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(interp.input_location().phase, crate::source::Phase::Begin);
+        assert_eq!(interp.input_location().record, 1);
+    }
+
+    #[test]
+    fn walker_nested_division_keeps_the_inner_span() {
+        let prog = crate::parser::parse(b"BEGIN { x = 1 + (2 / 0) }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        interp.vm = None;
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let span = interp.error_span.expect("inner division span");
+        // `BEGIN { x = 1 + (2 / 0) }`: `/` is column 20.
+        assert_eq!((span.line, span.column), (1, 20));
+    }
+
+    #[test]
+    fn exit_does_not_steal_a_later_runtime_span() {
+        for force_walk in [true, false] {
+            let prog = crate::parser::parse(b"BEGIN { exit }\nEND { x = 1 / 0 }").unwrap();
+            let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+            if force_walk {
+                interp.vm = None;
+            }
+            assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+            let span = interp.error_span.expect("division span");
+            // END line: `END { x = 1 / 0 }`, `/` is column 13.
+            assert_eq!((span.line, span.column), (2, 13), "walk={force_walk}");
+        }
+    }
+
+    #[test]
+    fn function_defined_before_begin_keeps_the_division_span() {
+        for force_walk in [true, false] {
+            let prog =
+                crate::parser::parse(b"function f() { return 1 / 0 }\nBEGIN { f() }").unwrap();
+            let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+            if force_walk {
+                interp.vm = None;
+            }
+            assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+            let span = interp.error_span.expect("division span");
+            assert_eq!((span.line, span.column), (1, 25), "walk={force_walk}");
+        }
+    }
+
+    #[test]
+    fn command_getline_target_division_keeps_its_span() {
+        let prog = crate::parser::parse(b"BEGIN { \"false\" | getline a[1 / 0] }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        interp.vm = None;
+        let _ = interp.run();
+        let span = interp.error_span.expect("division span");
+        let slash = crate::lexer::tokenize(b"BEGIN { \"false\" | getline a[1 / 0] }")
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tok == crate::lexer::Tok::Slash)
+            .unwrap();
+        assert_eq!((span.line, span.column), (slash.line, slash.column));
     }
 
     #[test]

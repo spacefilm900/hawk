@@ -107,7 +107,8 @@ pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program
     let source = map.joined_text();
     let mut tokens = match crate::lexer::tokenize_located(&source) {
         Ok(t) => t,
-        Err((error, span)) => {
+        Err((error, mut span)) => {
+            span.unit = map.unit_for_joined_line(span.line);
             return Err(LocatedError {
                 error,
                 span: Some(span),
@@ -634,8 +635,12 @@ impl Parser {
                 self.in_special = None;
                 let block = block?;
                 if is_begin {
+                    prog.item_order
+                        .push(crate::ast::TopItem::Begin(prog.begin.len()));
                     prog.begin.push(block);
                 } else {
+                    prog.item_order
+                        .push(crate::ast::TopItem::End(prog.end.len()));
                     prog.end.push(block);
                 }
             }
@@ -651,6 +656,8 @@ impl Parser {
             }
             Tok::LBrace => {
                 let action = self.parse_block()?;
+                prog.item_order
+                    .push(crate::ast::TopItem::Rule(prog.rules.len()));
                 prog.rules.push(Rule {
                     pattern: None,
                     action: Some(action),
@@ -680,6 +687,8 @@ impl Parser {
                 } else {
                     return Err(self.error("expected newline or '{' after pattern"));
                 };
+                prog.item_order
+                    .push(crate::ast::TopItem::Rule(prog.rules.len()));
                 prog.rules.push(Rule {
                     pattern: Some(pattern),
                     action,
@@ -762,6 +771,8 @@ impl Parser {
         self.skip_newlines();
         // Record the function before parsing the body, so a second
         // definition is caught and the body may call itself (recursion).
+        prog.item_order
+            .push(crate::ast::TopItem::Function(prog.functions.len()));
         prog.functions.push(Function {
             name: name.clone(),
             params,
@@ -1780,29 +1791,90 @@ fn index_spans(
     let mut index = crate::source::SpanIndex::default();
     let mut ei = 0usize;
     let mut si = 0usize;
-    for block in &prog.begin {
-        index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
-    }
-    for rule in &prog.rules {
-        if let Some(p) = &rule.pattern {
-            index_expr(p, expr_spans, &mut ei, &mut index);
+    // Parse order, not BEGIN-then-rules-then-END-then-functions: a
+    // function may be written before BEGIN, and the span vectors follow
+    // the order the parser finished each item.
+    if prog.item_order.is_empty() {
+        for block in &prog.begin {
+            index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
         }
-        if let Some(e) = &rule.end {
-            index_expr(e, expr_spans, &mut ei, &mut index);
+        for rule in &prog.rules {
+            index_rule(rule, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
         }
-        if let Some(body) = &rule.action {
-            index_stmts(body, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
+        for block in &prog.end {
+            index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
         }
-    }
-    for block in &prog.end {
-        index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
-    }
-    for f in &prog.functions {
-        index_stmts(
-            &f.body, expr_spans, stmt_spans, &mut ei, &mut si, &mut index,
-        );
+        for f in &prog.functions {
+            index_stmts(
+                &f.body, expr_spans, stmt_spans, &mut ei, &mut si, &mut index,
+            );
+        }
+    } else {
+        for item in &prog.item_order {
+            match *item {
+                crate::ast::TopItem::Begin(i) => {
+                    index_stmts(
+                        &prog.begin[i],
+                        expr_spans,
+                        stmt_spans,
+                        &mut ei,
+                        &mut si,
+                        &mut index,
+                    );
+                }
+                crate::ast::TopItem::Rule(i) => {
+                    index_rule(
+                        &prog.rules[i],
+                        expr_spans,
+                        stmt_spans,
+                        &mut ei,
+                        &mut si,
+                        &mut index,
+                    );
+                }
+                crate::ast::TopItem::End(i) => {
+                    index_stmts(
+                        &prog.end[i],
+                        expr_spans,
+                        stmt_spans,
+                        &mut ei,
+                        &mut si,
+                        &mut index,
+                    );
+                }
+                crate::ast::TopItem::Function(i) => {
+                    index_stmts(
+                        &prog.functions[i].body,
+                        expr_spans,
+                        stmt_spans,
+                        &mut ei,
+                        &mut si,
+                        &mut index,
+                    );
+                }
+            }
+        }
     }
     index
+}
+
+fn index_rule(
+    rule: &crate::ast::Rule,
+    expr_spans: &[Span],
+    stmt_spans: &[Span],
+    ei: &mut usize,
+    si: &mut usize,
+    index: &mut crate::source::SpanIndex,
+) {
+    if let Some(p) = &rule.pattern {
+        index_expr(p, expr_spans, ei, index);
+    }
+    if let Some(e) = &rule.end {
+        index_expr(e, expr_spans, ei, index);
+    }
+    if let Some(body) = &rule.action {
+        index_stmts(body, expr_spans, stmt_spans, ei, si, index);
+    }
 }
 
 fn index_stmts(
@@ -1934,13 +2006,27 @@ fn index_expr(
             index_expr(regex, expr_spans, ei, index);
         }
         Expr::IncDec { target, .. } => index_expr(target, expr_spans, ei, index),
-        Expr::Getline { target, source, .. } => {
-            // The parser reads the target before the source.
-            if let Some(t) = target {
-                index_expr(t, expr_spans, ei, index);
-            }
-            if let Some(s) = source {
-                index_expr(s, expr_spans, ei, index);
+        Expr::Getline {
+            kind,
+            target,
+            source,
+        } => {
+            // Simple and file `getline` read the target first.  Command
+            // `getline` parses the command (the source) before the target.
+            if matches!(kind, crate::ast::GetlineKind::Cmd) {
+                if let Some(s) = source {
+                    index_expr(s, expr_spans, ei, index);
+                }
+                if let Some(t) = target {
+                    index_expr(t, expr_spans, ei, index);
+                }
+            } else {
+                if let Some(t) = target {
+                    index_expr(t, expr_spans, ei, index);
+                }
+                if let Some(s) = source {
+                    index_expr(s, expr_spans, ei, index);
+                }
             }
         }
     }
@@ -2144,6 +2230,37 @@ mod tests {
             }
         }
         assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn lexer_error_in_a_later_file_names_that_file() {
+        let map = crate::source::SourceMap::from_units(vec![
+            crate::source::SourceUnit {
+                name: Some(b"a.awk".to_vec()),
+                text: b"BEGIN { x = 1 }".to_vec(),
+            },
+            crate::source::SourceUnit {
+                name: Some(b"b.awk".to_vec()),
+                text: b"BEGIN { x = \"unterminated".to_vec(),
+            },
+        ]);
+        let err = parse_units_located(&map, 0).unwrap_err();
+        let span = err.span.expect("lexer span");
+        assert_eq!(span.unit, 1);
+        let pos = map.resolve(span);
+        assert_eq!(pos.file.as_deref(), Some(&b"b.awk"[..]));
+        assert_eq!(pos.line, 1);
+    }
+
+    #[test]
+    fn cloned_program_keeps_expression_spans() {
+        let prog = p("BEGIN { x = 1 / 0 }");
+        let cloned = prog.clone();
+        let Stmt::Expr(Expr::Assign(_, _, value)) = &cloned.begin[0][0] else {
+            panic!("expected assignment");
+        };
+        let span = cloned.expr_span(value).expect("cloned division span");
+        assert_eq!((span.line, span.column), (1, 15));
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub struct Function {
 
 /// The whole program.  `functions` keeps definition order (pyawk's dict
 /// does too); `warnings` are printed on stderr before the program runs.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Program {
     pub begin: Vec<Vec<Stmt>>,
     pub rules: Vec<Rule>,
@@ -287,6 +287,36 @@ pub struct Program {
     pub source: crate::source::SourceMap,
     /// Source spans of expressions and statements, filled in by the parser.
     pub spans: crate::source::SpanIndex,
+    /// Top-level items in the order the parser read them.  Span indexing
+    /// follows this order, which can differ from BEGIN, then rules, then
+    /// END, then functions.
+    pub item_order: Vec<TopItem>,
+}
+
+/// One top-level item, used to index spans in parse order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopItem {
+    Begin(usize),
+    Rule(usize),
+    End(usize),
+    Function(usize),
+}
+
+impl Clone for Program {
+    fn clone(&self) -> Self {
+        let mut cloned = Program {
+            begin: self.begin.clone(),
+            rules: self.rules.clone(),
+            end: self.end.clone(),
+            functions: self.functions.clone(),
+            warnings: self.warnings.clone(),
+            source: self.source.clone(),
+            spans: crate::source::SpanIndex::default(),
+            item_order: self.item_order.clone(),
+        };
+        cloned.spans = crate::source::reindex_clone(self, &cloned);
+        cloned
+    }
 }
 
 impl Program {

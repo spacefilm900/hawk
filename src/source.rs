@@ -100,6 +100,226 @@ impl SpanIndex {
     }
 }
 
+/// Copy spans from `original` onto the cloned tree, whose nodes have new
+/// addresses.  Both trees are walked in the same order.
+pub fn reindex_clone(original: &crate::ast::Program, cloned: &crate::ast::Program) -> SpanIndex {
+    let mut index = SpanIndex::default();
+    for (a, b) in original.begin.iter().zip(cloned.begin.iter()) {
+        copy_stmts(original, a, b, &mut index);
+    }
+    for (a, b) in original.rules.iter().zip(cloned.rules.iter()) {
+        if let (Some(x), Some(y)) = (&a.pattern, &b.pattern) {
+            copy_expr(original, x, y, &mut index);
+        }
+        if let (Some(x), Some(y)) = (&a.end, &b.end) {
+            copy_expr(original, x, y, &mut index);
+        }
+        if let (Some(x), Some(y)) = (&a.action, &b.action) {
+            copy_stmts(original, x, y, &mut index);
+        }
+    }
+    for (a, b) in original.end.iter().zip(cloned.end.iter()) {
+        copy_stmts(original, a, b, &mut index);
+    }
+    for (a, b) in original.functions.iter().zip(cloned.functions.iter()) {
+        copy_stmts(original, &a.body, &b.body, &mut index);
+    }
+    index
+}
+
+fn copy_stmts(
+    original: &crate::ast::Program,
+    a: &[crate::ast::Stmt],
+    b: &[crate::ast::Stmt],
+    index: &mut SpanIndex,
+) {
+    for (x, y) in a.iter().zip(b.iter()) {
+        copy_stmt(original, x, y, index);
+    }
+}
+
+fn copy_stmt(
+    original: &crate::ast::Program,
+    a: &crate::ast::Stmt,
+    b: &crate::ast::Stmt,
+    index: &mut SpanIndex,
+) {
+    use crate::ast::Stmt;
+    match (a, b) {
+        (Stmt::Block(x), Stmt::Block(y)) => copy_stmts(original, x, y, index),
+        (Stmt::Expr(x), Stmt::Expr(y)) => copy_expr(original, x, y, index),
+        (
+            Stmt::Print {
+                args: xa,
+                redirect: xr,
+            }
+            | Stmt::Printf {
+                args: xa,
+                redirect: xr,
+            },
+            Stmt::Print {
+                args: ya,
+                redirect: yr,
+            }
+            | Stmt::Printf {
+                args: ya,
+                redirect: yr,
+            },
+        ) => {
+            for (x, y) in xa.iter().zip(ya.iter()) {
+                copy_expr(original, x, y, index);
+            }
+            if let (Some((_, x)), Some((_, y))) = (xr, yr) {
+                copy_expr(original, x, y, index);
+            }
+        }
+        (
+            Stmt::If {
+                test: xt,
+                then: xa,
+                orelse: xo,
+            },
+            Stmt::If {
+                test: yt,
+                then: ya,
+                orelse: yo,
+            },
+        ) => {
+            copy_expr(original, xt, yt, index);
+            copy_stmt(original, xa, ya, index);
+            if let (Some(x), Some(y)) = (xo, yo) {
+                copy_stmt(original, x, y, index);
+            }
+        }
+        (Stmt::While { test: xt, body: xb }, Stmt::While { test: yt, body: yb }) => {
+            copy_expr(original, xt, yt, index);
+            copy_stmt(original, xb, yb, index);
+        }
+        (Stmt::DoWhile { body: xb, test: xt }, Stmt::DoWhile { body: yb, test: yt }) => {
+            copy_stmt(original, xb, yb, index);
+            copy_expr(original, xt, yt, index);
+        }
+        (
+            Stmt::For {
+                init: xi,
+                test: xt,
+                step: xs,
+                body: xb,
+            },
+            Stmt::For {
+                init: yi,
+                test: yt,
+                step: ys,
+                body: yb,
+            },
+        ) => {
+            if let (Some(x), Some(y)) = (xi, yi) {
+                copy_stmt(original, x, y, index);
+            }
+            if let (Some(x), Some(y)) = (xt, yt) {
+                copy_expr(original, x, y, index);
+            }
+            if let (Some(x), Some(y)) = (xs, ys) {
+                copy_stmt(original, x, y, index);
+            }
+            copy_stmt(original, xb, yb, index);
+        }
+        (Stmt::ForIn { body: xb, .. }, Stmt::ForIn { body: yb, .. }) => {
+            copy_stmt(original, xb, yb, index);
+        }
+        (Stmt::Exit(x) | Stmt::Return(x), Stmt::Exit(y) | Stmt::Return(y)) => {
+            if let (Some(x), Some(y)) = (x, y) {
+                copy_expr(original, x, y, index);
+            }
+        }
+        (Stmt::Delete { subs: xs, .. }, Stmt::Delete { subs: ys, .. }) => {
+            if let (Some(x), Some(y)) = (xs, ys) {
+                for (a, b) in x.iter().zip(y.iter()) {
+                    copy_expr(original, a, b, index);
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Some(span) = original.stmt_span(a) {
+        index.insert_stmt(b, span);
+    }
+}
+
+fn copy_expr(
+    original: &crate::ast::Program,
+    a: &crate::ast::Expr,
+    b: &crate::ast::Expr,
+    index: &mut SpanIndex,
+) {
+    use crate::ast::Expr;
+    match (a, b) {
+        (Expr::Index(_, xs), Expr::Index(_, ys))
+        | (Expr::Group(xs), Expr::Group(ys))
+        | (Expr::Call(_, xs), Expr::Call(_, ys))
+        | (Expr::UserCall(_, xs), Expr::UserCall(_, ys))
+        | (Expr::In(xs, _), Expr::In(ys, _)) => {
+            for (x, y) in xs.iter().zip(ys.iter()) {
+                copy_expr(original, x, y, index);
+            }
+        }
+        (Expr::Field(x), Expr::Field(y))
+        | (Expr::Unary(_, x), Expr::Unary(_, y))
+        | (Expr::IncDec { target: x, .. }, Expr::IncDec { target: y, .. }) => {
+            copy_expr(original, x, y, index);
+        }
+        (Expr::Assign(_, x1, x2), Expr::Assign(_, y1, y2))
+        | (Expr::Or(x1, x2), Expr::Or(y1, y2))
+        | (Expr::And(x1, x2), Expr::And(y1, y2))
+        | (Expr::Compare(_, x1, x2), Expr::Compare(_, y1, y2))
+        | (Expr::Concat(x1, x2), Expr::Concat(y1, y2))
+        | (Expr::Binary(_, x1, x2), Expr::Binary(_, y1, y2))
+        | (
+            Expr::Match {
+                left: x1,
+                regex: x2,
+                ..
+            },
+            Expr::Match {
+                left: y1,
+                regex: y2,
+                ..
+            },
+        ) => {
+            copy_expr(original, x1, y1, index);
+            copy_expr(original, x2, y2, index);
+        }
+        (Expr::Cond(x1, x2, x3), Expr::Cond(y1, y2, y3)) => {
+            copy_expr(original, x1, y1, index);
+            copy_expr(original, x2, y2, index);
+            copy_expr(original, x3, y3, index);
+        }
+        (
+            Expr::Getline {
+                target: xt,
+                source: xs,
+                ..
+            },
+            Expr::Getline {
+                target: yt,
+                source: ys,
+                ..
+            },
+        ) => {
+            if let (Some(x), Some(y)) = (xt, yt) {
+                copy_expr(original, x, y, index);
+            }
+            if let (Some(x), Some(y)) = (xs, ys) {
+                copy_expr(original, x, y, index);
+            }
+        }
+        _ => {}
+    }
+    if let Some(span) = original.expr_span(a) {
+        index.insert_expr(b, span);
+    }
+}
+
 impl PartialEq for SpanIndex {
     fn eq(&self, other: &Self) -> bool {
         // Two programs parsed from the same text have the same spans even

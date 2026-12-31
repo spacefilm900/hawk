@@ -201,7 +201,7 @@ impl Vm {
             // the dispatch loop does not write span state on every step.
             self.fail_func = func_ix;
             self.fail_pc = pc.saturating_sub(1);
-            if interp.error_span.is_none() {
+            if matches!(result, Err(crate::interp::Unwind::Err(_))) && interp.error_span.is_none() {
                 interp.error_span = self.fail_span(compiled, spans);
             }
             interp.vm_unwind_frames(frame_base);

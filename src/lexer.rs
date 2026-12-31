@@ -588,10 +588,24 @@ impl Lexer<'_> {
         self.col = 1;
     }
 
-    /// After a string or regex that may have continued onto later lines,
-    /// `pos` has jumped; rebuild `col` from the current line start once.
-    fn sync_col_after_jump(&mut self) {
-        let from = self.line_start.min(self.pos).min(self.src.len());
+    /// After a string or regex, bring `col` up to `pos`.  A literal that
+    /// stayed on one line only adds the characters it consumed.  A
+    /// continuation recounts from the new line start, which is short.
+    fn sync_col_after_jump(&mut self, start_line: u32, start_pos: usize, start_col: u32) {
+        if self.line == start_line {
+            let to = self.pos.min(self.src.len());
+            let from = start_pos.min(to);
+            self.col = start_col + crate::charset::count(&self.src[from..to]) as u32;
+        } else {
+            let from = self.line_start.min(self.pos).min(self.src.len());
+            self.col = (crate::charset::count(&self.src[from..self.pos]) as u32) + 1;
+        }
+    }
+
+    /// Point the error span at the scan position `at` on the current line.
+    fn sync_error_col(&mut self, at: usize) {
+        self.pos = at.min(self.src.len());
+        let from = self.line_start.min(self.pos);
         self.col = (crate::charset::count(&self.src[from..self.pos]) as u32) + 1;
     }
 
@@ -650,11 +664,15 @@ impl Lexer<'_> {
     fn string(&mut self) -> Result<(), Error> {
         let start_line = self.line;
         let start_col = self.col;
+        let start_pos = self.pos;
         let mut i = self.pos + 1;
         let mut raw = Vec::new();
         loop {
             let c = match self.at(i) {
-                None | Some(b'\n') => return Err(self.error("unterminated string")),
+                None | Some(b'\n') => {
+                    self.sync_error_col(i);
+                    return Err(self.error("unterminated string"));
+                }
                 Some(c) => c,
             };
             if c == b'"' {
@@ -681,7 +699,7 @@ impl Lexer<'_> {
             i += 1;
         }
         self.pos = i + 1;
-        self.sync_col_after_jump();
+        self.sync_col_after_jump(start_line, start_pos, start_col);
         self.emit(Tok::Str(process_escapes(&raw)), start_line, start_col);
         Ok(())
     }
@@ -694,6 +712,7 @@ impl Lexer<'_> {
         // backslash-newline continues it onto the next.
         let start_line = self.line;
         let start_col = self.col;
+        let start_pos = self.pos;
         let src = self.src;
         let mut i = self.pos + 1;
         let mut buf = Vec::new();
@@ -716,7 +735,10 @@ impl Lexer<'_> {
         let mut next_close: [Option<Option<usize>>; 3] = [None; 3];
         loop {
             let c = match self.at(i) {
-                None | Some(b'\n') => return Err(self.error("unterminated regular expression")),
+                None | Some(b'\n') => {
+                    self.sync_error_col(i);
+                    return Err(self.error("unterminated regular expression"));
+                }
                 Some(c) => c,
             };
             if c == b'\\'
@@ -788,7 +810,7 @@ impl Lexer<'_> {
             i += 1;
         }
         self.pos = i + 1;
-        self.sync_col_after_jump();
+        self.sync_col_after_jump(start_line, start_pos, start_col);
         self.emit(Tok::Ere(buf), start_line, start_col);
         Ok(())
     }
@@ -1280,6 +1302,32 @@ mod tests {
         let plus = t.iter().find(|tok| tok.tok == Tok::Plus).unwrap();
         assert_eq!(plus.column, 17);
         assert_eq!(plus.line, 1);
+    }
+
+    #[test]
+    fn continued_unterminated_string_error_column_matches_its_line() {
+        let (_err, span) = tokenize_located(b"    \"a\\\nb").unwrap_err();
+        // After the continuation the scan is on line 2, which holds only `b`.
+        assert_eq!(span.line, 2);
+        assert_eq!(span.column, 2);
+    }
+
+    #[test]
+    fn many_string_literals_on_one_line_keep_their_columns() {
+        let mut src = String::from("BEGIN {");
+        for _ in 0..200 {
+            src.push_str(" x=\"\";");
+        }
+        src.push_str(" }");
+        let tokens = tokenize(src.as_bytes()).unwrap();
+        let last_str = tokens
+            .iter()
+            .rev()
+            .find(|t| matches!(t.tok, Tok::Str(_)))
+            .unwrap();
+        let quote = src.rfind('"').unwrap();
+        let open = src[..quote].rfind('"').unwrap();
+        assert_eq!(last_str.column as usize, open + 1);
     }
 
     #[test]
