@@ -21,6 +21,7 @@
 //! comparison are already numbers, the engine uses the `f64`s directly.
 
 mod compile;
+mod dump;
 mod exec;
 
 use std::rc::Rc;
@@ -400,6 +401,11 @@ pub fn compile(prog: &Program) -> Option<Compiled> {
 /// Compile `prog`, or say why the tree walker must run it.
 pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
     compile::compile_program(prog)
+}
+
+/// A numbered listing of `compiled`, for `hawkr --dump-bytecode`.
+pub fn dump_compiled(compiled: &Compiled) -> String {
+    dump::dump_compiled(compiled)
 }
 
 /// Special-variable index used by [`GlobalKind::Special`].

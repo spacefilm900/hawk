@@ -27,7 +27,9 @@ const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][fi
 const HELP: &str = "\
 hawkr: Haviland Awk, a POSIX AWK interpreter
 
-usage: hawkr [-F fs]... [-v var=value]... [--] ('prog' | -f progfile...) [file ...]
+usage: hawkr [-F fs]... [-v var=value]... [--unbuffered] [--]
+             ('prog' | -f progfile...) [file ...]
+       hawkr --dump-bytecode ('prog' | -f progfile...)
        hawkr -h | --help
        hawkr -V | --version
 
@@ -46,6 +48,10 @@ Options:
                   standard input)
   --              end of options; the next argument is the program or an
                   input file
+  --unbuffered    send output on as soon as it is written, rather than
+                  collecting it first; output to files is unaffected
+  --dump-bytecode list the instructions the program is turned into, then
+                  exit without running it
   -h, --help      print this help and exit
   -V, --version   print the version and exit
 
@@ -71,7 +77,8 @@ Exit status:
         larger values wrap around, so `exit 256` gives 0.  Negative
         values wrap the same way, so `exit -1` gives 255.  A bare
         `exit` keeps an earlier status, or 0 if none was set
-  2     a usage error, a syntax error, or a runtime error
+  2     a usage error, a syntax error, a runtime error, or a program
+        that --dump-bytecode cannot list
   141   the reader of standard output went away (the SIGPIPE signal)
 
 More information:
@@ -116,6 +123,11 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
         if arg == b"-h" || arg == b"--help" {
             print!("{HELP}");
             return Err(None);
+        }
+        if arg == b"--unbuffered" {
+            config.unbuffered = true;
+            i += 1;
+            continue;
         }
         if !arg.starts_with(b"-") || arg == b"-" {
             break;
@@ -211,6 +223,9 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
 pub fn main(args: Vec<Vec<u8>>) -> i32 {
     if args.first().map(|a| &a[..]) == Some(b"--dump-ast") {
         return dump_ast(&args[1..]);
+    }
+    if args.first().map(|a| &a[..]) == Some(b"--dump-bytecode") {
+        return dump_bytecode(&args[1..]);
     }
     let parsed = match parse_args(&args) {
         Ok(p) => p,
@@ -329,6 +344,54 @@ fn die_of_sigpipe() -> i32 {
     }
     // Not reached: the signal ends the process.  2 in case it did not.
     2
+}
+
+/// `hawkr --dump-bytecode ('prog' | -f progfile...)`: compile the program
+/// and print a numbered instruction listing.  BEGIN, the main rules and
+/// END do not run, and no input is read.  A syntax error, or a program
+/// the bytecode engine cannot compile, exits 2.
+fn dump_bytecode(args: &[Vec<u8>]) -> i32 {
+    let parsed = match parse_args(args) {
+        Ok(p) => p,
+        Err(None) => return 0,
+        Err(Some(msg)) => {
+            report(&format!("hawkr: {msg}\n"));
+            return 2;
+        }
+    };
+    on_big_stack(move |stack_size| {
+        match crate::parser::parse_with_stack(&parsed.source, stack_size) {
+            Ok(program) => match crate::vm::compile_program(&program) {
+                Ok(compiled) => {
+                    let listing = crate::vm::dump_compiled(&compiled);
+                    let mut out = std::io::stdout().lock();
+                    match out.write_all(listing.as_bytes()).and_then(|()| out.flush()) {
+                        Ok(()) => 0,
+                        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => die_of_sigpipe(),
+                        Err(e) => {
+                            report(&format!(
+                                "hawkr: write error on standard output ({})\n",
+                                crate::io::strerror(&e)
+                            ));
+                            2
+                        }
+                    }
+                }
+                Err(reason) => {
+                    // REASON is the same short name HAWKR_VM_STATS records.
+                    report(&format!(
+                        "hawkr: no bytecode listing: this program uses a feature the bytecode engine does not handle ({}), so hawkr would run it on the older engine\n",
+                        reason.as_str()
+                    ));
+                    2
+                }
+            },
+            Err(e) => {
+                report(&format!("hawkr: {e}\n"));
+                2
+            }
+        }
+    })
 }
 
 /// Hidden debugging aid: `hawkr --dump-ast [-f progfile]... | 'program'`

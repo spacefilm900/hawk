@@ -76,6 +76,9 @@ pub struct Io {
     /// Standard output is a terminal: flush every write so that output
     /// appears as soon as it is printed (as C stdio's line buffering does).
     interactive: bool,
+    /// `--unbuffered`: flush standard output after each print or printf,
+    /// and flush a `|` pipe after each write.  File redirects stay buffered.
+    unbuffered: bool,
     /// The one reader for standard input, shared by the main input and
     /// `getline < "-"` so that neither loses data the other buffered.
     pub stdin: Option<RecordReader>,
@@ -126,6 +129,7 @@ impl Io {
         Io {
             stdout: BufWriter::with_capacity(64 * 1024, io::stdout()),
             interactive: io::stdout().is_terminal(),
+            unbuffered: false,
             stdin: None,
             outputs: HashMap::new(),
             inputs: HashMap::new(),
@@ -140,10 +144,17 @@ impl Io {
             .get_or_insert_with(|| RecordReader::new(Box::new(io::stdin())))
     }
 
+    /// Turn `--unbuffered` on or off.  The default is off.
+    pub fn set_unbuffered(&mut self, on: bool) {
+        self.unbuffered = on;
+    }
+
     /// Write `data` to standard output.
     pub fn write_stdout(&mut self, data: &[u8]) -> Result<(), Error> {
         let mut result = self.stdout.write_all(data);
-        if self.interactive && result.is_ok() {
+        // A terminal already flushes every write.  `--unbuffered` does the
+        // same when stdout is a pipe or a file.
+        if (self.interactive || self.unbuffered) && result.is_ok() {
             result = self.stdout.flush();
         }
         result.map_err(|e| write_error(e, b"standard output"))
@@ -172,10 +183,17 @@ impl Io {
             self.outputs.insert(name.to_vec(), out);
         }
         // `unwrap` is safe: the entry was just checked or inserted.
+        let unbuffered = self.unbuffered;
         let out = self.outputs.get_mut(name).unwrap();
         out.writer()
             .write_all(data)
-            .map_err(|e| write_error(e, name))
+            .map_err(|e| write_error(e, name))?;
+        // `--unbuffered` sends each `|` write on at once.  File redirects
+        // stay buffered, as they are without the option.
+        if unbuffered && matches!(out, Output::Pipe(_, _)) {
+            out.writer().flush().map_err(|e| write_error(e, name))?;
+        }
+        Ok(())
     }
 
     /// Write `data` to standard error, which is not buffered.  Our own
