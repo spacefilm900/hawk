@@ -33,14 +33,23 @@ env:
 
 jobs:
   check:
-    name: fmt, clippy, test, release build, corpus
+    name: fmt, clippy, test, release build, corpus (${{ matrix.os }})
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Toolchain (from rust-toolchain.toml)
         run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup show active-toolchain || rustup toolchain install
           rustc --version; cargo --version; cargo fmt --version; cargo clippy --version
           python3 --version
@@ -65,6 +74,42 @@ jobs:
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 
+  challenge:
+    name: Independent POSIX AWK Challenge v0.6
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out the challenge at tag v0.6
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: spacefilm900/awk-posix-challenge
+          ref: b46ea063c6d25372b6a2010ac537ca19a8fd1b1e
+          path: awk-posix-challenge
+      - name: Toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version; cargo --version
+          python3 --version
+      - name: Release build
+        run: cargo build --release
+      - name: Confirm the challenge pin
+        run: |
+          got=$(git -C awk-posix-challenge rev-parse HEAD)
+          echo "challenge HEAD $got"
+          test "$got" = b46ea063c6d25372b6a2010ac537ca19a8fd1b1e
+      - name: Run the challenge runner
+        # The runner's own gate is portable cases. Observational mismatches
+        # are reported and do not fail the process.
+        run: |
+          python3 awk-posix-challenge/tools/runner.py \
+            --cmd "$GITHUB_WORKSPACE/target/release/hawkr" \
+            --label hawkr \
+            --output "$RUNNER_TEMP/challenge-results.json"
+          python3 awk-posix-challenge/tools/summarize.py \
+            "$RUNNER_TEMP/challenge-results.json"
+
   differential:
     name: differential and stress (reference awks)
     # A separate, slower job. On push/PR it runs after `check` passes. It also
@@ -74,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install reference awks (skip any that are unavailable)
         run: |
           sudo apt-get update -qq
