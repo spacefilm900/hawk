@@ -846,7 +846,7 @@ impl Vm {
                     let depth = self.frames.len();
                     let convfmt = interp.vm_convfmt();
                     for part in parts {
-                        self.run_depth(interp, compiled, part, &[], depth)?;
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
                         args.push(self.stack.pop().expect("sprintf arg"));
                     }
                     let out = interp.vm_sprintf_values(&args, &convfmt)?;
@@ -1293,11 +1293,16 @@ impl Vm {
         )
     }
 
-    fn printf(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, parts: &[Vec<Op>]) -> R<()> {
+    fn printf(
+        &mut self,
+        interp: &mut Interp<'_>,
+        compiled: &Compiled,
+        parts: &[crate::vm::Chunk],
+    ) -> R<()> {
         let depth = self.frames.len();
         // The walker snapshots CONVFMT before the format expression runs.
         let convfmt = interp.vm_convfmt();
-        self.run_depth(interp, compiled, &parts[0], &[], depth)?;
+        self.run_depth(interp, compiled, &parts[0].code, &parts[0].spans, depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
         if self.fmt_text.as_slice() != fmt.as_ref() {
@@ -1318,11 +1323,11 @@ impl Vm {
                     let part = &parts[next];
                     next += 1;
                     if matches!(kind, crate::format::FmtArg::Number)
-                        && let [Op::FieldN(n)] = part.as_slice()
+                        && let [Op::FieldN(n)] = part.code.as_slice()
                     {
                         Value::Num(interp.vm_field_num(*n as usize)?)
                     } else {
-                        self.run_depth(interp, compiled, part, &[], depth)?;
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
                         self.stack.pop().expect("printf arg")
                     }
                 } else {
@@ -1333,7 +1338,13 @@ impl Vm {
             });
         formatted?;
         while next < parts.len() {
-            self.run_depth(interp, compiled, &parts[next], &[], depth)?;
+            self.run_depth(
+                interp,
+                compiled,
+                &parts[next].code,
+                &parts[next].spans,
+                depth,
+            )?;
             self.stack.pop();
             next += 1;
         }

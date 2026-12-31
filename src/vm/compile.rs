@@ -372,7 +372,10 @@ impl<'a> Compiler<'a> {
                 for a in args {
                     let mut sub = self.child();
                     sub.expr(a)?;
-                    parts.push(sub.code);
+                    parts.push(Chunk {
+                        code: sub.code,
+                        spans: sub.spans,
+                    });
                 }
                 self.emit(Op::Printf(parts));
                 self.flush_print(redirect)?;
@@ -1337,7 +1340,10 @@ impl<'a> Compiler<'a> {
                     if i == 0 {
                         sub.emit(Op::ToStr);
                     }
-                    parts.push(sub.code);
+                    parts.push(Chunk {
+                        code: sub.code,
+                        spans: sub.spans,
+                    });
                 }
                 self.emit(Op::Sprintf(parts));
             }

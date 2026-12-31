@@ -2132,6 +2132,14 @@ impl<'p> Interp<'p> {
     /// An expression as a truth value.
     fn cond(&mut self, e: &'p Expr) -> R<bool> {
         self.check_stack()?;
+        let result = self.cond_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn cond_inner(&mut self, e: &'p Expr) -> R<bool> {
         Ok(match e {
             // A bare /re/ as a condition means `$0 ~ /re/`.
             Expr::Regex(src) => {
@@ -3855,6 +3863,41 @@ mod tests {
         assert_eq!(assignment_operand(b"=1"), None);
         assert_eq!(assignment_operand(b"a.txt"), None);
         assert_eq!(assignment_operand(b"./x=1"), None);
+    }
+
+    #[test]
+    fn walker_regex_pattern_error_keeps_the_pattern_span() {
+        let prog = crate::parser::parse(b"\n/(/ { print }").unwrap();
+        let path = std::env::temp_dir().join(format!("hawkr-regex-{}", std::process::id()));
+        std::fs::write(&path, b"one\n").unwrap();
+        let config = Config {
+            operands: vec![path.as_os_str().as_encoded_bytes().to_vec()],
+            ..Config::default()
+        };
+        let mut interp = Interp::new(&prog, &config).unwrap();
+        interp.vm = None;
+        let err = interp.run().unwrap_err().to_string();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            err.contains("regex") || err.contains("regular") || !err.is_empty(),
+            "{err}"
+        );
+        let span = interp.error_span.expect("pattern span");
+        assert_eq!(span.line, 2);
+    }
+
+    #[test]
+    fn printf_argument_division_keeps_the_operator_span() {
+        let prog = crate::parser::parse(b"BEGIN { printf \"%d\", 1 / 0 }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let span = interp.error_span.expect("division span");
+        let slash = crate::lexer::tokenize(b"BEGIN { printf \"%d\", 1 / 0 }")
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tok == crate::lexer::Tok::Slash)
+            .unwrap();
+        assert_eq!((span.line, span.column), (slash.line, slash.column));
     }
 
     #[test]

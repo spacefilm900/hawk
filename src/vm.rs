@@ -227,7 +227,7 @@ pub enum Op {
     },
     PrintEnd,
     PrintRecord,
-    Printf(Vec<Vec<Op>>),
+    Printf(Vec<Chunk>),
     ForIn {
         var: u16,
         var_local: bool,
@@ -263,7 +263,7 @@ pub enum Op {
         has_sep: bool,
     },
     MatchBuiltin,
-    Sprintf(Vec<Vec<Op>>),
+    Sprintf(Vec<Chunk>),
     Math1(u8),
     Atan2,
     Rand,
