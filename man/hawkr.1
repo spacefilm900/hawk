@@ -1,4 +1,4 @@
-.TH HAWKR 1 "31 December 2026" "hawkr 1.2.1" "User Commands"
+.TH HAWKR 1 "December 31, 2026" "hawkr 1.2.1" "User Commands"
 .SH NAME
 hawkr \- Haviland Awk, a POSIX AWK interpreter
 .SH SYNOPSIS
@@ -8,7 +8,7 @@ hawkr \- Haviland Awk, a POSIX AWK interpreter
 .RB [ \-v
 .IR var = value ]
 \&.\|.\|.
-.RI ( \'prog\'
+.RI ( \(aqprog\(aq
 |
 .B \-f
 .IR progfile
@@ -161,7 +161,7 @@ Print the second field of each input line:
 .PP
 .RS
 .EX
-echo 'one two three' | hawkr '{ print $2 }'
+echo \(aqone two three\(aq | hawkr \(aq{ print $2 }\(aq
 .EE
 .RE
 .PP
@@ -169,8 +169,8 @@ Sum the first field, with the program in a file:
 .PP
 .RS
 .EX
-printf '{ total += $1 } END { print total }\\n' > sum.awk
-printf '3\\n4\\n' | hawkr \-f sum.awk
+printf \(aq{ total += $1 } END { print total }\\n\(aq > sum.awk
+printf \(aq3\\n4\\n\(aq | hawkr \-f sum.awk
 .EE
 .RE
 .PP
@@ -178,7 +178,7 @@ Set the field separator to a colon:
 .PP
 .RS
 .EX
-echo 'a:b:c' | hawkr \-F: '{ print $2 }'
+echo \(aqa:b:c\(aq | hawkr \-F: \(aq{ print $2 }\(aq
 .EE
 .RE
 .SH STANDARDS
