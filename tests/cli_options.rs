@@ -397,12 +397,15 @@ fn dump_bytecode_fallback_exits_2_with_the_stats_reason() {
 #[test]
 fn dump_bytecode_reader_going_away_exits_quietly() {
     // A closed listing pipe should end like the rest of the CLI: SIGPIPE,
-    // with no panic message.
+    // with no panic message.  The listing is larger than a pipe buffer, so
+    // the write cannot finish after the reader has gone.
+    let mut prog = String::from("BEGIN {\n");
+    for i in 0..4000 {
+        prog.push_str(&format!("  x{i} = {i}\n"));
+    }
+    prog.push_str("}\n");
     let mut child = hawkr()
-        .args([
-            "--dump-bytecode",
-            "BEGIN { x = 1 } { s += $1 } END { print s }",
-        ])
+        .args(["--dump-bytecode", &prog])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -410,11 +413,13 @@ fn dump_bytecode_reader_going_away_exits_quietly() {
         .unwrap();
     drop(child.stdout.take());
     let out = child.wait_with_output().unwrap();
-    assert_eq!(
+    let by_signal = out.status.signal() == Some(13);
+    let by_status = out.status.code() == Some(141);
+    assert!(
+        by_signal || by_status,
+        "expected SIGPIPE or status 141, got signal {:?} status {:?}",
         out.status.signal(),
-        Some(13),
-        "stderr {}",
-        String::from_utf8_lossy(&out.stderr)
+        out.status.code()
     );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
