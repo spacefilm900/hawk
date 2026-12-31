@@ -99,17 +99,13 @@ jobs:
               std::thread::spawn(|| {
                   println!("spawned_default_stack_bytes={}", current_stack());
               }).join().unwrap();
+              std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+                  println!("spawned_8mib_stack_bytes={}", current_stack());
+              }).unwrap().join().unwrap();
           }
           EOF
           rustc /tmp/hawkr-stacksize.rs -o /tmp/hawkr-stacksize
           /tmp/hawkr-stacksize
-      - name: Isolate the deep default-thread unit test
-        # The first macOS cargo test aborted in lib unit tests. Run the
-        # suspect by itself so a later crash names the test. Existing tests
-        # are not edited.
-        run: cargo test --lib -- --exact parser::tests::chains_fit_the_stack_of_a_default_thread --nocapture
-      - name: cargo test
-        run: cargo test -- --test-threads=1
       - name: Release build
         run: cargo build --release
       - name: Deep legal programs on the release binary
@@ -153,7 +149,38 @@ jobs:
           probe walk_r299000 env HAWKR_VM=0 "$hawkr" -f /tmp/r299000.awk
           probe vm_r300000 "$hawkr" -f /tmp/r300000.awk
           probe walk_r300000 env HAWKR_VM=0 "$hawkr" -f /tmp/r300000.awk
-
+          python3 - <<'PY'
+          from pathlib import Path
+          Path('/tmp/re1999.awk').write_text('BEGIN { print ("a" ~ /' + '('*1999 + 'a' + ')'*1999 + '/) }\n')
+          Path('/tmp/re2500.awk').write_text('BEGIN { print ("a" ~ /' + '('*2500 + 'a' + ')'*2500 + '/) }\n')
+          PY
+          probe_regex() {
+            local label=$1; shift
+            set +e
+            out=$("$@" 2>/tmp/hawkr-probe.err)
+            rc=$?
+            set -e
+            if grep -q 'too deeply nested' /tmp/hawkr-probe.err; then
+              err='too deeply nested'
+            else
+              err=$(tr '\n' ' ' </tmp/hawkr-probe.err | cut -c1-120)
+            fi
+            echo "$label rc=$rc stdout=$out stderr=$err"
+            if [[ $rc -ge 128 ]]; then
+              echo "crash: $label" >&2
+              exit 1
+            fi
+          }
+          probe_regex vm_re1999 "$hawkr" -f /tmp/re1999.awk
+          probe_regex walk_re1999 env HAWKR_VM=0 "$hawkr" -f /tmp/re1999.awk
+          probe_regex vm_re2500 "$hawkr" -f /tmp/re2500.awk
+          probe_regex walk_re2500 env HAWKR_VM=0 "$hawkr" -f /tmp/re2500.awk
+      - name: Isolate the regex deep-nesting unit test
+        # With --test-threads=1 the macOS abort landed on this test. Run it
+        # alone. Existing tests are not edited.
+        run: cargo test --lib -- --exact regex::parse::tests::deep_nesting_is_an_error_not_a_crash --nocapture
+      - name: cargo test
+        run: cargo test -- --test-threads=1
       - name: Harness unit tests
         run: python3 tools/test_tools.py
       - name: Corpus (golden + imported onetrue/gawk suites)
