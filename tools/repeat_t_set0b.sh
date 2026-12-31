@@ -20,28 +20,35 @@ uname -a
 if command -v sysctl >/dev/null; then
 	sysctl -n machdep.cpu.brand_string 2>/dev/null || true
 fi
+if command -v shasum >/dev/null; then
+	shasum -a 256 "$hawkr" "$inpf" "$expf"
+elif command -v sha256sum >/dev/null; then
+	sha256sum "$hawkr" "$inpf" "$expf"
+fi
 # A second pass, and on macOS a pass with the allocator scribbling freed
 # and fresh memory, so a stale-byte bug shows up as something other than
 # a leftover space.
 
-for engine in vm walk; do
-	fails=0
-	saved=0
-	i=1
-	while [ "$i" -le "$runs" ]; do
-		out="/tmp/t.set0b.$engine.out"
-		if [ "$engine" = walk ]; then
-			HAWKR_VM=0 LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
-		else
-			LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
-		fi
-		if ! cmp -s "$out" "$expf"; then
-			fails=$((fails + 1))
-			if [ "$saved" -eq 0 ]; then
-				saved=1
-				echo "FAIL $engine run $i"
-				diff -u "$expf" "$out" || true
-				python3 - "$expf" "$out" <<'PY'
+pass=1
+while [ "$pass" -le 3 ]; do
+	for engine in vm walk; do
+		fails=0
+		saved=0
+		i=1
+		while [ "$i" -le "$runs" ]; do
+			out="/tmp/t.set0b.$engine.out"
+			if [ "$engine" = walk ]; then
+				HAWKR_VM=0 LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
+			else
+				LC_ALL=C "$hawkr" -f "$awkf" "$inpf" >"$out" || true
+			fi
+			if ! cmp -s "$out" "$expf"; then
+				fails=$((fails + 1))
+				if [ "$saved" -eq 0 ]; then
+					saved=1
+					echo "FAIL $engine pass $pass run $i"
+					diff -u "$expf" "$out" || true
+					python3 - "$expf" "$out" <<'PY'
 import sys
 exp = open(sys.argv[1], "rb").read().splitlines()
 got = open(sys.argv[2], "rb").read().splitlines()
@@ -52,11 +59,13 @@ for n, (a, b) in enumerate(zip(exp, got), 1):
 if len(exp) != len(got):
     print("length mismatch")
 PY
+				fi
 			fi
-		fi
-		i=$((i + 1))
+			i=$((i + 1))
+		done
+		echo "$engine pass $pass failures: $fails/$runs"
 	done
-	echo "$engine failures: $fails/$runs"
+	pass=$((pass + 1))
 done
 
 if [ "$(uname -s)" = Darwin ]; then
