@@ -702,12 +702,10 @@ fn unexpected_invalid_byte_is_shown_unchanged() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(
-        out.stderr.windows(1).any(|b| b == [0xff]),
-        "{:?}",
-        out.stderr
+    assert_eq!(
+        out.stderr,
+        b"hawkr: syntax error at line 1, column 9: '\xff' isn't part of the AWK language\n    BEGIN { \xff }\n            ^\n"
     );
-    assert!(!out.stderr.windows(3).any(|b| b == [0xef, 0xbf, 0xbd]));
 }
 
 #[test]
