@@ -223,16 +223,6 @@ jobs:
         # The bytecode engine is the default.  HAWKR_VM=0 keeps the walker
         # covered; the corpus takes a few seconds.
         run: HAWKR_VM=0 python3 tools/run_corpus.py --diff
-      - name: Repeat onetrue/t.set0b
-        # Measure the mismatch directly. The corpus steps above stay the gate.
-        if: ${{ always() }}
-        run: |
-          if [ -x target/release/hawkr ]; then
-            sh tools/repeat_t_set0b.sh 500
-          else
-            echo "no release binary; skip repeats"
-          fi
-
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 
