@@ -104,11 +104,18 @@ If set to
 it uses the tree walker.
 .TP
 .B HAWKR_VM_STATS
-If set, append one line per run to this file:
+If set, and
+.B HAWKR_VM
+is not
+.BR 0 ,
+append one line to this file:
 .B vm ,
 or
 .B walk
 followed by the reason the compiler declined the program.
+A run with
+.B HAWKR_VM=0
+does not write a stats line.
 .TP
 .BR HAWK_VM , " HAWK_VM_STATS"
 Older names from when the project was called
@@ -138,9 +145,10 @@ and
 The value of
 .B exit
 .I n
-in the program, or 0 if
+in the program.
+A bare
 .B exit
-has no value.
+keeps a status set earlier, or 0 if none was set.
 .TP
 .B 2
 A usage error, a syntax error, or a runtime error.

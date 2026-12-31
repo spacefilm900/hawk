@@ -46,8 +46,8 @@ Options:
 Environment:
   HAWKR_VM         unset or any value other than 0: the bytecode engine
                    (the default).  0: the tree walker.
-  HAWKR_VM_STATS   if set, append one line per run to this file: \"vm\",
-                   or \"walk\" and the reason the compiler declined
+  HAWKR_VM_STATS   if set, and HAWKR_VM is not 0, append one line to this
+                   file: \"vm\", or \"walk\" and the reason the compiler declined
   HAWK_VM, HAWK_VM_STATS
                    older names from when the project was called hawk;
                    still accepted.  If both the old and the new name are
@@ -55,7 +55,8 @@ Environment:
 
 Exit status:
   0     success, including --help and --version
-  n     the value of `exit n` in the program (0 if `exit` has no value)
+  n     the value of `exit n` in the program.  A bare `exit` keeps an
+        earlier status, or 0 if none was set
   2     a usage error, a syntax error, or a runtime error
   141   the reader of standard output went away (the SIGPIPE signal)
 

@@ -83,8 +83,8 @@ Released as hawk v1.1 (tag `v1.1`, commit `db5aaa9`). Ports pyawk v1.1.
 ### Added
 
 - POSIX parse-time errors from pyawk v1.1: `next` in BEGIN/END, builtin
-  argument counts, `split` and `sub`/`gsub` targets, `printf` C length
-  modifiers, and a nesting limit.
+  argument counts, `split` and `sub`/`gsub` targets, and a nesting limit.
+- `printf` skips C length modifiers such as `%ld` and `%hhd`.
 - `nextfile`, with pyawk v1.1's semantics.
 - I/O audit and `ENVIRON`: `getline` forms, special file names,
   `close()`, `fflush()`, write errors, and SIGPIPE/SIGINT.
