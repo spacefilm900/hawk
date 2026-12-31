@@ -510,12 +510,14 @@ fn input_and_io_messages() {
         "hawkr: error at line 1, column 9: this getline has an empty file name\n    before reading any input\n    BEGIN { getline x < \"\" }\n            ^\nhint: check that the variable holding the file name has a value\n",
         2,
     );
-    check(
-        &["BEGIN { print \"x\" > \"/dev/full\" }"],
-        "",
-        "hawkr: error at line 1, column 9: can't write to /dev/full: No space left on device\n    after reading all the input\n    BEGIN { print \"x\" > \"/dev/full\" }\n            ^\n",
-        2,
-    );
+    if std::path::Path::new("/dev/full").exists() {
+        check(
+            &["BEGIN { print \"x\" > \"/dev/full\" }"],
+            "",
+            "hawkr: error at line 1, column 9: can't write to /dev/full: No space left on device\n    after reading all the input\n    BEGIN { print \"x\" > \"/dev/full\" }\n            ^\n",
+            2,
+        );
+    }
     check(
         &["BEGIN { print \"x\" > \"no-such-dir/out.txt\" }"],
         "",
@@ -589,6 +591,9 @@ fn nested_program_and_output_failures() {
     check(&["-f", path.to_str().unwrap()], "", &stderr, 2);
     let _ = fs::remove_file(&path);
 
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
     let out = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
         .args(["BEGIN { print 1 }"])
@@ -620,6 +625,16 @@ fn nested_program_and_output_failures() {
     assert_eq!(
         String::from_utf8_lossy(&help.stderr),
         "hawkr: can't write to standard output: No space left on device\n"
+    );
+}
+
+#[test]
+fn compound_array_division_points_at_the_operator() {
+    check(
+        &["BEGIN { A[1] /= 0 }"],
+        "",
+        "hawkr: error at line 1, column 14: division by zero\n    before reading any input\n    BEGIN { A[1] /= 0 }\n                 ^\n",
+        2,
     );
 }
 

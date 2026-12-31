@@ -939,6 +939,7 @@ impl<'a> Compiler<'a> {
         match target {
             Expr::Var(name) => self.assign_value(op, name, value)?,
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
                 if let Some(span) = self.prog.expr_span(target) {
                     self.span = Some(span);
                 }
@@ -953,6 +954,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the array name.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1043,6 +1046,7 @@ impl<'a> Compiler<'a> {
                 self.store_var(name);
             }
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
                 if let Some(span) = self.prog.expr_span(target) {
                     self.span = Some(span);
                 }
@@ -1055,6 +1059,7 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
