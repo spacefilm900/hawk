@@ -1,5 +1,5 @@
 #!/bin/sh
-# Repeat onetrue/t.set0b and a few isolated records.
+# Repeat onetrue/t.set0b and measure how much earlier input the mismatch needs.
 # Used by CI while the intermittent macOS mismatch is under investigation.
 # Usage: tools/repeat_t_set0b.sh [runs]
 set -eu
