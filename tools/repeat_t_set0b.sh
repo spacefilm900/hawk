@@ -195,4 +195,25 @@ for engine, extra in (("vm", {}), ("walk", {"HAWKR_VM": "0"})):
             break
     if not traced:
         print(f"trace {engine}: no failing run in 80")
+
+# Pointer identity of an empty string and a one-byte record buffer.
+probe = pathlib.Path("/tmp/hawkr-ptr-probe.rs")
+probe.write_text(
+    "fn main() {\n"
+    "    let mut same_empty = 0;\n"
+    "    let mut same_space = 0;\n"
+    "    for _ in 0..10000 {\n"
+    "        let empty: std::rc::Rc<[u8]> = std::rc::Rc::from(&b\"\"[..]);\n"
+    "        let mut rec = Vec::new();\n"
+    "        rec.push(b' ');\n"
+    "        let blank: Vec<u8> = Vec::new();\n"
+    "        if empty.as_ptr() == blank.as_ptr() { same_empty += 1; }\n"
+    "        if empty.as_ptr() == rec.as_ptr() { same_space += 1; }\n"
+    "    }\n"
+    "    println!(\"empty rc ptr == empty vec ptr: {same_empty}/10000\");\n"
+    "    println!(\"empty rc ptr == space vec ptr: {same_space}/10000\");\n"
+    "}\n"
+)
+subprocess.check_call(["rustc", str(probe), "-o", "/tmp/hawkr-ptr-probe"])
+subprocess.check_call(["/tmp/hawkr-ptr-probe"])
 PY
