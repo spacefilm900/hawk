@@ -53,6 +53,7 @@ fn assert_help(args: &[&str]) {
         "https://github.com/spacefilm900/hawkr",
         "exit 256",
         "exit -1",
+        "not seen by BEGIN",
     ] {
         assert!(o.contains(needle), "help missing {needle:?} in:\n{o}");
     }

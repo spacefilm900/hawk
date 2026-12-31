@@ -42,13 +42,22 @@ Options come first.
 Unless
 .B \-f
 names a program file, the first argument after the options is the AWK
-program itself, for example
+program itself, given as a single argument, usually in single quotes,
+for example
 .BR "{ print $1 }" .
-Any later arguments are input files, or assignments such as
-.B FS=:
-that take effect just before the next file is read, or before
+Any later arguments are input files, or assignments written
+.IR name = value ,
+such as
+.BR FS=: .
+An assignment takes effect when
+.B hawkr
+reaches it in the list, just before the next file is read, or before
 .B END
 if no file follows.
+Unlike
+.BR \-v ,
+it is not seen by
+.BR BEGIN .
 .PP
 By default
 .B hawkr

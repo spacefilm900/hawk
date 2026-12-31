@@ -32,10 +32,12 @@ usage: hawkr [-F fs]... [-v var=value]... [--] ('prog' | -f progfile...) [file .
        hawkr -V | --version
 
 Options come first.  Unless -f names a program file, the first argument
-after the options is the AWK program itself, for example '{ print $1 }'.
-Any later arguments are input files, or assignments such as FS=: that
-take effect just before the next file is read, or before END if no file
-follows.
+after the options is the AWK program itself, given as a single argument,
+usually in single quotes, for example '{ print $1 }'.  Any later
+arguments are input files, or assignments written name=value, such as
+FS=:.  An assignment takes effect when hawkr reaches it in the list, just
+before the next file is read, or before END if no file follows.  Unlike
+-v, it is not seen by BEGIN.
 
 Options:
   -F fs           set FS, the field separator, before the program starts
