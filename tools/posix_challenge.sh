@@ -37,10 +37,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ $HAWKR != /* ]]; then
+  HAWKR="$ROOT/$HAWKR"
+fi
 if [[ ! -x $HAWKR ]]; then
   echo "posix_challenge: $HAWKR not found (run cargo build --release first)" >&2
   exit 2
 fi
+# The challenge runner starts each case in a temporary directory and
+# splits --cmd with shlex, so the path must be absolute and one token.
+HAWKR=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$HAWKR")
+HAWKR_CMD=$(python3 -c 'import shlex, sys; print(shlex.join([sys.argv[1]]))' "$HAWKR")
 
 WORKDIR=
 cleanup() {
@@ -80,7 +87,7 @@ REPORT=$(mktemp "${TMPDIR:-/tmp}/hawkr-challenge.XXXXXX.json")
 trap 'rm -f "$REPORT"; cleanup' EXIT
 
 set +e
-python3 "$CHALLENGE/tools/runner.py" --cmd "$HAWKR" --label hawkr --output "$REPORT"
+python3 "$CHALLENGE/tools/runner.py" --cmd "$HAWKR_CMD" --label hawkr --output "$REPORT"
 runner_status=$?
 set -e
 
