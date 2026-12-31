@@ -66,5 +66,31 @@ class HawkrEnvAlias(unittest.TestCase):
         self.assertEqual(corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"), "/old")
 
 
+class VmFuzzCoverage(unittest.TestCase):
+    """The engine cross-check must exercise the areas the audit listed."""
+
+    def test_required_features_are_named(self):
+        import vm_fuzz
+
+        for name in (
+            "cli-v",
+            "cli-F",
+            "argv-rewrite",
+            "argv-assign",
+            "rs-regex",
+            "rs-paragraph",
+            "long-record",
+            "deep-recursion",
+            "rand",
+        ):
+            self.assertIn(name, vm_fuzz.REQUIRED_FEATURES)
+
+    def test_close_order_same_path_is_a_documented_non_goal(self):
+        import vm_fuzz
+
+        self.assertIn("close order", vm_fuzz.__doc__.lower())
+        self.assertIn("non-goal", vm_fuzz.__doc__.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

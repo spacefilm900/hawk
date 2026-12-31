@@ -3,7 +3,8 @@
 
 usage:
   tools/vm_fuzz.py [--count N] [--seed S] [--hawkr PATH] [--locale LOCALE]
-                   [--require-vm] [--max-mismatch N] [--dump PATH]
+                   [--require-vm] [--require-features] [--max-mismatch N]
+                   [--dump PATH]
 
 The generator builds typed-ish AWK: scalars are initialised, arrays are
 created before they are read, field indexes stay non-negative, loops are
@@ -12,13 +13,27 @@ every operand position, including assignment targets, redirect destinations
 and getline sources.  Functions call each other, pass scalars and arrays,
 and print inside the body so a mismatch is visible even when END is skipped.
 
+The command line sometimes carries `-v` and `-F`.  Some runs pass file
+operands, rewrite ARGV or ARGC in BEGIN, or put an assignment such as
+`FS=:` between two files.  RS may be a regular expression or empty
+(paragraph mode), and a record may be very long.  Recursion goes deeper
+than two calls, still well below both engines' limits.  `srand` is always
+given a fixed seed before `rand`, so the two engines see the same sequence.
+
 Each function increments `_ncall` as its first action.  The summary reports
 how many programs actually executed a call, and the total number of calls,
 instead of searching the source for the text `f0(`.
 
-A mismatch prints the seed, the program, and both engines' output.  The
-exit status is 1 when fewer than --count programs ran, or when any program
-mismatched.
+A mismatch prints the seed, the program, the command line, and both
+engines' output.  The exit status is 1 when fewer than --count programs
+ran, when any program mismatched, or when --require-features is set and a
+required feature never appeared.
+
+Known non-goal: two redirects that write the same path, where close order
+decides the final contents.  Pipe writes and file writes to one path can
+finish in different orders even when both engines are right, so the
+generator keeps pipe output on a different name (`pipe1`) from file
+redirects (`out1`, `out2`).
 """
 
 from __future__ import annotations
@@ -40,6 +55,24 @@ ARRAYS = ["A", "B", "F", "C"]
 # cannot race a pipe against a later append to the same path.
 OUT_FILES = ["out1", "out2"]
 PIPE_FILE = "pipe1"
+
+# Features a --require-features run must see at least once.
+REQUIRED_FEATURES = (
+    "cli-v",
+    "cli-F",
+    "argv-rewrite",
+    "argv-assign",
+    "rs-regex",
+    "rs-paragraph",
+    "long-record",
+    "deep-recursion",
+    "rand",
+)
+
+# Depth cap used inside generated functions.  Both engines support far
+# more than this; the old generator stopped at 2 because it feared the
+# two different runaway limits.
+RECURSION_CAP = 8
 
 
 class Gen:
@@ -409,6 +442,8 @@ class Gen:
                 "close",
                 "fflush",
                 "system",
+                "rand",
+                "srand",
             ]
         )
         self.mark("builtin-" + name)
@@ -441,6 +476,15 @@ class Gen:
             return 'fflush("")' if self.maybe() else "fflush()"
         if name == "system":
             return 'system("true")'
+        if name == "rand":
+            # A bare rand() after a time-based srand() would differ between
+            # the two sequential runs.  Always pin the seed first.
+            self.mark("rand")
+            seed = self.pick(["1", "2", "7", "99"])
+            return f"(srand({seed}) ? rand() : rand())"
+        if name == "srand":
+            self.mark("rand")
+            return f"srand({self.pick(['1', '2', '7', '99'])})"
         if name in ("sub", "gsub"):
             return self.sub_call(name, depth)
         if name == "substr":
@@ -522,7 +566,9 @@ class Gen:
                 inner = self.call(depth)
             finally:
                 self._gated_call = False
-            return f"((_d < 2) ? ({inner}) : 0)"
+            if RECURSION_CAP > 2:
+                self.mark("deep-recursion")
+            return f"((_d < {RECURSION_CAP}) ? ({inner}) : 0)"
         fn = self.pick(self.funcs)
         self.mark("call")
         args: list[str] = []
@@ -798,16 +844,18 @@ class Gen:
             f'printf "@call %s %d\\n", "{name}", _ncall',
             # Hard stop so a generator bug cannot recurse until the engines
             # disagree about the depth limit.
-            "if (_ncall > 40) return",
+            "if (_ncall > 80) return",
             self.param_work(),
             self.block(2),
         ]
         # Call another function, including an earlier one, with a bounded
         # depth.  Mutual recursion is allowed because `_d` grows.
         if self.funcs and self.maybe(0.7):
-            # `_d` starts at 0 and grows by 1 on every nested call, so this
-            # stops after two levels even when functions call each other.
-            bits.append(f'if (_d < 2) print "r", ({self.call(2)})')
+            # `_d` starts at 0 and grows by 1 on every nested call.  The
+            # cap is well below both engines' runaway limits.
+            if RECURSION_CAP > 2:
+                self.mark("deep-recursion")
+            bits.append(f'if (_d < {RECURSION_CAP}) print "r", ({self.call(2)})')
         # A branch that assigns a local and then returns it.  This is last
         # so the compiler's return fusion has to keep the branch target.
         if self.maybe(0.35):
@@ -969,6 +1017,78 @@ class Gen:
         parts.append(self.dump())
         return "\n".join(parts)
 
+    def invocation(self, utf8: bool):
+        """Build one program plus the command line and input files.
+
+        Returns `(prog, argv, files, stdin)`.  `argv` is the argument list
+        after the hawkr binary: options, the program, then operands.
+        """
+        prog = self.program()
+        args: list[str] = []
+        files: dict[str, bytes] = {}
+        stdin = inputs(utf8)[self.rng.randrange(len(inputs(utf8)))].encode()
+
+        if self.maybe(0.28):
+            self.mark("cli-v")
+            args += ["-v", f"cli_v={self.pick(['1', 'hello', 'a:b', ''])}"]
+            prog = 'BEGIN { print "cli_v", cli_v }\n' + prog
+        if self.maybe(0.28):
+            self.mark("cli-F")
+            fs = self.pick([":", ",", "|", " "])
+            args += ["-F", fs]
+            prog += '\n{ print "cliF", $1, $2, NF }\n'
+
+        operands: list[str] = []
+        mode = self.rng.randrange(10)
+        if mode <= 2:
+            # Two input files, sometimes with FS=: between them.
+            files["file1"] = b"a b c\n1 2 3\n"
+            files["file2"] = b"x:y:z\np:q\n"
+            operands = ["file1", "file2"]
+            if mode == 0:
+                self.mark("argv-assign")
+                operands = ["file1", "FS=:", "file2"]
+            prog += '\n{ print "file", FILENAME, FNR, $0, $1 }\n'
+            stdin = b""
+        elif mode <= 4:
+            files["filea"] = b"alpha\n"
+            files["fileb"] = b"beta\n"
+            operands = ["filea", "fileb"]
+            self.mark("argv-rewrite")
+            if self.maybe(0.5):
+                # Skip filea by rewriting ARGV before any file is read.
+                prog = 'BEGIN { ARGV[1] = "fileb"; print "argv", ARGV[1], ARGC }\n' + prog
+            else:
+                prog = 'BEGIN { ARGC = 2; print "argc", ARGC, ARGV[1] }\n' + prog
+            prog += '\n{ print "rw", FILENAME, $0 }\n'
+            stdin = b""
+
+        rs_mode = self.rng.randrange(8)
+        if rs_mode == 0:
+            self.mark("rs-regex")
+            prog = 'BEGIN { RS = "[,:;]" }\n' + prog
+            stdin = b"a,b:c;d\n"
+            operands = []
+        elif rs_mode == 1:
+            self.mark("rs-paragraph")
+            prog = 'BEGIN { RS = "" }\n' + prog
+            stdin = b"one two\nstill one\n\nsecond para\n\n"
+            operands = []
+        elif rs_mode == 2:
+            self.mark("long-record")
+            # 80_000 bytes is long enough to cross the reader's 64 KiB chunk.
+            stdin = (b"x" * 80_000) + b"\nshort\n"
+            operands = []
+            prog += '\n{ print "long", length($0), NR }\n'
+
+        if self.maybe(0.35):
+            self.mark("rand")
+            seed = self.pick(["1", "2", "7", "99"])
+            prog = f"BEGIN {{ srand({seed}); print \"rand\", rand(), rand() }}\n" + prog
+
+        argv = args + [prog] + operands
+        return prog, argv, files, stdin
+
     def dump(self) -> str:
         lines = ["END {"]
         lines.append('  print "@calls", _ncall+0')
@@ -987,24 +1107,26 @@ def inputs(utf8: bool) -> list[str]:
     return rows
 
 
-def run(hawkr, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
+def run(hawkr, argv, inp, locale, vm: bool, stats: str | None, cwd: str):
     env = dict(os.environ, LC_ALL=locale)
     env["HAWKR_VM"] = "1" if vm else "0"
     if stats:
         env["HAWKR_VM_STATS"] = stats
+    if isinstance(inp, str):
+        inp = inp.encode()
     try:
         p = subprocess.run(
-            [hawkr, prog],
-            input=inp.encode(),
+            [hawkr] + list(argv),
+            input=inp,
             capture_output=True,
             env=env,
             cwd=cwd,
-            timeout=6,
+            timeout=8,
         )
     except subprocess.TimeoutExpired:
         return None
     files = {}
-    for name in ("out1", "out2", "pipe1", "in2.txt"):
+    for name in ("out1", "out2", "pipe1", "in2.txt", "file1", "file2", "filea", "fileb"):
         path = os.path.join(cwd, name)
         if os.path.exists(path):
             with open(path, "rb") as f:
@@ -1017,10 +1139,14 @@ def count_calls(stdout: bytes) -> int:
     return stdout.count(b"@call ")
 
 
-def prepare_work(work: str) -> None:
+def prepare_work(work: str, extra: dict[str, bytes] | None = None) -> None:
     os.makedirs(work, exist_ok=True)
     with open(os.path.join(work, "in2.txt"), "w", encoding="utf-8") as f:
         f.write("one\ntwo\nthree\n")
+    if extra:
+        for name, data in extra.items():
+            with open(os.path.join(work, name), "wb") as f:
+                f.write(data)
 
 
 def main() -> int:
@@ -1033,6 +1159,7 @@ def main() -> int:
     )
     ap.add_argument("--locale", default="C")
     ap.add_argument("--require-vm", action="store_true")
+    ap.add_argument("--require-features", action="store_true")
     ap.add_argument("--max-mismatch", type=int, default=20)
     ap.add_argument("--dump", default="")
     opts = ap.parse_args()
@@ -1056,23 +1183,23 @@ def main() -> int:
         while ran < opts.count and attempts < opts.count * 8:
             attempts += 1
             work = os.path.join(root, f"run{attempts}")
-            prepare_work(work)
             gen = Gen(rng, utf8)
-            prog = gen.program()
-            if prog in seen:
+            prog, argv, extra_files, inp = gen.invocation(utf8)
+            prepare_work(work, extra_files)
+            key = tuple(argv)
+            if key in seen:
                 continue
-            seen.add(prog)
+            seen.add(key)
             if opts.dump:
                 with open(opts.dump, "a", encoding="utf-8") as df:
-                    df.write(prog + "\n\n####\n\n")
-            inp = inputs(utf8)[rng.randrange(len(inputs(utf8)))]
+                    df.write(repr(argv) + "\n" + prog + "\n\n####\n\n")
             stats = os.path.join(work, "stats")
             walk_dir = os.path.join(work, "walk")
             vm_dir = os.path.join(work, "vm")
             shutil.copytree(work, walk_dir)
             shutil.copytree(work, vm_dir)
-            walk = run(hawkr, prog, inp, opts.locale, False, None, walk_dir)
-            vm = run(hawkr, prog, inp, opts.locale, True, stats, vm_dir)
+            walk = run(hawkr, argv, inp, opts.locale, False, None, walk_dir)
+            vm = run(hawkr, argv, inp, opts.locale, True, stats, vm_dir)
             used = ""
             if os.path.exists(stats):
                 used = open(stats).read()
@@ -1080,7 +1207,7 @@ def main() -> int:
                 hang_skips += 1
                 continue
             if walk is None or vm is None:
-                print(f"timeout on one engine only\n{prog}", file=sys.stderr)
+                print(f"timeout on one engine only\nargv={argv!r}\n{prog}", file=sys.stderr)
                 mismatches += 1
                 ran += 1
                 continue
@@ -1100,7 +1227,8 @@ def main() -> int:
                     continue
             if walk != vm:
                 mismatches += 1
-                print(f"MISMATCH locale={opts.locale} input={inp!r}", file=sys.stderr)
+                print(f"MISMATCH locale={opts.locale} seed={opts.seed} input={inp!r}", file=sys.stderr)
+                print(f"argv={argv!r}", file=sys.stderr)
                 print(prog, file=sys.stderr)
                 print(
                     f"walk {walk[2]} stdout={walk[0][:400]!r} stderr={walk[1][:400]!r} files={ {k: v[:80] for k, v in walk[3].items()} }",
@@ -1137,9 +1265,17 @@ def main() -> int:
     )
     if feature_counts:
         top = ", ".join(
-            f"{k}={v}" for k, v in sorted(feature_counts.items(), key=lambda kv: -kv[1])[:24]
+            f"{k}={v}" for k, v in sorted(feature_counts.items(), key=lambda kv: -kv[1])[:32]
         )
         print(f"features {top}")
+        missing = [name for name in REQUIRED_FEATURES if feature_counts.get(name, 0) == 0]
+        if missing:
+            print("missing features: " + ", ".join(missing), file=sys.stderr)
+            if opts.require_features:
+                return 1
+    elif opts.require_features:
+        print("missing features: no programs recorded features", file=sys.stderr)
+        return 1
     if ran < opts.count:
         print(f"only {ran} programs ran, wanted {opts.count}", file=sys.stderr)
         return 1
