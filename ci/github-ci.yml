@@ -1,9 +1,9 @@
-# CI for hawk. Local recipe: tools/regress.sh (the `check` job runs the same
+# CI for hawkr. Local recipe: tools/regress.sh (the `check` job runs the same
 # steps one by one) and tools/differential.py (the `differential` job).
 # This file is the canonical copy of .github/workflows/ci.yml; keep the two
 # identical (pyawk uses the same layout: ci/github-ci.yml).
 #
-# hawk has no third-party crates, and this workflow adds none. It uses only
+# hawkr has no third-party crates, and this workflow adds none. It uses only
 # actions/checkout and the rustup/Python already on the runner. It needs no
 # secrets and does not depend on pyawk.
 name: CI
@@ -59,9 +59,9 @@ jobs:
         # against tests/corpus/PASSING.
         run: python3 tools/run_corpus.py
       - name: Corpus on the tree walker
-        # The bytecode engine is the default.  HAWK_VM=0 keeps the walker
+        # The bytecode engine is the default.  HAWKR_VM=0 keeps the walker
         # covered; the corpus takes a few seconds.
-        run: HAWK_VM=0 python3 tools/run_corpus.py
+        run: HAWKR_VM=0 python3 tools/run_corpus.py
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 

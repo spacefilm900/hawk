@@ -5,7 +5,7 @@
 //! digits of `%e %f %g` come from Rust's own float formatting with an
 //! explicit precision, which is *exact* (it expands the double's true
 //! binary value, e.g. `%.60f`, and rounds an exact tie to even, as glibc
-//! does); hawk adds C's layout around them (exponent style `e+05`, `%g`'s
+//! does); hawkr adds C's layout around them (exponent style `e+05`, `%g`'s
 //! choice of style and zero stripping, flags, width, `#`).  Integers too
 //! big for 128 bits are printed exactly with a small bignum, as pyawk does
 //! with Python integers.
@@ -24,7 +24,7 @@ use crate::value::{Value, special_float_str};
 
 /// The largest width or precision used, whether written in the format
 /// (`%99999999999d`) or given by `*`: bigger ones are cut to this (1 MiB),
-/// so a typo cannot make hawk allocate gigabytes.
+/// so a typo cannot make hawkr allocate gigabytes.
 const MAX_WIDTH: usize = 1 << 20;
 
 /// One parsed conversion.
@@ -917,7 +917,7 @@ mod tests {
             // glibc's one known slip: with `#`, a %g value that rounds up
             // to the next power of ten (999999.5 at 6 digits) loses its
             // zeros: "1.e+06".  C and POSIX ask for "1.00000e+06", which
-            // is what pyawk prints, and hawk follows pyawk (DESIGN.md).
+            // is what pyawk prints, and hawkr follows pyawk (DESIGN.md).
             let want = match (fmt, want) {
                 ("%#g", "1.e+06") => "1.00000e+06",
                 ("%#G", "1.E+06") => "1.00000E+06",

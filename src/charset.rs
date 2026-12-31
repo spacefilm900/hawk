@@ -1,4 +1,4 @@
-//! Characters versus bytes: the locale mode hawk runs in (pyawk's
+//! Characters versus bytes: the locale mode hawkr runs in (pyawk's
 //! `charset.py`).
 //!
 //! AWK's string functions count *characters*.  What a character is depends
@@ -10,7 +10,7 @@
 //!   toupper/tolower cover Unicode (tables from gawk, `unicode_tables.rs`).
 //! * **C mode**: anything else.  Every byte is a character.
 //!
-//! hawk keeps strings as bytes in both modes; this module only says where
+//! hawkr keeps strings as bytes in both modes; this module only says where
 //! the characters are.  A byte that is not part of a valid UTF-8 sequence
 //! (a stray continuation byte, a truncated sequence, an overlong form, an
 //! encoded surrogate) is an *invalid byte*: it counts as one character on

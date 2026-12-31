@@ -1,14 +1,14 @@
-"""Shared helpers for hawk's external test runners (tools/*.py).
+"""Shared helpers for hawkr's external test runners (tools/*.py).
 
-hawk itself is a Rust program with no dependencies; these Python scripts
+hawkr itself is a Rust program with no dependencies; these Python scripts
 are only test tooling.  They drive the compiled binary (by default
-``target/release/hawk``) from outside, exactly as pyawk's runners drove
+``target/release/hawkr``) from outside, exactly as pyawk's runners drove
 pyawk, so the same corpus checks both.
 
 Corpus layout (copied from pyawk v1.0's ``awk_tests/``):
 
 * ``tests/corpus/golden/<category>/<name>.{awk,in,out[,args]}``: the golden
-  corpus.  Each case runs as ``hawk [args] -f NAME.awk NAME.in`` from the
+  corpus.  Each case runs as ``hawkr [args] -f NAME.awk NAME.in`` from the
   category directory; stdout must equal ``NAME.out`` byte for byte.
   ``golden/OVERRIDES`` lists the hand-corrected ``.out`` files and
   ``golden/DECISIONS`` the ones that follow a project decision instead of
@@ -27,7 +27,7 @@ Corpus layout (copied from pyawk v1.0's ``awk_tests/``):
   majority answer of mawk, onetrue-awk and gawk --posix to a probe program
   (see tools/regex_check.py).
 
-Progress tracking: ``tests/corpus/PASSING`` lists every case hawk passed
+Progress tracking: ``tests/corpus/PASSING`` lists every case hawkr passed
 at the last ``--update-passing`` run.  A normal run fails (exit 1) only
 if one of those cases now fails -- a *regression* -- so the suite stays
 green while the port is incomplete, and a newly passing case is reported
@@ -59,7 +59,16 @@ LOCALES = {"utf8": "C.UTF-8"}
 ENV_PREFIX = "PYAWK_T_"
 IMPORTED = {"onetrue": CORPUS / "onetrue", "gawk": CORPUS / "gawk"}
 ALL_CATEGORIES = (*CATEGORIES, *IMPORTED)
-DEFAULT_HAWK = REPO / "target" / "release" / "hawk"
+DEFAULT_HAWKR = REPO / "target" / "release" / "hawkr"
+
+
+def env_hawkr(new: str, old: str) -> str | None:
+    """Read a HAWKR_* setting.  The old HAWK_* name is an alias; if both
+    are set, the new name wins.  A missing variable returns None.
+    """
+    if new in os.environ:
+        return os.environ[new]
+    return os.environ.get(old)
 
 
 def category_dir(cat: str) -> Path:
@@ -173,7 +182,7 @@ def run_case(case: Case, awk: list[str], timeout: float = 20.0) -> subprocess.Co
     env.update(case.extra_env())
     if not case.sandboxed:
         return _run(case, awk, case.directory, env, timeout)
-    with tempfile.TemporaryDirectory(prefix="hawk-golden-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hawkr-golden-") as tmp:
         work = Path(tmp) / case.category
         shutil.copytree(case.directory, work)
         return _run(case, awk, work, env, timeout)
@@ -201,5 +210,5 @@ def read_passing(path: Path) -> set[str]:
 
 
 def write_passing(path: Path, ids: set[str], what: str) -> None:
-    header = f"# {what} hawk passes; written by --update-passing (one id per line)\n"
+    header = f"# {what} hawkr passes; written by --update-passing (one id per line)\n"
     path.write_text(header + "".join(i + "\n" for i in sorted(ids)))

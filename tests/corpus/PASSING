@@ -1,4 +1,4 @@
-# corpus cases hawk passes; written by --update-passing (one id per line)
+# corpus cases hawkr passes; written by --update-passing (one id per line)
 arrays/dedupe_count
 arrays/group_sum
 arrays/in_and_delete

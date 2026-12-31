@@ -2,7 +2,7 @@
 """Compare the tree walker and the bytecode engine on generated programs.
 
 usage:
-  tools/vm_fuzz.py [--count N] [--seed S] [--hawk PATH] [--locale LOCALE]
+  tools/vm_fuzz.py [--count N] [--seed S] [--hawkr PATH] [--locale LOCALE]
                    [--require-vm] [--max-mismatch N] [--dump PATH]
 
 The generator builds typed-ish AWK: scalars are initialised, arrays are
@@ -987,14 +987,14 @@ def inputs(utf8: bool) -> list[str]:
     return rows
 
 
-def run(hawk, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
+def run(hawkr, prog, inp, locale, vm: bool, stats: str | None, cwd: str):
     env = dict(os.environ, LC_ALL=locale)
-    env["HAWK_VM"] = "1" if vm else "0"
+    env["HAWKR_VM"] = "1" if vm else "0"
     if stats:
-        env["HAWK_VM_STATS"] = stats
+        env["HAWKR_VM_STATS"] = stats
     try:
         p = subprocess.run(
-            [hawk, prog],
+            [hawkr, prog],
             input=inp.encode(),
             capture_output=True,
             env=env,
@@ -1028,15 +1028,15 @@ def main() -> int:
     ap.add_argument("--count", type=int, default=5000)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument(
-        "--hawk",
-        default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"),
+        "--hawkr",
+        default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawkr"),
     )
     ap.add_argument("--locale", default="C")
     ap.add_argument("--require-vm", action="store_true")
     ap.add_argument("--max-mismatch", type=int, default=20)
     ap.add_argument("--dump", default="")
     opts = ap.parse_args()
-    hawk = os.path.abspath(opts.hawk)
+    hawkr = os.path.abspath(opts.hawkr)
     utf8 = "UTF-8" in opts.locale.upper() or "utf8" in opts.locale.lower()
     rng = random.Random(opts.seed)
     seen = set()
@@ -1051,7 +1051,7 @@ def main() -> int:
     ran = 0
     attempts = 0
     feature_counts: dict[str, int] = {}
-    root = tempfile.mkdtemp(prefix="hawk-fuzz-")
+    root = tempfile.mkdtemp(prefix="hawkr-fuzz-")
     try:
         while ran < opts.count and attempts < opts.count * 8:
             attempts += 1
@@ -1071,8 +1071,8 @@ def main() -> int:
             vm_dir = os.path.join(work, "vm")
             shutil.copytree(work, walk_dir)
             shutil.copytree(work, vm_dir)
-            walk = run(hawk, prog, inp, opts.locale, False, None, walk_dir)
-            vm = run(hawk, prog, inp, opts.locale, True, stats, vm_dir)
+            walk = run(hawkr, prog, inp, opts.locale, False, None, walk_dir)
+            vm = run(hawkr, prog, inp, opts.locale, True, stats, vm_dir)
             used = ""
             if os.path.exists(stats):
                 used = open(stats).read()

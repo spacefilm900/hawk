@@ -1,4 +1,4 @@
-//! hawk ("Haviland Awk"): a POSIX AWK interpreter, ported from pyawk.
+//! hawkr ("Haviland Awk"): a POSIX AWK interpreter, ported from pyawk.
 //!
 //! The crate is split in two, which is the usual Rust layout for a program
 //! that also wants unit tests of its parts:

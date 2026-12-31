@@ -35,8 +35,8 @@ THIS SOFTWARE.
 ****************************************************************/
 ```
 
-These files are **test data only**. They are not part of the hawk
-interpreter. The hawk interpreter itself remains under the MIT licence
+These files are **test data only**. They are not part of the hawkr
+interpreter. The hawkr interpreter itself remains under the MIT licence
 (see the repository root [LICENSE](../../../LICENSE)).
 
 ## What is from onetrue awk, and what is ours
@@ -47,7 +47,7 @@ From onetrue awk `testdir/` (Lucent licence above):
 - `*.in` — copies of `test.data` or `test.countries`
 
 Produced by pyawk's importer (`scripts/import_onetrue.py`) when this
-corpus was copied into hawk, and **not** part of the onetrue
+corpus was copied into hawkr, and **not** part of the onetrue
 distribution:
 
 - `*.operands` — how the harness invokes `p.*` cases (input twice)

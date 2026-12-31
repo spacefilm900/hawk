@@ -5,7 +5,7 @@ usage: tools/printf_table.py [--cc CC]
 
 Writes a small C program that calls the C library's snprintf for a few
 thousand (format, value) pairs, compiles it with the system C compiler,
-runs it, and records the answers.  `cargo test` (format.rs) checks hawk's
+runs it, and records the answers.  `cargo test` (format.rs) checks hawkr's
 formatter against every line, so the C library is the reference and
 nothing has to be typed in by hand.  Run it again only to change the
 cases; the table is committed, so the tests need no C compiler.

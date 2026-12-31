@@ -1,6 +1,6 @@
-"""Print pyawk's parse tree of an AWK program in hawk's canonical dump format.
+"""Print pyawk's parse tree of an AWK program in hawkr's canonical dump format.
 
-Used by tools/ast_check.py to compare hawk's parser with pyawk v1.1's.
+Used by tools/ast_check.py to compare hawkr's parser with pyawk v1.1's.
 The format (see ``dump_program`` in src/ast.rs): ``Node(field, ...)`` with
 the dataclass fields in order; strings quoted with ``\\xNN`` escapes for
 bytes outside printable ASCII; integral numbers below 1e15 as integers,

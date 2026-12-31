@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check hawk's regex matching against the recorded majority of three awks.
+"""Check hawkr's regex matching against the recorded majority of three awks.
 
 usage: tools/regex_check.py [--awk CMD] [--show N] [--jobs N] [--update-passing]
 
@@ -18,7 +18,7 @@ mawk works on bytes.
 Each pattern counts as one case.  The exit status is 1 when
 
 * any line of a *gated* table disagrees (HARD_GATES: the C table has been
-  a hard gate since the v1.1 work started, the UTF-8 table since hawk's
+  a hard gate since the v1.1 work started, the UTF-8 table since hawkr's
   UTF-8 mode, stage 4), or
 * a pattern listed in tests/corpus/REGEX_PASSING fails (a regression).
 """
@@ -82,7 +82,7 @@ def run_probe(awk: list[str], rec: dict) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWK))
+    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWKR))
     ap.add_argument("--show", type=int, default=0, help="print the first N mismatching lines")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--update-passing", action="store_true")
@@ -139,8 +139,8 @@ def main() -> int:
     if new:
         print(f"{len(new)} patterns newly passing (run with --update-passing to record)")
     if opts.update_passing:
-        if Path(awk[0]).resolve() != corpus.DEFAULT_HAWK.resolve():
-            print("--update-passing needs target/release/hawk", file=sys.stderr)
+        if Path(awk[0]).resolve() != corpus.DEFAULT_HAWKR.resolve():
+            print("--update-passing needs target/release/hawkr", file=sys.stderr)
             return 2
         corpus.write_passing(PASSING, passing_now, "regex patterns")
         print(f"wrote {len(passing_now)} keys to {PASSING.relative_to(corpus.REPO)}")

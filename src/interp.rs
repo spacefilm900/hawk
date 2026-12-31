@@ -1,7 +1,7 @@
 //! The interpreter: runs a parsed program (pyawk's `runtime.py` and
 //! `compiler.py` together).
 //!
-//! hawk walks the syntax tree directly (a "tree-walking interpreter"):
+//! hawkr walks the syntax tree directly (a "tree-walking interpreter"):
 //! `exec` runs a statement, `eval` computes an expression.  pyawk compiles
 //! the tree to Python closures first; in Rust a direct walk is already fast
 //! and much easier to read.  (DESIGN.md, "Execution model".)
@@ -41,13 +41,22 @@ use crate::value::{Value, compare, empty, looks_numeric, num_to_str, str_to_num}
 /// single owner; `RefCell` moves that check to run time.)
 pub type ArrayRef = Rc<RefCell<Array>>;
 
+/// Read a `HAWKR_*` setting.  The old `HAWK_*` name still works as an
+/// alias; if both are set, the new name wins.  `var_os` is used rather
+/// than `var` so a path need not be UTF-8.  `None` means the variable is
+/// unset; an empty value is still set, so an empty new name does not fall
+/// through to the old one.
+fn hawkr_env(new: &str, old: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(new).or_else(|| std::env::var_os(old))
+}
+
 /// Stack kept free below the recursion limit: room for the deepest
 /// expression evaluation plus error reporting after the limit is hit.
 const STACK_MARGIN: usize = 4 << 20;
 
 /// The address of a local variable: how far down the stack we are.  (The
 /// stack grows toward lower addresses on every platform Rust supports for
-/// hawk.)  Turning a reference into a number is safe; only *using* such a
+/// hawkr.)  Turning a reference into a number is safe; only *using* such a
 /// number as a pointer would need `unsafe`.
 #[inline(never)]
 pub(crate) fn stack_position() -> usize {
@@ -451,10 +460,12 @@ impl<'p> Interp<'p> {
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
         it.intern_program_names();
-        // The bytecode engine is the default.  HAWK_VM=0 selects the tree
-        // walker.  A program outside the compiled language falls back to
-        // the tree walker, so the result stays the same.
-        let want_vm = std::env::var_os("HAWK_VM").as_deref() != Some(std::ffi::OsStr::new("0"));
+        // The bytecode engine is the default.  HAWKR_VM=0 selects the tree
+        // walker.  HAWK_VM is still accepted as an alias; if both are set,
+        // HAWKR_VM wins.  A program outside the compiled language falls
+        // back to the tree walker, so the result stays the same.
+        let want_vm =
+            hawkr_env("HAWKR_VM", "HAWK_VM").as_deref() != Some(std::ffi::OsStr::new("0"));
         if want_vm {
             let line = match crate::vm::compile_program(prog) {
                 Ok(compiled) => {
@@ -463,7 +474,7 @@ impl<'p> Interp<'p> {
                 }
                 Err(reason) => format!("walk {}\n", reason.as_str()),
             };
-            if let Some(path) = std::env::var_os("HAWK_VM_STATS") {
+            if let Some(path) = hawkr_env("HAWKR_VM_STATS", "HAWK_VM_STATS") {
                 let _ = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)

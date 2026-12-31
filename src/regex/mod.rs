@@ -1,4 +1,4 @@
-//! hawk's own regular-expression engine (POSIX EREs, over bytes in the C
+//! hawkr's own regular-expression engine (POSIX EREs, over bytes in the C
 //! locale and over characters in UTF-8 mode).
 //!
 //! The pipeline is the classic one, as in pyawk's `regex.py`:

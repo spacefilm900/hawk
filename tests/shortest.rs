@@ -3,7 +3,7 @@
 //!
 //! The table is `tests/corpus/shortest_match.json`. It covers match, sub,
 //! gsub, split and FS, in the C locale and in UTF-8. RS is checked
-//! separately: a multi-character RS is unspecified in POSIX, and hawk
+//! separately: a multi-character RS is unspecified in POSIX, and hawkr
 //! keeps its existing rule that an empty match does not separate records.
 //! Without `--posix`, gawk 5.4.1 treats RS as a regular expression and
 //! agrees with that rule on `RS = "a*?"`. With `--posix`, gawk does not
@@ -12,23 +12,23 @@
 
 use std::process::{Command, Stdio};
 
-fn hawk(locale: &str, program: &str, input: &str) -> String {
-    String::from_utf8_lossy(&hawk_stdout_input(locale, program, input)).into_owned()
+fn hawkr(locale: &str, program: &str, input: &str) -> String {
+    String::from_utf8_lossy(&hawkr_stdout_input(locale, program, input)).into_owned()
 }
 
-fn hawk_stdout(locale: &str, program: &str) -> Vec<u8> {
-    hawk_stdout_input(locale, program, "")
+fn hawkr_stdout(locale: &str, program: &str) -> Vec<u8> {
+    hawkr_stdout_input(locale, program, "")
 }
 
-fn hawk_stdout_input(locale: &str, program: &str, input: &str) -> Vec<u8> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+fn hawkr_stdout_input(locale: &str, program: &str, input: &str) -> Vec<u8> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", locale)
         .arg(program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     use std::io::Write;
     child
         .stdin
@@ -45,8 +45,8 @@ fn hawk_stdout_input(locale: &str, program: &str, input: &str) -> Vec<u8> {
     out.stdout
 }
 
-fn hawk_env(locale: &str, pattern: &str, text: &str, program: &str, input: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+fn hawkr_env(locale: &str, pattern: &str, text: &str, program: &str, input: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", locale)
         .env("PAT", pattern)
         .env("TEXT", text)
@@ -55,7 +55,7 @@ fn hawk_env(locale: &str, pattern: &str, text: &str, program: &str, input: &str)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     use std::io::Write;
     child
         .stdin
@@ -91,7 +91,7 @@ fn shortest_match_table_agrees_with_gawk() {
     }"#;
     let fs_prog = r#"BEGIN { FS = ENVIRON["PAT"] } { print NF; for (i = 1; i <= NF; i++) printf "[%s]", $i; print "" }"#;
     for case in &cases {
-        let out = hawk_env(&case.locale, &case.pattern, &case.input, prog, "");
+        let out = hawkr_env(&case.locale, &case.pattern, &case.input, prog, "");
         let mut got = std::collections::HashMap::new();
         for line in out.lines() {
             let (k, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -107,7 +107,7 @@ fn shortest_match_table_agrees_with_gawk() {
                 case.pattern
             );
         }
-        let fs = hawk_env(
+        let fs = hawkr_env(
             &case.locale,
             &case.pattern,
             &case.input,
@@ -130,7 +130,7 @@ fn shortest_match_table_agrees_with_gawk() {
 fn empty_shortest_match_does_not_separate_records() {
     // match("abc", /a*?/) is the empty string. An empty match is not a
     // record separator, so the whole input stays one record.
-    let out = hawk_env(
+    let out = hawkr_env(
         "C",
         "a*?",
         "",
@@ -144,7 +144,7 @@ fn empty_shortest_match_does_not_separate_records() {
 fn empty_alternative_inside_a_repeat_terminates() {
     // `(a|())*` can loop without consuming text. The shortest-match walk
     // must still finish, and `b+?` then takes one `b`.
-    let out = hawk(
+    let out = hawkr(
         "C",
         r#"BEGIN { print match("aaab", /(a|())*b+?/), RLENGTH }"#,
         "",
@@ -156,7 +156,7 @@ fn empty_alternative_inside_a_repeat_terminates() {
 fn many_shortest_repetitions_stay_bounded() {
     // Each copy of `a??` is its own shortest repetition. The walk must
     // finish without copying a huge counter vector into every state.
-    let out = hawk(
+    let out = hawkr(
         "C",
         r#"BEGIN { print match("a", /(a??){2000}/), RLENGTH }"#,
         "",
@@ -168,7 +168,7 @@ fn many_shortest_repetitions_stay_bounded() {
 fn utf8_shortest_match_counts_characters() {
     // gawk 5.4.1 counts bytes, so this UTF-8 case follows the ASCII string
     // `ae`, where gawk's RLENGTH is 2.
-    let out = hawk(
+    let out = hawkr(
         "en_US.UTF-8",
         r#"BEGIN { print match("aé", /.*.+?/), RLENGTH }"#,
         "",
@@ -179,8 +179,8 @@ fn utf8_shortest_match_counts_characters() {
 #[test]
 fn posix_gawk_rs_uses_the_first_character() {
     // With --posix, gawk 5.4.1 does not treat a multi-character RS as a
-    // regex. hawk keeps the regex rule: `bc` separates `abc` into `a`.
-    let out = hawk_env(
+    // regex. hawkr keeps the regex rule: `bc` separates `abc` into `a`.
+    let out = hawkr_env(
         "C",
         "bc",
         "",
@@ -193,7 +193,7 @@ fn posix_gawk_rs_uses_the_first_character() {
 #[test]
 fn utf8_shortest_match_stays_on_character_boundaries() {
     // A shortest match must not begin or end inside `é`.
-    let out = hawk(
+    let out = hawkr(
         "en_US.UTF-8",
         r#"BEGIN {
             print match("xé", /x*?/), RSTART, RLENGTH
@@ -212,10 +212,10 @@ fn invalid_utf8_bytes_are_characters_for_shortest_matches() {
     // start on that byte, and the minimized counts advance past it.
     let dir = std::env::temp_dir();
     let run = |name: &str, bytes: &[u8], program: &str| {
-        let path = dir.join(format!("hawk-short-{name}-{}", std::process::id()));
+        let path = dir.join(format!("hawkr-short-{name}-{}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let program = program.replace("FILE", path.to_str().unwrap());
-        let out = hawk_stdout("C.UTF-8", &program);
+        let out = hawkr_stdout("C.UTF-8", &program);
         let _ = std::fs::remove_file(&path);
         out
     };
@@ -265,7 +265,7 @@ fn invalid_utf8_bytes_are_characters_for_shortest_matches() {
 fn zero_count_repeat_does_not_expand_its_body() {
     // `{0}` discards the body. Building `((a{32767}){32767})` first would
     // allocate about a billion instructions.
-    let out = hawk(
+    let out = hawkr(
         "C",
         r#"BEGIN { print match("b", /((a{32767}){32767}){0}b+?/), RLENGTH }"#,
         "",
@@ -277,7 +277,7 @@ fn zero_count_repeat_does_not_expand_its_body() {
 fn counted_alternatives_use_the_emitted_program_size() {
     // Three counted alternatives fit in the program-size limit once the
     // estimate counts only the Fork, Goto and Join instructions.
-    let out = hawk(
+    let out = hawkr(
         "C",
         r#"BEGIN { print match("", /(a|bc){32767}?(a|bc){32767}?(a|bc){32767}?/) }"#,
         "",
@@ -290,21 +290,21 @@ fn raw_shortest_match_counts_a_transcoded_byte_once() {
     // The raw pattern runs on a copy where 0x80 is ED B2 80. That encoding
     // is still one character, so the shortest `+?` can extend past the first `a`.
     let dir = std::env::temp_dir();
-    let path = dir.join(format!("hawk-short-raw-{}", std::process::id()));
+    let path = dir.join(format!("hawkr-short-raw-{}", std::process::id()));
     std::fs::write(&path, b"a\x80").unwrap();
     let program = format!(
         r#"BEGIN {{ getline s < "{}"; print match(s, /[a\200]*[a\200]+?/), RSTART, RLENGTH }}"#,
         path.display()
     );
-    let out = hawk_stdout("C.UTF-8", &program);
+    let out = hawkr_stdout("C.UTF-8", &program);
     let _ = std::fs::remove_file(&path);
     assert_eq!(out, b"1 1 2\n");
 }
 
 #[test]
 fn stacked_repeat_keeps_the_older_reading() {
-    // `a+??` is undefined. hawk still reads it as ((a+)?)?.
-    let out = hawk("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");
+    // `a+??` is undefined. hawkr still reads it as ((a+)?)?.
+    let out = hawkr("C", r#"BEGIN { print match("aaa", /a+??/), RLENGTH }"#, "");
     assert_eq!(out, "1 3\n");
 }
 

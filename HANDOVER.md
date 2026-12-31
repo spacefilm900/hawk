@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This guide lets any new maintainer, human or AI agent, take over hawk
+This guide lets any new maintainer, human or AI agent, take over hawkr
 from the repository alone. It is the entry point: it says what to read,
 how to build and verify the tree, how releases and branches work, and
 the rules every change must follow. Nothing outside this repository is
@@ -13,13 +13,13 @@ Start here, then read [README.md](README.md) for usage and the test map,
 for architecture and semantic decisions. If this guide and DESIGN.md
 disagree with anyone's recollection, the files in the repository win.
 
-hawk was developed by Keith Haviland (the owner) working with AI
+hawkr was developed by Keith Haviland (the owner) working with AI
 assistants: the code was written by Grok Bot and reviewed by CodeRabbit,
 with the decisions recorded in DESIGN.md.
 
 ## Project overview and scope
 
-hawk (Haviland Awk) is a POSIX AWK interpreter written in Rust. It is a
+hawkr (Haviland Awk) is a POSIX AWK interpreter written in Rust. It is a
 port of [pyawk](https://github.com/spacefilm900/pyawk) and uses the same
 test corpus and the same semantic decisions.
 
@@ -27,7 +27,7 @@ It uses only Rust's standard library: `[dependencies]` and
 `[dev-dependencies]` in `Cargo.toml` are empty, and unit tests use
 Rust's built-in test framework. Do not add third-party crates. The
 helpers in `tools/` are small Python scripts for testing only; they do
-not ship with hawk.
+not ship with hawkr.
 
 Programs and data are handled as bytes, so input that is not valid UTF-8
 passes through unchanged. In a UTF-8 locale, string functions, `printf`
@@ -42,6 +42,12 @@ scope unless the owner asks for them as opt-in additions.
 
 The current version on the `enhancements` branch is 1.2.1.
 
+On 31 December 2026 the owner approved renaming the project from hawk
+to hawkr, because other AWK tools are called hawk. Living documentation,
+the Cargo package, the binary and the `HAWKR_*` environment variables
+use the new name. The old `HAWK_*` names remain aliases; if both are
+set, the new name wins. Earlier releases keep the name hawk.
+
 ## Repository map
 
 | Path | What |
@@ -49,12 +55,12 @@ The current version on the `enhancements` branch is 1.2.1.
 | `src/main.rs` | The executable: hands the command line to the library |
 | `src/lib.rs` | The library root; declares the modules |
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, recursive-descent parser, syntax tree |
-| `src/interp.rs` | Tree-walking interpreter, still available with `HAWK_VM=0` |
+| `src/interp.rs` | Tree-walking interpreter, still available with `HAWKR_VM=0` (`HAWK_VM` is an alias) |
 | `src/vm.rs`, `src/vm/` | Default bytecode engine |
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
-| `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs` | End-to-end tests of the `hawk` binary |
+| `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs` | End-to-end tests of the `hawkr` binary |
 | `tests/corpus/golden/` | Golden corpus copied from pyawk (154 cases; see below) |
 | `tests/corpus/gawk/`, `tests/corpus/onetrue/` | Imported suites, with licence notices in those folders |
 | `tests/corpus/regex_differential.json` | Recorded C-locale regex majority answers (a hard gate) |
@@ -76,9 +82,9 @@ A stable Rust toolchain is required. `rust-toolchain.toml` asks rustup
 for stable plus `rustfmt` and `clippy`.
 
 ```sh
-cargo build --release          # produces target/release/hawk
-target/release/hawk --version
-target/release/hawk 'BEGIN { print "hello" }'
+cargo build --release          # produces target/release/hawkr
+target/release/hawkr --version
+target/release/hawkr 'BEGIN { print "hello" }'
 ```
 
 There is nothing to install from crates.io. The Python scripts in
@@ -132,6 +138,11 @@ regex differential (UTF-8)   PASS  2152 lines agree, 0 mismatch
 ast check vs pyawk           PASS  682 programs: 654 same tree, 28 rejected by both, 0 mismatches
 ```
 
+Those figures were measured under the old name hawk. After the
+31 December 2026 rename, `make check` still reports the same corpus
+and regex counts; `cargo test` is higher because alias tests were added,
+and the release binary is `target/release/hawkr`.
+
 The golden corpus is pyawk's, minus four cases that are pyawk-specific
 (`errors/missing_brace`, `errors/next_in_begin`,
 `builtins/printf_c_strnum`, `control/exit_status`). The imported onetrue
@@ -184,7 +195,7 @@ These come from the owner (Keith Haviland) and apply to every change:
    majority of onetrue awk, `gawk --posix` and mawk. Record the choice
    in DESIGN.md and pin it with a test. BusyBox is not part of the
    tie-break.
-7. **No third-party crates.** hawk must keep an empty `[dependencies]`
+7. **No third-party crates.** hawkr must keep an empty `[dependencies]`
    and `[dev-dependencies]`.
 
 ## Licences
@@ -201,20 +212,20 @@ These come from the owner (Keith Haviland) and apply to every change:
   [tests/corpus/onetrue/NOTICE.md](tests/corpus/onetrue/NOTICE.md).
 
 Those imported files are test data only and are not part of the
-interpreter. hawk's import tooling does not delete those folders first,
+interpreter. hawkr's import tooling does not delete those folders first,
 so re-importing does not strip the notices.
 
 ## Related resources
 
 These are sibling GitHub repositories under `spacefilm900`. They are not part of
-the hawk tree.
+the hawkr tree.
 
 * **[spacefilm900/pyawk](https://github.com/spacefilm900/pyawk)** — the
   Python original. `tools/ast_check.py` and `tools/regress.sh` look for
   a checkout at `../pyawk`.
 * **[spacefilm900/awk-posix-challenge](https://github.com/spacefilm900/awk-posix-challenge)**
   — an independent POSIX AWK challenge (v0.6 is the final tagged
-  corpus). Run it with `python3 tools/runner.py --cmd /path/to/hawk`.
+  corpus). Run it with `python3 tools/runner.py --cmd /path/to/hawkr`.
   Observational cases (including those that cite Austin Group
   interpretation #1198) are not POSIX failures. Do not edit the case
   files.
@@ -223,7 +234,7 @@ the hawk tree.
   works of Shakespeare. Output must match the committed expected text
   byte for byte.
 * **Reference awks** used for votes, imports and the differential job.
-  hawk does not hard-code their locations; put them on `PATH`:
+  hawkr does not hard-code their locations; put them on `PATH`:
 
   | reference | usual name on PATH |
   |---|---|
@@ -234,14 +245,14 @@ the hawk tree.
 
   `tools/differential.py` finds these on `PATH` and skips any that are
   missing; `--ref NAME=CMD` overrides a name. `tools/gen_unicode_tables.py`
-  uses `--gawk`, else `$HAWK_REF_GAWK`, else `gawk` on `PATH`.
+  uses `--gawk`, else `$HAWKR_REF_GAWK` (or `$HAWK_REF_GAWK`), else `gawk` on `PATH`.
 
 ## Known open items
 
 * **Scalar cache and `ARGC` (closed).** The one-name scalar cache that
   could leave `ARGC=2` unseen by the input loop was removed when every
   global got a slot. `argc_assignment_operand_limits_the_files_that_are_read`
-  checks that `hawk '{print}' ARGC=2 a b` reads neither file.
+  checks that `hawkr '{print}' ARGC=2 a b` reads neither file.
 * CodeRabbit also raised an inferred note about the seeded FxHash used
   for array keys (a possible collision construction). That is described
   in the PR's architecture review and in DESIGN.md, "Values". It is not

@@ -48,7 +48,7 @@ use crate::lexer::{Builtin, Tok, Token, tokenize};
 
 /// The special variables.  POSIX forbids using one as a function name or a
 /// function parameter name (gawk enforces this for all of them; mawk and
-/// onetrue-awk for some), so hawk, like pyawk, rejects them all.
+/// onetrue-awk for some), so hawkr, like pyawk, rejects them all.
 const SPECIAL_VARS: &[&str] = &[
     "ARGC", "ARGV", "CONVFMT", "ENVIRON", "FILENAME", "FNR", "FS", "NF", "NR", "OFMT", "OFS",
     "ORS", "RLENGTH", "RS", "RSTART", "SUBSEP",
@@ -217,7 +217,7 @@ const MAX_NESTING: usize = 20_100;
 /// parser nothing, but running or freeing the tree later recurses once per
 /// link; that takes about 100 bytes a level when freeing, more in the
 /// interpreter, and more again in a debug build.  So on a 2 MiB thread
-/// (a 1 MiB budget) chains are limited to 2,048 links, while hawk's own
+/// (a 1 MiB budget) chains are limited to 2,048 links, while hawkr's own
 /// 1 GiB thread allows the full `MAX_NESTING`.
 const LINK_COST: usize = 512;
 
@@ -1159,7 +1159,7 @@ impl Parser {
             // The result is an ordinary operand for the arithmetic that
             // follows: `cmd | getline x + 1` is `(cmd | getline x) + 1`, as
             // in gawk and mawk (onetrue-awk differs).  pyawk v1.0 rejects
-            // this; hawk follows the majority.  See DESIGN.md.
+            // this; hawkr follows the majority.  See DESIGN.md.
             if self.accept(&Tok::Caret) {
                 let exponent = self.parse_power_rhs()?;
                 left = Expr::Binary(BinOp::Pow, bx(left), bx(exponent));
@@ -2304,7 +2304,7 @@ mod tests {
     }
 
     /// Parse `src` on a thread with an 8 MiB stack (a typical main-thread
-    /// size, and what hawk falls back to), returning the error message, if
+    /// size, and what hawkr falls back to), returning the error message, if
     /// any.  A stack overflow would abort the whole test run.
     fn parse_on_small_stack(src: String) -> Option<String> {
         std::thread::Builder::new()
@@ -2337,7 +2337,7 @@ mod tests {
             let msg = parse_on_small_stack(src).unwrap_or_default();
             assert_eq!(msg, too_deep, "{head}");
         }
-        // Given hawk's big stack, ordinary depths are fine: as many
+        // Given hawkr's big stack, ordinary depths are fine: as many
         // parentheses as gawk accepts, more than mawk and pyawk (which fail
         // at 1,000).
         let n = 5000;
@@ -2467,7 +2467,7 @@ mod tests {
             let msg = parse_on_small_stack(src).unwrap_or_default();
             assert_eq!(msg, too_deep, "{head}");
         }
-        // Long but sane chains are fine given hawk's big stack (pyawk fails
+        // Long but sane chains are fine given hawkr's big stack (pyawk fails
         // before 1,000 terms).
         let src = format!(
             "BEGIN {{ x = 1{}; y = 1{} }}",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the golden corpus and the imported onetrue/gawk suites against hawk.
+"""Run the golden corpus and the imported onetrue/gawk suites against hawkr.
 
 usage: tools/run_corpus.py [--awk CMD] [--diff] [-v] [--jobs N]
                            [--update-passing] [CATEGORY or CATEGORY/NAME ...]
@@ -7,7 +7,7 @@ usage: tools/run_corpus.py [--awk CMD] [--diff] [-v] [--jobs N]
 Prints pass/fail/skip per category.  Exit status: 1 if a case listed in
 tests/corpus/PASSING fails (a regression), else 0.  ``--update-passing``
 rewrites PASSING from this run (full runs only).  ``--awk`` runs another
-awk instead of target/release/hawk (shell syntax, e.g. ``--awk 'gawk
+awk instead of target/release/hawkr (shell syntax, e.g. ``--awk 'gawk
 --posix'``), which is how the harness itself is sanity-checked.
 """
 
@@ -31,7 +31,7 @@ PASSING = corpus.CORPUS / "PASSING"
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cases", nargs="*", help="CATEGORY or CATEGORY/NAME (default: everything)")
-    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWK), help="awk command to test (default: %(default)s)")
+    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWKR), help="awk command to test (default: %(default)s)")
     ap.add_argument("--diff", action="store_true", help="show a diff for each failure")
     ap.add_argument("-v", "--verbose", action="store_true", help="list every failing case")
     ap.add_argument("--jobs", type=int, default=8)
@@ -102,8 +102,8 @@ def main() -> int:
         print(f"\n{len(new)} newly passing (run with --update-passing to record): " + ", ".join(new[:20])
               + (" ..." if len(new) > 20 else ""))
     if opts.update_passing:
-        if opts.cases or Path(awk[0]).resolve() != corpus.DEFAULT_HAWK.resolve():
-            print("--update-passing needs a full run of target/release/hawk", file=sys.stderr)
+        if opts.cases or Path(awk[0]).resolve() != corpus.DEFAULT_HAWKR.resolve():
+            print("--update-passing needs a full run of target/release/hawkr", file=sys.stderr)
             return 2
         corpus.write_passing(PASSING, passing_now, "corpus cases")
         print(f"wrote {len(passing_now)} ids to {PASSING.relative_to(corpus.REPO)}")

@@ -1,24 +1,24 @@
 //! The bytecode engine must match the tree walker.
 //!
-//! The bytecode engine is the default.  `HAWK_VM=0` selects the tree walker.
+//! The bytecode engine is the default.  `HAWKR_VM=0` selects the tree walker.
 //! A program the compiler cannot yet translate falls back and must still match.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn run(vm: bool, args: &[&str], input: &str) -> (Vec<u8>, Vec<u8>, i32) {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawk"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawkr"));
     cmd.env("LC_ALL", "C")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if vm {
-        cmd.env("HAWK_VM", "1");
+        cmd.env("HAWKR_VM", "1");
     } else {
-        cmd.env("HAWK_VM", "0");
+        cmd.env("HAWKR_VM", "0");
     }
-    let mut child = cmd.spawn().expect("hawk runs");
+    let mut child = cmd.spawn().expect("hawkr runs");
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.as_bytes()).unwrap();
     drop(stdin);
@@ -30,20 +30,20 @@ fn same(args: &[&str], input: &str) {
     let walk = run(false, args, input);
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stats = std::env::temp_dir().join(format!(
-        "hawk-vm-{}-{}.stats",
+        "hawkr-vm-{}-{}.stats",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let _ = std::fs::remove_file(&stats);
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawk"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawkr"));
     cmd.env("LC_ALL", "C")
-        .env("HAWK_VM", "1")
-        .env("HAWK_VM_STATS", &stats)
+        .env("HAWKR_VM", "1")
+        .env("HAWKR_VM_STATS", &stats)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("hawk runs");
+    let mut child = cmd.spawn().expect("hawkr runs");
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.as_bytes()).unwrap();
     drop(stdin);
@@ -127,12 +127,13 @@ fn match_operator_runs_on_the_vm() {
     // `~` is compiled now.  The stats file must say the VM ran.
     let prog = "BEGIN { print (\"a\" ~ /a/) }";
     let walk = run(false, &[prog], "");
-    let stats = std::env::temp_dir().join(format!("hawk-vm-fallback-{}.stats", std::process::id()));
+    let stats =
+        std::env::temp_dir().join(format!("hawkr-vm-fallback-{}.stats", std::process::id()));
     let _ = std::fs::remove_file(&stats);
-    let out = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
-        .env("HAWK_VM", "1")
-        .env("HAWK_VM_STATS", &stats)
+        .env("HAWKR_VM", "1")
+        .env("HAWKR_VM_STATS", &stats)
         .arg(prog)
         .output()
         .unwrap();
@@ -423,7 +424,7 @@ fn latest_evaluation_order_cases_match() {
 #[test]
 fn generated_differential_programs_match() {
     // Grammar-based programs from tools/vm_fuzz.py, not a handful of templates.
-    let hawk = env!("CARGO_BIN_EXE_hawk");
+    let hawkr = env!("CARGO_BIN_EXE_hawkr");
     let status = std::process::Command::new("python3")
         .args([
             "tools/vm_fuzz.py",
@@ -432,8 +433,8 @@ fn generated_differential_programs_match() {
             "--seed",
             "11",
             "--require-vm",
-            "--hawk",
-            hawk,
+            "--hawkr",
+            hawkr,
         ])
         .status()
         .expect("python3 runs the fuzzer");
@@ -586,7 +587,7 @@ fn review_builtin_conversion_order_matches() {
 
 #[test]
 fn review_getline_snapshots_rs_and_source() {
-    let dir = std::env::temp_dir().join(format!("hawk-getline-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hawkr-getline-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("data"), b"one:two\n").unwrap();
@@ -608,9 +609,9 @@ fn review_getline_snapshots_rs_and_source() {
 }
 
 fn run_in(vm: bool, prog: &str, dir: &std::path::Path) -> (Vec<u8>, Vec<u8>, i32) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
-        .env("HAWK_VM", if vm { "1" } else { "0" })
+        .env("HAWKR_VM", if vm { "1" } else { "0" })
         .current_dir(dir)
         .arg(prog)
         .output()
@@ -772,4 +773,138 @@ fn old_template_programs_still_match() {
         n += 3;
     }
     assert!(n >= 2000, "generated {n} programs");
+}
+
+/// Run `BEGIN { print 1 }` with the given environment, after clearing the
+/// VM selectors so a value in the developer's shell cannot change the
+/// result.  Returns stdout and the stats file contents (empty if the
+/// walker ran: stats are written only when the VM is selected).
+fn run_vm_env(envs: &[(&str, &str)], stats: &std::path::Path) -> (Vec<u8>, String) {
+    let _ = std::fs::remove_file(stats);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawkr"));
+    cmd.env("LC_ALL", "C")
+        .env_remove("HAWKR_VM")
+        .env_remove("HAWK_VM")
+        .env_remove("HAWKR_VM_STATS")
+        .env_remove("HAWK_VM_STATS")
+        .arg("BEGIN { print 1 }")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let out = cmd.output().expect("hawkr runs");
+    assert!(
+        out.status.success(),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let used = std::fs::read_to_string(stats).unwrap_or_default();
+    let _ = std::fs::remove_file(stats);
+    (out.stdout, used)
+}
+
+#[test]
+fn hawkr_vm_zero_selects_the_walker() {
+    let stats =
+        std::env::temp_dir().join(format!("hawkr-vm-alias-new-{}.stats", std::process::id()));
+    let stats_s = stats.to_str().unwrap();
+    let (out, used) = run_vm_env(&[("HAWKR_VM", "0"), ("HAWKR_VM_STATS", stats_s)], &stats);
+    assert_eq!(out, b"1\n");
+    assert!(
+        used.is_empty(),
+        "HAWKR_VM=0 should skip the VM, stats {used:?}"
+    );
+}
+
+#[test]
+fn hawk_vm_alias_zero_selects_the_walker() {
+    let stats =
+        std::env::temp_dir().join(format!("hawkr-vm-alias-old-{}.stats", std::process::id()));
+    let stats_s = stats.to_str().unwrap();
+    let (out, used) = run_vm_env(&[("HAWK_VM", "0"), ("HAWKR_VM_STATS", stats_s)], &stats);
+    assert_eq!(out, b"1\n");
+    assert!(
+        used.is_empty(),
+        "HAWK_VM=0 should still select the walker, stats {used:?}"
+    );
+}
+
+#[test]
+fn hawkr_vm_wins_over_hawk_vm_when_both_are_set() {
+    let stats = std::env::temp_dir().join(format!("hawkr-vm-prec-{}.stats", std::process::id()));
+    let stats_s = stats.to_str().unwrap();
+    // New name asks for the VM, old name asks for the walker: the VM runs.
+    let (out, used) = run_vm_env(
+        &[
+            ("HAWKR_VM", "1"),
+            ("HAWK_VM", "0"),
+            ("HAWKR_VM_STATS", stats_s),
+        ],
+        &stats,
+    );
+    assert_eq!(out, b"1\n");
+    assert!(used.contains("vm"), "HAWKR_VM should win, stats {used:?}");
+    // New name asks for the walker, old name asks for the VM: the walker runs.
+    let (out, used) = run_vm_env(
+        &[
+            ("HAWKR_VM", "0"),
+            ("HAWK_VM", "1"),
+            ("HAWKR_VM_STATS", stats_s),
+        ],
+        &stats,
+    );
+    assert_eq!(out, b"1\n");
+    assert!(
+        used.is_empty(),
+        "HAWKR_VM=0 should win over HAWK_VM=1, stats {used:?}"
+    );
+}
+
+#[test]
+fn hawk_vm_stats_alias_still_records_the_engine() {
+    let stats =
+        std::env::temp_dir().join(format!("hawkr-vm-stats-old-{}.stats", std::process::id()));
+    let stats_s = stats.to_str().unwrap();
+    let (out, used) = run_vm_env(&[("HAWKR_VM", "1"), ("HAWK_VM_STATS", stats_s)], &stats);
+    assert_eq!(out, b"1\n");
+    assert!(
+        used.contains("vm"),
+        "HAWK_VM_STATS should still be honoured, stats {used:?}"
+    );
+}
+
+#[test]
+fn hawkr_vm_stats_wins_over_hawk_vm_stats_when_both_are_set() {
+    let new = std::env::temp_dir().join(format!("hawkr-vm-stats-new-{}.stats", std::process::id()));
+    let old =
+        std::env::temp_dir().join(format!("hawkr-vm-stats-lose-{}.stats", std::process::id()));
+    let _ = std::fs::remove_file(&new);
+    let _ = std::fs::remove_file(&old);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawkr"));
+    let out = cmd
+        .env("LC_ALL", "C")
+        .env_remove("HAWKR_VM")
+        .env_remove("HAWK_VM")
+        .env("HAWKR_VM", "1")
+        .env("HAWKR_VM_STATS", &new)
+        .env("HAWK_VM_STATS", &old)
+        .arg("BEGIN { print 1 }")
+        .output()
+        .expect("hawkr runs");
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"1\n");
+    let new_text = std::fs::read_to_string(&new).unwrap_or_default();
+    let old_text = std::fs::read_to_string(&old).unwrap_or_default();
+    let _ = std::fs::remove_file(&new);
+    let _ = std::fs::remove_file(&old);
+    assert!(
+        new_text.contains("vm"),
+        "new stats path should be used, got {new_text:?}"
+    );
+    assert!(
+        old_text.is_empty(),
+        "old stats path should be ignored, got {old_text:?}"
+    );
 }

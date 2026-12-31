@@ -296,7 +296,7 @@ impl Program {
 // pyawk's order; strings quoted with `\xNN` escapes; numbers as integers
 // when integral, else as the hex bits of the double; `None`, `True`, `False`.
 
-/// The canonical dump of a whole program (see `hawk --dump-ast`).
+/// The canonical dump of a whole program (see `hawkr --dump-ast`).
 pub fn dump_program(p: &Program) -> String {
     let mut d = Dumper(String::new());
     d.program(p);

@@ -2,7 +2,7 @@
 //! which keys were added.
 //!
 //! `for (k in a)` visits keys in an order POSIX leaves unspecified.  pyawk
-//! uses insertion order (Python dictionaries keep it), and so does hawk, so
+//! uses insertion order (Python dictionaries keep it), and so does hawkr, so
 //! that the two print the same thing.  Rust's `HashMap` has no stable order,
 //! so the array keeps its entries in a `Vec` (the order) plus a `HashMap`
 //! from key to position in that `Vec` (the fast lookup).  Deleting leaves a

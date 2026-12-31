@@ -1,7 +1,8 @@
-//! A bytecode engine for hawk.
+//! A bytecode engine for hawkr.
 //!
-//! The bytecode engine is the default.  `HAWK_VM=0` selects the tree
-//! walker in `interp.rs`.  hawk tries to compile the parsed program into
+//! The bytecode engine is the default.  `HAWKR_VM=0` selects the tree
+//! walker in `interp.rs` (`HAWK_VM` is still accepted as an alias).  hawkr
+//! tries to compile the parsed program into
 //! the instructions below.  If any construct is outside the compiled
 //! language, compilation fails and the tree walker runs the program
 //! unchanged.
@@ -16,7 +17,7 @@
 //! the name.  User calls use one value stack and a frame stack; a call
 //! does not allocate a fresh set of buffers.
 //!
-//! Values stay hawk's [`Value`].  When both operands of arithmetic or a
+//! Values stay hawkr's [`Value`].  When both operands of arithmetic or a
 //! comparison are already numbers, the engine uses the `f64`s directly.
 
 mod compile;
