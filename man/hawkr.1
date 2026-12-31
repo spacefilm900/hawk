@@ -1,0 +1,205 @@
+.TH HAWKR 1 "31 December 2026" "hawkr 1.2.1" "User Commands"
+.SH NAME
+hawkr \- Haviland Awk, a POSIX AWK interpreter
+.SH SYNOPSIS
+.B hawkr
+.RB [ \-F
+.IR fs ]
+.RB [ \-v
+.IR var = value ]
+\&.\|.\|.
+.RI ( \'prog\'
+|
+.B \-f
+.IR progfile
+\&.\|.\|.)
+.RI [ file
+\&.\|.\|.]
+.br
+.B hawkr \-h
+|
+.B \-\-help
+.br
+.B hawkr \-V
+|
+.B \-\-version
+.SH DESCRIPTION
+.B hawkr
+is a POSIX AWK interpreter.
+It reads programs and data as bytes, so input that is not valid UTF-8
+passes through unchanged.
+In a UTF-8 locale
+.RB ( LC_ALL ,
+.B LC_CTYPE
+or
+.B LANG
+naming UTF-8), string functions,
+.BR printf
+and regular expressions count characters instead.
+.PP
+Options come first.
+The first argument that is not an option is the program text, unless
+.B \-f
+named one or more program files.
+Later arguments are operands: input files, or assignments such as
+.BR FS=: .
+.PP
+By default
+.B hawkr
+compiles the program to bytecode and runs that.
+If a construct is outside the compiled language, or if
+.B HAWKR_VM
+is
+.BR 0 ,
+the tree walker runs the program instead.
+.PP
+.B hawkr
+was called
+.B hawk
+until 31 December 2026.
+Earlier releases carry that name.
+.SH OPTIONS
+.TP
+.BI \-F " fs"
+Set
+.BR FS ,
+the field separator, before the program starts.
+.TP
+.BI \-v " var" = value
+Set a variable before the program starts.
+This option may be repeated.
+.TP
+.BI \-f " progfile"
+Read the program from
+.IR progfile .
+This option may be repeated; the files are joined with newlines.
+.B \-f \-
+reads the program from standard input.
+.TP
+.B \-\-
+End of options.
+The next argument is the program or an operand.
+.TP
+.BR \-h , " \-\-help"
+Print help on standard output and exit with status 0.
+.B \-h
+is not a POSIX
+.BR awk
+option;
+.B hawkr
+treats it as help, the same as
+.BR \-\-help .
+.TP
+.BR \-V , " \-\-version"
+Print the version on standard output and exit with status 0.
+.SH ENVIRONMENT
+.TP
+.B HAWKR_VM
+If unset, or set to any value other than
+.BR 0 ,
+.B hawkr
+uses the bytecode engine.
+If set to
+.BR 0 ,
+it uses the tree walker.
+.TP
+.B HAWKR_VM_STATS
+If set, append one line per run to this file:
+.B vm ,
+or
+.B walk
+followed by the reason the compiler declined the program.
+.TP
+.BR HAWK_VM , " HAWK_VM_STATS"
+Older names from when the project was called
+.BR hawk .
+They are still accepted.
+If both the old and the new name are set, the
+.B HAWKR_*
+name wins.
+.TP
+.BR LC_ALL , " LC_CTYPE" , " LANG"
+Select the locale.
+A name containing
+.B UTF-8
+or
+.B utf8
+turns on character mode, as described under
+.BR DESCRIPTION .
+.SH EXIT STATUS
+.TP
+.B 0
+Success, including
+.B \-\-help
+and
+.BR \-\-version .
+.TP
+.I n
+The value of
+.B exit
+.I n
+in the program, or 0 if
+.B exit
+has no value.
+.TP
+.B 2
+A usage error, a syntax error, or a runtime error.
+.TP
+.B 141
+The reader of standard output went away
+.RB ( SIGPIPE ).
+.SH EXAMPLES
+Print the second field of each input line:
+.PP
+.RS
+.EX
+echo 'one two three' | hawkr '{ print $2 }'
+.EE
+.RE
+.PP
+Sum the first field, with the program in a file:
+.PP
+.RS
+.EX
+printf '{ total += $1 } END { print total }\\n' > sum.awk
+printf '3\\n4\\n' | hawkr \-f sum.awk
+.EE
+.RE
+.PP
+Set the field separator to a colon:
+.PP
+.RS
+.EX
+echo 'a:b:c' | hawkr \-F: '{ print $2 }'
+.EE
+.RE
+.SH STANDARDS
+.B hawkr
+is based on POSIX.1-2024
+(IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8),
+including
+.B nextfile
+and shortest matching
+.RB ( *? ,
+.BR +? ,
+.BR ?? ,
+.BR {m,n}? ).
+Gawk-only extensions such as
+.BR gensub ()
+are out of scope.
+.SH SEE ALSO
+.BR awk (1),
+.BR gawk (1),
+.BR mawk (1)
+.PP
+The source tree includes
+.BR README.md ,
+.BR DESIGN.md
+and
+.BR HANDOVER.md .
+.SH AUTHORS
+Keith Haviland.
+The interpreter was written by Grok Bot under his direction;
+see
+.B README.md
+for the experiment note.
