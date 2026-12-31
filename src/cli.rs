@@ -27,7 +27,9 @@ const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][fi
 const HELP: &str = "\
 hawkr: Haviland Awk, a POSIX AWK interpreter
 
-usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]
+usage: hawkr [-F fs]... [-v var=value]... [--] ('prog' | -f progfile...) [file ...]
+       hawkr -h | --help
+       hawkr -V | --version
 
 Options come first.  The first argument that is not an option is the
 program text, unless -f named one or more program files.  Later arguments

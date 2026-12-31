@@ -35,7 +35,9 @@ fn assert_help(args: &[&str]) {
         "{o}"
     );
     for needle in [
-        "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]",
+        "usage: hawkr [-F fs]... [-v var=value]... [--] ('prog' | -f progfile...) [file ...]",
+        "hawkr -h | --help",
+        "hawkr -V | --version",
         "-F fs",
         "-v var=value",
         "-f progfile",
@@ -53,6 +55,45 @@ fn assert_help(args: &[&str]) {
         "HANDOVER.md",
     ] {
         assert!(o.contains(needle), "help missing {needle:?} in:\n{o}");
+    }
+}
+
+/// The usage summary names every option that the Options section lists.
+#[test]
+fn usage_summary_lists_every_option() {
+    let (o, e, rc) = hawkr(&["--help"]);
+    assert_eq!((rc, e.as_str()), (0, ""), "{e}");
+    let usage = o
+        .split("\n\n")
+        .find(|block| block.starts_with("usage:"))
+        .expect("usage summary");
+    let options = o
+        .split("Options:\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("Options section");
+    let mut listed = Vec::new();
+    for line in options.lines() {
+        // Only the leading flags are the option.  A later "-" on the
+        // same line, as in "-f -", is an argument, not another option.
+        for token in line.split_whitespace() {
+            let token = token.trim_end_matches(',');
+            if !token.starts_with('-') {
+                break;
+            }
+            listed.push(token.to_string());
+        }
+    }
+    assert!(!listed.is_empty(), "no options found in:\n{options}");
+    let usage_tokens: Vec<&str> = usage
+        .split(|c: char| c.is_whitespace() || "[]()|'".contains(c))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for opt in &listed {
+        assert!(
+            usage_tokens.iter().any(|t| t == opt),
+            "option {opt} is in Options but not in the usage summary:\n{usage}"
+        );
     }
 }
 
