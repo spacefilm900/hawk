@@ -21,6 +21,7 @@ pub mod array;
 pub mod ast;
 pub mod charset;
 pub mod cli;
+pub mod diagnostic;
 pub mod error;
 pub mod format;
 pub mod input;

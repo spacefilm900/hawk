@@ -100,6 +100,31 @@ character-counting layer: the data stays bytes.
 Octal escapes give a byte: `"\101"` is `A`. Values above `\377` wrap to
 8 bits, as in the C implementations.
 
+## Source positions (plumbing, not yet printed)
+
+Tokens carry a 1-based line, a 1-based column, and a source-unit index.
+Columns count characters, not bytes: a tab is one column (it is not
+expanded to a tab stop), a valid UTF-8 sequence is one column, and any
+other byte is one column of its own.  That choice is independent of the
+locale used for AWK string functions.
+
+`-f` files are still joined with newlines for parsing, so the line
+numbers in today's messages stay continuous.  A source map keeps each
+unit (the command-line text, or each `-f` file with its name) so a
+position can be turned back into a file name, a line inside that file,
+the column, and the text of that source line.
+
+The expression and statement enums keep their old shapes, because
+existing tests build those nodes by hand.  Spans live in a side table
+filled after the tree is finished.  The bytecode VM keeps a second side
+table from instruction index to span; the dispatch loop does not read
+it.  Runtime errors can carry an optional span.  Input file, record
+number and phase (BEGIN / main / END) are tracked apart from NR, FNR
+and FILENAME, which a program may assign.
+
+`diagnostic::describe` turns an error and a span into a structured
+value.  It is not wired to stderr yet, so message text is unchanged.
+
 ## Errors
 
 A function that can fail returns `Result<T, Error>`. That is an enum
