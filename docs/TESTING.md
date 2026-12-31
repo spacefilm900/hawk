@@ -40,7 +40,27 @@ tools/test_tools.py            # unit tests of the Python harness
 tools/run_corpus.py [-v] [--diff] [CATEGORY | CATEGORY/NAME ...]
 tools/regex_check.py [--show N]
 tools/differential.py [--ref NAME=CMD ...] [--only stress|regex|golden]   # needs reference awks
-python3 tools/vm_fuzz.py --count 5000 --require-vm  # walker and VM on random programs
+python3 tools/vm_fuzz.py --count 5000 --require-vm --require-features  # walker and VM on random programs
+```
+
+### Engine cross-check
+
+`tools/vm_fuzz.py` runs the same generated program on the tree walker and
+the bytecode engine and compares stdout, stderr, exit status, and the
+redirect files. `--seed` repeats a run. The generator now also covers
+`-v` and `-F`, ARGV/ARGC rewrites, operand assignments such as `FS=:`
+between files, regex RS, paragraph mode (`RS=""`), very long records,
+deeper recursion, and `srand` with a fixed seed followed by `rand`.
+
+Two redirects that write the same path, where close order decides the
+contents, stay a known non-goal: pipe and file writes to one path can
+finish in different orders even when both engines are right.
+
+CI runs a bounded job on every pull request. It prints the seed in the
+log. To reproduce a failure:
+
+```sh
+python3 tools/vm_fuzz.py --count 2500 --seed SEED --require-vm --require-features
 ```
 
 * `tests/corpus/golden/` is pyawk v1.1's golden corpus: 154 cases in 14
@@ -95,6 +115,9 @@ It has these jobs:
   the release binary completed the same depth of regex without crashing.
   `runs_when_the_big_stack_cannot_be_reserved` is also skipped on macOS,
   because `ulimit -v` is not supported there. Neither test is edited.
+* `vm-fuzz`: builds the release binary and runs `tools/vm_fuzz.py` with a
+  seed taken from the run id. The seed is printed in the log. A mismatch
+  fails the job.
 * `challenge`: checks out awk-posix-challenge at the v0.6 commit, builds
   hawkr, and runs the challenge runner. A portable-case failure fails the
   job.
@@ -142,5 +165,6 @@ workflow artifacts, and publishes nothing.
 | `docs/pyawk-v1.0-DESIGN.md` | pyawk's design notes at v1.0: the semantic decisions hawkr follows |
 | `docs/pyawk-v1.1-DESIGN.md` | pyawk's design notes at v1.1 |
 | `tools/` | test runners (Python, test tooling only) |
+| `tools/vm_fuzz.py` | compare the tree walker and the bytecode engine |
 | `tools/check.sh` | what `make check` runs |
 | `tools/posix_challenge.sh` | what `make challenge` runs |
