@@ -4201,7 +4201,10 @@ mod tests {
         .join()
         .unwrap()
         .unwrap_or_default();
-        assert!(msg.contains("function call nesting too deep"), "{msg}");
+        assert!(
+            msg.contains("functions are calling each other too deeply"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -4224,7 +4227,10 @@ mod tests {
             .join()
             .unwrap()
             .unwrap_or_default();
-        assert!(msg.contains("function call nesting too deep"), "{msg}");
+        assert!(
+            msg.contains("functions are calling each other too deeply"),
+            "{msg}"
+        );
     }
 
     #[test]

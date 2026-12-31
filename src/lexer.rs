@@ -1096,7 +1096,7 @@ mod tests {
         // a NL /x\ny/ d EOF
         assert_eq!(lines, [1, 1, 2, 3, 3]);
         let e = tokenize(b"\n/x\\\ny").unwrap_err().to_string();
-        assert!(e.starts_with("syntax error at source line 3"), "{e}");
+        assert!(e.starts_with("syntax error at line 3"), "{e}");
     }
 
     #[test]
@@ -1269,25 +1269,25 @@ mod tests {
         let err = |src: &[u8]| tokenize(src).unwrap_err().to_string();
         assert_eq!(
             err(b"\"unterminated"),
-            "syntax error at source line 1: unterminated string"
+            "syntax error at line 1: this string has no closing \""
         );
         assert_eq!(
             err(b"x\n\"a\nb\""),
-            "syntax error at source line 2: unterminated string"
+            "syntax error at line 2: this string has no closing \""
         );
         assert_eq!(
             err(b"/unterminated"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         assert_eq!(
             err(b"/a\n/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // A character class such as [:alpha:] must close on its own line;
         // the regex may not run on to a `:]` further down the program.
         assert_eq!(
             err(b"/[[:a/\n:]]/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // ... but a backslash-newline continues the regex on the next line.
         assert_eq!(
@@ -1296,11 +1296,11 @@ mod tests {
         );
         assert_eq!(
             err(b"a @ b"),
-            "syntax error at source line 1: unexpected character '@'"
+            "syntax error at line 1: '@' isn't part of the AWK language"
         );
         assert_eq!(
             err(b"a \xc3\xa9"),
-            "syntax error at source line 1: unexpected character '\\xc3'"
+            "syntax error at line 1: 'é' isn't part of the AWK language"
         );
     }
 
@@ -1344,9 +1344,9 @@ mod tests {
     #[test]
     fn continued_unterminated_string_error_column_matches_its_line() {
         let (_err, span) = tokenize_located(b"    \"a\\\nb").unwrap_err();
-        // After the continuation the scan is on line 2, which holds only `b`.
-        assert_eq!(span.line, 2);
-        assert_eq!(span.column, 2);
+        // The message points at the opening quote, which is on line 1.
+        assert_eq!(span.line, 1);
+        assert_eq!(span.column, 5);
     }
 
     #[test]

@@ -381,7 +381,7 @@ impl Parser {
 
     /// Run `parse` one level deeper.  Every recursive parsing function goes
     /// through here, so absurdly nested input (a million parentheses, say)
-    /// is an error ("program is nested too deeply") instead of a stack
+    /// is an error ("the program is nested too deeply to read") instead of a stack
     /// overflow, which would kill the process.  Both the depth and the stack actually used are checked:
     /// how much stack a level takes depends on the compiler and the build.
     /// `impl FnOnce(&mut Self) -> ...` accepts any function or closure
@@ -2433,7 +2433,7 @@ mod tests {
         let err = parse_located(b"BEGIN { x = }").unwrap_err();
         assert_eq!(
             err.error.to_string(),
-            "syntax error at source line 1: unexpected token, found '}'"
+            "syntax error at line 1: unexpected '}'"
         );
         let span = err.span.expect("syntax span");
         assert_eq!((span.line, span.column), (1, 13));
@@ -2620,7 +2620,7 @@ mod tests {
             let e = err(bad);
             assert!(
                 e.starts_with(
-                    "syntax error at source line 1: parenthesised list is only valid before 'in' or after print"
+                    "syntax error at line 1: a list in brackets, such as (1, 2), can only be used before 'in'"
                 ),
                 "{bad}: {e}"
             );
@@ -2803,7 +2803,7 @@ mod tests {
         ] {
             let msg = err(src);
             assert!(
-                msg.contains(&format!("next used in {which} action")),
+                msg.contains("next can't be used in a") || msg.contains("next can't be used in an"),
                 "{src}: {msg}"
             );
         }
@@ -2825,61 +2825,64 @@ mod tests {
         for (call, want) in [
             (
                 "substr(\"a\")",
-                "function substr called with 1 args (takes 2 to 3)",
+                "substr takes 2 or 3 arguments, but is given 1",
             ),
             (
                 "substr(\"a\", 1, 2, 3)",
-                "function substr called with 4 args (takes 2 to 3)",
+                "substr takes 2 or 3 arguments, but is given 4",
             ),
-            ("index(1)", "function index called with 1 args (takes 2)"),
+            ("index(1)", "index takes 2 arguments, but is given 1"),
             (
                 "split(\"a\")",
-                "function split called with 1 args (takes 2 to 3)",
+                "split takes 2 or 3 arguments, but is given 1",
             ),
             (
                 "split(\"a\", b, \" \", 4)",
-                "function split called with 4 args",
+                "split takes 2 or 3 arguments, but is given 4",
             ),
-            ("sub(/a/)", "function sub called with 1 args"),
-            ("gsub(/a/, \"b\", x, 4)", "function gsub called with 4 args"),
-            ("match(1)", "function match called with 1 args (takes 2)"),
+            ("sub(/a/)", "sub takes 2 or 3 arguments, but is given 1"),
+            (
+                "gsub(/a/, \"b\", x, 4)",
+                "gsub takes 2 or 3 arguments, but is given 4",
+            ),
+            ("match(1)", "match takes 2 arguments, but is given 1"),
             // gawk's three-argument match is an extension
             (
                 "match(\"a\", /a/, m)",
-                "function match called with 3 args (takes 2)",
+                "match takes 2 arguments, but is given 3",
             ),
             (
                 "length(1, 2)",
-                "function length called with 2 args (takes 0 to 1)",
+                "length takes 0 or 1 arguments, but is given 2",
             ),
-            ("sin()", "function sin called with 0 args (takes 1)"),
-            ("cos(1, 2)", "function cos called with 2 args"),
-            ("exp()", "function exp called with 0 args"),
-            ("log()", "function log called with 0 args"),
-            ("sqrt(1, 2)", "function sqrt called with 2 args"),
-            ("int()", "function int called with 0 args"),
-            ("atan2(1)", "function atan2 called with 1 args (takes 2)"),
-            ("rand(1)", "function rand called with 1 args (takes 0)"),
+            ("sin()", "sin takes 1 argument, but is given 0"),
+            ("cos(1, 2)", "cos takes 1 argument, but is given 2"),
+            ("exp()", "exp takes 1 argument, but is given 0"),
+            ("log()", "log takes 1 argument, but is given 0"),
+            ("sqrt(1, 2)", "sqrt takes 1 argument, but is given 2"),
+            ("int()", "int takes 1 argument, but is given 0"),
+            ("atan2(1)", "atan2 takes 2 arguments, but is given 1"),
+            ("rand(1)", "rand takes 0 arguments, but is given 1"),
             (
                 "srand(1, 2)",
-                "function srand called with 2 args (takes 0 to 1)",
+                "srand takes 0 or 1 arguments, but is given 2",
             ),
-            ("tolower()", "function tolower called with 0 args"),
-            ("toupper(1, 2)", "function toupper called with 2 args"),
-            ("system()", "function system called with 0 args"),
-            ("close()", "function close called with 0 args (takes 1)"),
+            ("tolower()", "tolower takes 1 argument, but is given 0"),
+            ("toupper(1, 2)", "toupper takes 1 argument, but is given 2"),
+            ("system()", "system takes 1 argument, but is given 0"),
+            ("close()", "close takes 1 argument, but is given 0"),
             // gawk's two-argument close is an extension
             (
                 "close(\"a\", \"b\")",
-                "function close called with 2 args (takes 1)",
+                "close takes 1 argument, but is given 2",
             ),
             (
                 "fflush(1, 2)",
-                "function fflush called with 2 args (takes 0 to 1)",
+                "fflush takes 0 or 1 arguments, but is given 2",
             ),
             (
                 "sprintf()",
-                "function sprintf called with 0 args (takes at least 1)",
+                "sprintf takes at least 1 arguments, but is given 0",
             ),
         ] {
             let msg = err(&format!("BEGIN {{ if (0) x = {call} }}"));
@@ -2919,7 +2922,7 @@ mod tests {
             let src = format!("function f() {{ }} BEGIN {{ if (0) split(\"a b\", {arg}) }}");
             let msg = err(&src);
             assert!(
-                msg.contains("split: second argument must be an array name"),
+                msg.contains("the second argument to split must be an array name"),
                 "{arg}: {msg}"
             );
         }
@@ -2937,7 +2940,7 @@ mod tests {
             ] {
                 let src = format!("function f() {{ }} BEGIN {{ if (0) {f}(/a/, \"b\", {arg}) }}");
                 let msg = err(&src);
-                let want = format!("{f}: third argument must be a variable, element or field");
+                let want = format!("the third argument to {f} must be a variable");
                 assert!(msg.contains(&want), "{f} {arg}: {msg}");
             }
         }
@@ -2966,11 +2969,13 @@ mod tests {
         // No current file in BEGIN/END: mawk and gawk reject it while
         // parsing.  In a function POSIX leaves it undefined; mawk and
         // onetrue-awk reject it (gawk allows it), so we do too.
-        assert!(err("BEGIN { if (0) nextfile }").contains("nextfile used in BEGIN action"));
-        assert!(err("END { nextfile }").contains("nextfile used in END action"));
+        assert!(
+            err("BEGIN { if (0) nextfile }").contains("nextfile can't be used in a BEGIN action")
+        );
+        assert!(err("END { nextfile }").contains("nextfile can't be used in an END action"));
         assert!(
             err("function f() { nextfile }")
-                .contains("nextfile is not allowed inside a function (f)")
+                .contains("nextfile can't be used inside a function (here, function f)")
         );
     }
 
@@ -2980,7 +2985,7 @@ mod tests {
             rhs("length"),
             Expr::Call(crate::lexer::Builtin::Length, vec![])
         );
-        assert!(err("BEGIN { x = substr }").contains("expected '(' after substr"));
+        assert!(err("BEGIN { x = substr }").contains("substr needs brackets around its argument"));
     }
 
     // ------------------------------------------------------------ range patterns
@@ -3140,7 +3145,7 @@ mod tests {
     fn function_name_as_variable_message() {
         let msg = err("function f(a) { } BEGIN { print f (1) }");
         assert!(
-            msg.contains("function f called with a space before '(' or used as a variable"),
+            msg.contains("there must be no space between a function name and its '('"),
             "{msg}"
         );
     }
@@ -3150,7 +3155,14 @@ mod tests {
         let prog = p("function g(a) { return a } BEGIN { g(1, 2); g(3) }");
         assert_eq!(
             prog.warnings,
-            ["line 1: function g called with 2 args, accepts only 1"]
+            [crate::ast::Warning {
+                message: "function g accepts only 1 value but is given 2 values; the extra one is not used".into(),
+                span: crate::source::Span {
+                    unit: 0,
+                    line: 1,
+                    column: 36,
+                },
+            }]
         );
     }
 
@@ -3174,7 +3186,7 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_an_error_not_a_crash() {
-        let too_deep = "program is nested too deeply";
+        let too_deep = "syntax error at line 1: the program is nested too deeply to read";
         let n = 100_000;
         let cases = [
             format!("BEGIN {{ x = {}1{} }}", "(".repeat(n), ")".repeat(n)),
@@ -3227,7 +3239,10 @@ mod tests {
             .join()
             .unwrap()
             .unwrap_or_default();
-        assert_eq!(msg, "program is nested too deeply");
+        assert_eq!(
+            msg,
+            "syntax error at line 1: the program is nested too deeply to read"
+        );
     }
 
     #[test]
@@ -3254,10 +3269,16 @@ mod tests {
                         let mut interp = crate::interp::Interp::new(&prog, &config).unwrap();
                         if let Err(e) = interp.run() {
                             let e = e.to_string();
-                            assert!(e.contains("expression nesting too deep"), "{e}");
+                            assert!(
+                                e.contains("this expression is nested too deeply to work out"),
+                                "{e}"
+                            );
                         }
                     }
-                    Err(e) => assert_eq!(e.to_string(), "program is nested too deeply"),
+                    Err(e) => assert_eq!(
+                        e.to_string(),
+                        "syntax error at line 1: the program is nested too deeply to read"
+                    ),
                 }
             }
         };
@@ -3278,7 +3299,10 @@ mod tests {
                 }
                 match parse(format!("BEGIN {{ x = {expr} }}").as_bytes()) {
                     Ok(_) => assert!(levels * links <= 2_048, "{levels} x {links} accepted"),
-                    Err(e) => assert_eq!(e.to_string(), "program is nested too deeply"),
+                    Err(e) => assert_eq!(
+                        e.to_string(),
+                        "syntax error at line 1: the program is nested too deeply to read"
+                    ),
                 }
             }
         };
@@ -3306,7 +3330,7 @@ mod tests {
         // a tree as deep as the chain is long, and the interpreter (and
         // freeing the tree) recurse over that depth.  So chain links count
         // towards the nesting limit as well.
-        let too_deep = "program is nested too deeply";
+        let too_deep = "syntax error at line 1: the program is nested too deeply to read";
         let n = 1_000_000;
         let cases = [
             format!("BEGIN {{ x = 1{} }}", "+1".repeat(n)),
@@ -3357,43 +3381,34 @@ mod tests {
     fn error_messages_match_pyawk() {
         assert_eq!(
             err("BEGIN {"),
-            "syntax error at source line 1: missing '}', found end of input"
+            "syntax error at line 1: the program ended before the '{' on line 1, column 7 was closed"
         );
         assert_eq!(
             err("BEGIN { if x }"),
-            "syntax error at source line 1: expected '(', found 'x'"
+            "syntax error at line 1: expected '(' after if, but found 'x'"
         );
         assert_eq!(
             err("{ 1 = 2 }"),
-            "syntax error at source line 1: assignment to non-lvalue, found '='"
+            "syntax error at line 1: only a variable, an array element or a field can be assigned to"
         );
-        assert_eq!(
-            err("{ print ( }"),
-            "syntax error at source line 1: unexpected token, found '}'"
-        );
-        assert_eq!(
-            err("{ x\n+ }"),
-            "syntax error at source line 2: unexpected token, found '}'"
-        );
+        assert_eq!(err("{ print ( }"), "syntax error at line 1: unexpected '}'");
+        assert_eq!(err("{ x\n+ }"), "syntax error at line 2: unexpected '}'");
         assert_eq!(
             err("BEGIN { a b c d"),
-            "syntax error at source line 1: missing '}', found end of input"
+            "syntax error at line 1: the program ended before the '{' on line 1, column 7 was closed"
         );
-        assert_eq!(
-            err("{ x ) }"),
-            "syntax error at source line 1: expected ';' or newline, found ')'"
-        );
+        assert_eq!(err("{ x ) }"), "syntax error at line 1: unexpected ')'");
         assert_eq!(
             err("function g() { } function f(g) { }"),
-            "syntax error: function f: parameter g has the name of a function"
+            "syntax error at line 1: parameter 'g' of function f has the same name as a function; rename the parameter"
         );
         assert_eq!(
             err("BEGIN {\n break }"),
-            "syntax error at source line 2: break is not inside a loop"
+            "syntax error at line 2: break can only be used inside a loop (while, do or for)"
         );
         assert_eq!(
             err("{ x = \"it's\" ; ) }"),
-            "syntax error at source line 1: unexpected token, found ')'"
+            "syntax error at line 1: expected '}' to close the '{' on line 1, column 1, but found ')'"
         );
     }
 
@@ -3404,7 +3419,7 @@ mod tests {
                 .rsplit(", ")
                 .next()
                 .unwrap(),
-            "found ')'"
+            "syntax error at line 1: unexpected ')'"
         );
         assert_eq!(py_repr(b"it's"), "\"it's\"");
         assert_eq!(py_repr(b"a\nb\\"), "'a\\nb\\\\'");

@@ -81,7 +81,7 @@ mod tests {
     fn messages_match_pyawk() {
         assert_eq!(
             Error::syntax("unterminated string", 3).to_string(),
-            "syntax error at source line 3: unterminated string"
+            "syntax error at line 3: unterminated string"
         );
         assert_eq!(
             Error::Syntax {
