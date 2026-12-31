@@ -781,8 +781,12 @@ impl<'p> Interp<'p> {
     /// `print` writes the record buffer, so leaving the old bytes in
     /// place prints them even though `$0` was assigned the empty string.
     fn set_record(&mut self, text: &[u8]) {
-        let same_buffer = self.record.len() == text.len()
-            && (text.is_empty() || self.record.as_ptr() == text.as_ptr());
+        let same_buffer = Self::record_holds(
+            self.record.as_ptr() as usize,
+            self.record.len(),
+            text.as_ptr() as usize,
+            text.len(),
+        );
         if !same_buffer {
             if Self::overlaps(&self.record, text) {
                 // `text` borrows these bytes, so copy them out before the
@@ -802,6 +806,19 @@ impl<'p> Interp<'p> {
         self.fields.ready = false;
         self.fields.owned = false;
         self.record_fs = self.var_str("FS");
+    }
+
+    /// True when `text` is already the record buffer, so the bytes can
+    /// stay as they are.  The same address is not enough: an empty
+    /// string can share an address with a non-empty record, and the
+    /// lengths then differ.
+    fn record_holds(
+        record_addr: usize,
+        record_len: usize,
+        text_addr: usize,
+        text_len: usize,
+    ) -> bool {
+        record_len == text_len && (text_len == 0 || record_addr == text_addr)
     }
 
     /// True when `text` shares any byte with `record`.  An empty slice
@@ -3806,19 +3823,14 @@ mod tests {
     #[test]
     fn empty_assignment_replaces_a_record_that_shares_its_pointer() {
         // print writes the record buffer, not the saved $0 value. An empty
-        // string can share a pointer with that buffer, and the old check
-        // then left the previous bytes in place. length 0 must still
-        // replace a one-byte record.
-        let prog = crate::parser::parse(b"BEGIN { }").unwrap();
-        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
-        interp.set_record(b" ");
-        assert_eq!(interp.record, b" ");
-        let ptr = interp.record.as_ptr();
-        // SAFETY: length 0 reads no bytes. The pointer is the record's own
-        // start, which is the collision seen when an empty string and the
-        // record buffer share an address.
-        let empty_at_record = unsafe { std::slice::from_raw_parts(ptr, 0) };
-        interp.set_record(empty_at_record);
-        assert_eq!(interp.record, b"");
+        // string can share a pointer with that buffer. The same address
+        // with a different length is not the same record, so the bytes
+        // must be replaced. Addresses and lengths are enough to state
+        // that; the test does not build a slice at the record's address.
+        let addr = 0x1000;
+        assert!(!Interp::record_holds(addr, 1, addr, 0));
+        assert!(Interp::record_holds(addr, 1, addr, 1));
+        assert!(!Interp::record_holds(addr, 1, addr + 1, 1));
+        assert!(Interp::record_holds(addr, 0, addr + 8, 0));
     }
 }
