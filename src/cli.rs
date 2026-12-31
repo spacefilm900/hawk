@@ -45,7 +45,7 @@ Options:
   -f progfile     read the program from progfile (repeatable; -f - reads
                   standard input)
   --              end of options; the next argument is the program or an
-                  operand
+                  input file
   -h, --help      print this help and exit
   -V, --version   print the version and exit
 

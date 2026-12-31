@@ -66,7 +66,7 @@ If a construct is outside the compiled language, or if
 .B HAWKR_VM
 is
 .BR 0 ,
-the tree walker runs the program instead.
+the older tree-walking engine runs the program instead.
 .PP
 .B hawkr
 was called
@@ -93,7 +93,7 @@ reads the program from standard input.
 .TP
 .B \-\-
 End of options.
-The next argument is the program or an operand.
+The next argument is the program or an input file.
 .TP
 .BR \-h , " \-\-help"
 Print help on standard output and exit with status 0.
@@ -206,14 +206,14 @@ is based on POSIX.1-2024
 (IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8),
 including
 .B nextfile
-and shortest matching
+and non-greedy repetition, which matches as little text as possible
 .RB ( *? ,
 .BR +? ,
 .BR ?? ,
 .BR {m,n}? ).
-Gawk-only extensions such as
-.BR gensub ()
-are out of scope.
+Extensions found only in gawk, such as
+.BR gensub (),
+are not supported.
 .SH SEE ALSO
 .BR awk (1),
 .BR gawk (1),
