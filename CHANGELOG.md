@@ -8,6 +8,22 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
+### Added
+
+- `--unbuffered`, which sends output on as soon as it is written: standard
+  output after each `print` or `printf`, and each write to a command opened
+  with `|`. Useful when another program reads hawkr's output as it arrives.
+  Output to files is unchanged.
+- `--dump-bytecode`, which lists the instructions a program is turned into
+  and exits without running it. Useful for debugging and for seeing how
+  hawkr carries out a program.
+- A check on every pull request that fails if a change makes hawkr
+  noticeably slower: 20% or more on any of ten timed workloads.
+- Tougher automatic cross-checks between the bytecode engine and the older
+  engine. They now also cover `-v`, `-F`, changes to the list of input
+  files, record separators, very long lines, deeper recursion and random
+  numbers.
+
 ## [1.3.0] - 2026-12-31
 
 The first release under the name hawkr. It adds a faster bytecode engine,

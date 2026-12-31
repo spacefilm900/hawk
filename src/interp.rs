@@ -217,6 +217,9 @@ pub struct Config {
     /// UTF-8 mode (see `charset`): characters are UTF-8 sequences, not
     /// bytes.  The command line sets it from the locale variables.
     pub utf8: bool,
+    /// `--unbuffered`: flush standard output after each print or printf,
+    /// and flush a `|` pipe after each write.  Files stay buffered.
+    pub unbuffered: bool,
 }
 
 pub struct Interp<'p> {
@@ -401,7 +404,11 @@ impl<'p> Interp<'p> {
             frames: Vec::new(),
             ret: Value::Uninit,
             exit_code: 0,
-            io: Io::new(),
+            io: {
+                let mut io = Io::new();
+                io.set_unbuffered(config.unbuffered);
+                io
+            },
             record: Vec::new(),
             record_swap: Vec::new(),
             record_value: None,

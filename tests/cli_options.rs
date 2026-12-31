@@ -189,11 +189,14 @@ fn unbuffered_flushes_pipe_redirects_after_each_write() {
     // Claim (a): a `|` command receives each write straight away.
     for vm in engines() {
         let marker = temp_path(&format!("pipe-{vm}"));
+        let script = temp_path(&format!("reader-{vm}.py"));
         let _ = fs::remove_file(&marker);
-        let cmd = format!(
-            "python3 -c 'import sys; open(sys.argv[1],\"w\").write(sys.stdin.readline())' {}",
-            marker.display()
-        );
+        fs::write(
+            &script,
+            "import sys\nopen(sys.argv[1], 'w').write(sys.stdin.readline())\n",
+        )
+        .unwrap();
+        let cmd = format!("python3 {} {}", script.display(), marker.display());
         let prog = format!("BEGIN {{ print \"hello\" | \"{cmd}\"; getline x; close(\"{cmd}\") }}");
         let mut child = hawkr()
             .env("HAWKR_VM", vm)
@@ -215,6 +218,7 @@ fn unbuffered_flushes_pipe_redirects_after_each_write() {
         let _ = child.kill();
         let _ = child.wait();
         let _ = fs::remove_file(&marker);
+        let _ = fs::remove_file(&script);
         assert!(
             seen.contains("hello"),
             "HAWKR_VM={vm}: pipe reader did not see the write; file {seen:?}"
@@ -285,8 +289,9 @@ fn dump_bytecode_lists_without_running() {
     );
     assert_eq!(rc, 0, "{e}");
     assert_eq!(e, "");
-    assert!(!o.contains("RAN"), "BEGIN ran: {o}");
-    assert!(o.contains("BEGIN"), "{o}");
+    // The listing may quote the program's own strings.  Running BEGIN
+    // would print RAN alone, not a listing.
+    assert!(o.starts_with("BEGIN\n"), "BEGIN ran: {o}");
     assert!(o.contains("main rules"), "{o}");
     assert!(o.contains("END"), "{o}");
 }
@@ -325,7 +330,9 @@ fn dump_bytecode_does_not_read_input() {
                 let _ = out.read_to_string(&mut stdout);
             }
             assert_eq!(status.code(), Some(0), "{stdout}");
-            assert!(!stdout.contains("READ"), "{stdout}");
+            // The listing quotes the program string.  Running the rule
+            // would print READ alone, and would block in getline first.
+            assert!(stdout.starts_with("BEGIN\n"), "{stdout}");
             return;
         }
         if start.elapsed() > Duration::from_secs(2) {
@@ -383,8 +390,7 @@ fn dump_bytecode_accepts_dash_f() {
     let (o, e, rc) = run(&["--dump-bytecode", "-f", path.to_str().unwrap()], "");
     let _ = fs::remove_file(&path);
     assert_eq!(rc, 0, "{e}");
-    assert!(o.contains("BEGIN"), "{o}");
-    assert!(!o.contains("RAN"), "{o}");
+    assert!(o.starts_with("BEGIN\n"), "{o}");
 }
 
 #[test]

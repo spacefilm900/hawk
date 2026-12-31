@@ -9,6 +9,7 @@ hawkr \- Haviland Awk, a POSIX AWK interpreter
 .RB [ \-v
 .IR var = value ]
 \&.\|.\|.
+.RB [ \-\-unbuffered ]
 .RB [ \-\- ]
 .RI ( \(aqprog\(aq
 |
@@ -16,6 +17,12 @@ hawkr \- Haviland Awk, a POSIX AWK interpreter
 .IR progfile \&\|.\|.\|.)
 .RI [ file
 \&.\|.\|.]
+.br
+.B hawkr \-\-dump\-bytecode
+.RI ( \(aqprog\(aq
+|
+.B \-f
+.IR progfile \&\|.\|.\|.)
 .br
 .B hawkr \-h
 |
@@ -95,6 +102,55 @@ reads the program from standard input.
 End of options.
 The next argument is the program or an input file.
 .TP
+.B \-\-unbuffered
+Send output on as soon as it is written, instead of collecting it in
+memory first.
+After each
+.B print
+or
+.BR printf ,
+.B hawkr
+passes standard output on at once, and a command that output is sent to
+with
+.B |
+receives each write straight away.
+Output to files is unaffected, and input is read as usual.
+Without this option,
+.B hawkr
+already does this for standard output when it is a terminal, but not
+when it is a pipe or a file.
+Use it when another program needs
+.BR hawkr 's
+output as it arrives, for example:
+.RS
+.EX
+tail -f app.log | hawkr --unbuffered '/error/ { print $1 }' | tee errors.txt
+.EE
+.RE
+.TP
+.B \-\-dump\-bytecode
+Turn the program into
+.BR hawkr 's
+bytecode, print a numbered list of the instructions on standard output,
+and exit without running it.
+Nothing in
+.BR BEGIN ,
+the main rules or
+.B END
+runs, and no input is read.
+The list has one section each for
+.BR BEGIN ,
+the main rules,
+.B END
+and every function.
+It shows how
+.B hawkr
+will carry out the program, which helps with debugging.
+Some programs use a feature that the bytecode engine does not handle;
+.B hawkr
+runs those on the older tree-walking engine, so there is no list to show.
+In that case, and for a syntax error, the exit status is 2.
+.TP
 .BR \-h , " \-\-help"
 Print help on standard output and exit with status 0.
 .B \-h
@@ -170,7 +226,9 @@ A bare
 keeps a status set earlier, or 0 if none was set.
 .TP
 .B 2
-A usage error, a syntax error, or a runtime error.
+A usage error, a syntax error, a runtime error, or a program that
+.B \-\-dump\-bytecode
+cannot list.
 .TP
 .B 141
 The reader of standard output went away
