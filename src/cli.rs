@@ -4,6 +4,9 @@
 //! program text (unless `-f` gave program files) and everything after it is
 //! an operand (an input file or `var=value`), passed on as ARGV.  Errors are
 //! reported as "hawkr: message" with exit status 2, as pyawk does.
+//! `--help` and `-h` print a fuller help text on standard output and exit 0;
+//! `--version` and `-V` do the same for the version.  Error reports still
+//! end with the original one-line usage.
 //!
 //! Arguments are bytes (`Vec<u8>`), not `String`s: on Unix a file name or
 //! an argument need not be valid UTF-8, and AWK passes them through as-is.
@@ -17,6 +20,52 @@ use crate::interp::{Config, Interp};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
+
+/// Fuller text for `hawkr --help` and `hawkr -h`.  Errors still print the
+/// one-line `USAGE` above, unchanged.  `-h` is not a POSIX awk option;
+/// hawkr already treated it as help, the same as `--help`.
+const HELP: &str = "\
+hawkr: Haviland Awk, a POSIX AWK interpreter
+
+usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]
+
+Options come first.  The first argument that is not an option is the
+program text, unless -f named one or more program files.  Later arguments
+are operands: input files, or assignments such as FS=:.
+
+Options:
+  -F fs           set FS, the field separator, before the program starts
+  -v var=value    set a variable before the program starts (repeatable)
+  -f progfile     read the program from progfile (repeatable; -f - reads
+                  standard input)
+  --              end of options; the next argument is the program or an
+                  operand
+  -h, --help      print this help and exit
+  -V, --version   print the version and exit
+
+Environment:
+  HAWKR_VM         unset or any value other than 0: the bytecode engine
+                   (the default).  0: the tree walker.
+  HAWKR_VM_STATS   if set, append one line per run to this file: \"vm\",
+                   or \"walk\" and the reason the compiler declined
+  HAWK_VM, HAWK_VM_STATS
+                   older names from when the project was called hawk;
+                   still accepted.  If both the old and the new name are
+                   set, the HAWKR_* name wins.
+
+Exit status:
+  0     success, including --help and --version
+  n     the value of `exit n` in the program (0 if `exit` has no value)
+  2     a usage error, a syntax error, or a runtime error
+  141   the reader of standard output went away (the SIGPIPE signal)
+
+Docs:
+  README.md     how to build, run and install hawkr
+  man/hawkr.1   the manual page (man ./man/hawkr.1 from a source tree)
+  DESIGN.md     architecture and semantic decisions
+  HANDOVER.md   how to verify the tree and the rules for changing it
+  https://github.com/spacefilm900/hawkr
+";
 
 /// The stack size of the interpreter thread.  Deeply recursive AWK
 /// functions recurse in the interpreter too; the main thread's default
@@ -52,7 +101,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             return Err(None);
         }
         if arg == b"-h" || arg == b"--help" {
-            print!("{USAGE}");
+            print!("{HELP}");
             return Err(None);
         }
         if !arg.starts_with(b"-") || arg == b"-" {
