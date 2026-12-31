@@ -173,6 +173,26 @@ class SlowdownCompare(unittest.TestCase):
         self.assertEqual(verdict.kind, "slow")
         self.assertGreaterEqual(verdict.ratio, 1.20)
 
+    def test_slow_report_names_the_ratio_bar_and_the_delta_floor(self):
+        # Paired ratio 1.20 and median delta 0.04 s: the decision is slow.
+        # The report must not claim the ratio reached 1.30, which is what
+        # 0.03 s / 0.10 s would require if the floor were a ratio cutoff.
+        verdict = self.slowdown.judge_workload(
+            "short",
+            base_times=[0.05, 0.10, 0.10, 0.20, 0.20],
+            head_times=[0.06, 0.12, 0.14, 0.24, 0.24],
+            threshold=1.20,
+            min_base=0.05,
+            min_delta=0.03,
+        )
+        self.assertEqual(verdict.kind, "slow")
+        self.assertAlmostEqual(verdict.ratio, 1.20)
+        self.assertIn("1.200", verdict.detail)
+        self.assertIn("0.030", verdict.detail)
+        self.assertNotIn("1.300", verdict.detail)
+        self.assertNotIn(">= 1.300", verdict.detail)
+
 
 if __name__ == "__main__":
     unittest.main()
+
