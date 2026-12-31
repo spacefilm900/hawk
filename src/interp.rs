@@ -1,10 +1,12 @@
-//! The interpreter: runs a parsed program (pyawk's `runtime.py` and
-//! `compiler.py` together).
+//! The tree-walking interpreter: runs a parsed program (pyawk's
+//! `runtime.py` and `compiler.py` together).
 //!
-//! hawkr walks the syntax tree directly (a "tree-walking interpreter"):
-//! `exec` runs a statement, `eval` computes an expression.  pyawk compiles
-//! the tree to Python closures first; in Rust a direct walk is already fast
-//! and much easier to read.  (DESIGN.md, "Execution model".)
+//! This module walks the syntax tree: `exec` runs a statement, `eval`
+//! computes an expression.  It is the fallback when the bytecode compiler
+//! in `vm.rs` cannot translate a program, and it is selected on purpose
+//! with `HAWKR_VM=0` (`HAWK_VM` is an alias).  The default engine is the
+//! bytecode runner.  pyawk compiles the tree to Python closures first.
+//! (DESIGN.md, "Bytecode engine" and "Execution model".)
 //!
 //! **Control flow.**  `break`, `continue`, `next` and `return` are ordinary
 //! results: `exec` returns a `Flow` saying how the statement ended, and

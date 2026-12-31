@@ -12,7 +12,7 @@
 //! may be used from outside this file (`pub`).  Pipeline, as in pyawk:
 //!
 //! ```text
-//! source --lexer--> tokens --parser--> AST --interp--> output
+//! source --lexer--> tokens --parser--> AST --vm (or interp)--> output
 //! ```
 //!
 //! See DESIGN.md for the architecture and PLAN.md for what is done.
