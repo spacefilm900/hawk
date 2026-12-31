@@ -223,6 +223,31 @@ jobs:
         # The bytecode engine is the default.  HAWKR_VM=0 keeps the walker
         # covered; the corpus takes a few seconds.
         run: HAWKR_VM=0 python3 tools/run_corpus.py --diff
+      - name: Repeat onetrue/t.set0b on macOS
+        # The case has both passed and failed on this runner. Repeat it so a
+        # later skip, if needed, is based on a measured failure rate.
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          for engine in vm walk; do
+            fails=0
+            for i in $(seq 1 20); do
+              if [[ $engine == walk ]]; then
+                cmd=(env HAWKR_VM=0 python3 tools/run_corpus.py --diff onetrue/t.set0b)
+              else
+                cmd=(python3 tools/run_corpus.py --diff onetrue/t.set0b)
+              fi
+              if ! "${cmd[@]}" >/tmp/t.set0b.out 2>&1; then
+                fails=$((fails+1))
+                echo "FAIL $engine run $i"
+                cat /tmp/t.set0b.out
+              fi
+            done
+            echo "$engine failures: $fails/20"
+          done
+          # Do not fail the job here: the corpus steps above remain the gate.
+          # This step only records whether the mismatch repeats.
+
       - name: Regex check (recorded three-awk majority)
         run: python3 tools/regex_check.py
 
