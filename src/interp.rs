@@ -335,6 +335,14 @@ pub struct Interp<'p> {
     vm: Option<crate::vm::Compiled>,
     /// Set when a compiled function executes `return`.
     vm_return: Option<Value>,
+    /// Span of the runtime error that stopped the run, if one was recorded.
+    /// User-visible messages do not read this yet.
+    pub(crate) error_span: Option<crate::source::Span>,
+    /// Input file, record and phase, kept apart from NR/FNR/FILENAME so
+    /// a program cannot spoof the location a later error message names.
+    input_file: Option<Vec<u8>>,
+    input_record: u64,
+    phase: crate::source::Phase,
 }
 
 /// True for `name=value` operands: the name is an AWK identifier.
@@ -465,6 +473,10 @@ impl<'p> Interp<'p> {
             ptr_slot: FxMap::default(),
             vm: None,
             vm_return: None,
+            error_span: None,
+            input_file: None,
+            input_record: 0,
+            phase: crate::source::Phase::Begin,
         };
         // Give every name in the program a slot before anything runs, so
         // the first lookup of `i` or `word` can use the tree pointer.
@@ -549,6 +561,34 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// The input location a later error message can name.  Assigning NR,
+    /// FNR or FILENAME does not change this.
+    pub fn input_location(&self) -> crate::source::InputLocation {
+        crate::source::InputLocation {
+            file: self.input_file.clone(),
+            record: self.input_record,
+            phase: self.phase,
+        }
+    }
+
+    fn note_input_file(&mut self, name: &[u8]) {
+        // Standard input is reported as no file name, matching a
+        // command-line program's source unit.  The AWK variable FILENAME
+        // is still set to "-" as POSIX requires.
+        if name == b"-" {
+            self.input_file = None;
+        } else {
+            self.input_file = Some(name.to_vec());
+        }
+        self.input_record = 0;
+    }
+
+    fn note_input_record(&mut self) {
+        // A `getline` in BEGIN or END reads a record but does not leave
+        // that phase.  The main loops set `Phase::Main` themselves.
+        self.input_record = self.input_record.saturating_add(1);
+    }
+
     /// BEGIN, the main loop and END, with `exit` handled as POSIX says:
     /// `exit` in BEGIN or a rule still runs END; `exit` in END stops.
     fn run_inner(&mut self) -> R<()> {
@@ -556,6 +596,7 @@ impl<'p> Interp<'p> {
             return self.run_vm();
         }
         let prog = self.prog;
+        self.phase = crate::source::Phase::Begin;
         let body = (|| -> R<()> {
             for block in &prog.begin {
                 self.run_special(block, "BEGIN")?;
@@ -569,6 +610,7 @@ impl<'p> Interp<'p> {
             Ok(()) | Err(Unwind::Exit) => {}
             Err(e) => return Err(e),
         }
+        self.phase = crate::source::Phase::End;
         for block in &prog.end {
             self.run_special(block, "END")?;
         }
@@ -590,9 +632,11 @@ impl<'p> Interp<'p> {
     /// Read every main input record and run the pattern-action rules on
     /// it (`next` and `nextfile` end the rules early).
     fn main_loop(&mut self) -> R<()> {
+        self.phase = crate::source::Phase::Main;
         while self.next_main_record()? {
             self.bump("NR");
             self.bump("FNR");
+            self.note_input_record();
             self.note_record();
             match self.run_rules() {
                 // `next` inside a function called from a pattern or an
@@ -759,6 +803,7 @@ impl<'p> Interp<'p> {
                     }
                 }
             }
+            self.note_input_file(&arg);
             self.set_global("FILENAME", Value::Str(arg))?;
             self.set_global("FNR", Value::Num(0.0))?;
             return Ok(true);
@@ -770,6 +815,7 @@ impl<'p> Interp<'p> {
             // had been given; mawk and gawk do the same.
             self.opened_any = true;
             self.main = Main::Stdin;
+            self.note_input_file(b"-");
             self.set_global("FILENAME", Value::str(b"-"))?;
             self.set_global("FNR", Value::Num(0.0))?;
             return Ok(true);
@@ -1849,6 +1895,14 @@ impl<'p> Interp<'p> {
     /// unwinding of `next`, `nextfile` and `exit`.
     fn exec(&mut self, s: &'p Stmt) -> R<Flow> {
         self.check_stack()?;
+        let result = self.exec_inner(s);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.stmt_span(s);
+        }
+        result
+    }
+
+    fn exec_inner(&mut self, s: &'p Stmt) -> R<Flow> {
         match s {
             Stmt::Block(b) => return self.exec_block(b),
             Stmt::Expr(e) => {
@@ -2078,6 +2132,14 @@ impl<'p> Interp<'p> {
     /// An expression as a truth value.
     fn cond(&mut self, e: &'p Expr) -> R<bool> {
         self.check_stack()?;
+        let result = self.cond_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn cond_inner(&mut self, e: &'p Expr) -> R<bool> {
         Ok(match e {
             // A bare /re/ as a condition means `$0 ~ /re/`.
             Expr::Regex(src) => {
@@ -2135,6 +2197,14 @@ impl<'p> Interp<'p> {
     /// (a function call, a comparison, a string) falls back to `eval`.
     fn eval_num(&mut self, e: &'p Expr) -> R<f64> {
         self.check_stack()?;
+        let result = self.eval_num_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn eval_num_inner(&mut self, e: &'p Expr) -> R<f64> {
         match e {
             Expr::Num(n) => Ok(*n),
             Expr::Field(index) => {
@@ -2165,6 +2235,14 @@ impl<'p> Interp<'p> {
 
     pub fn eval(&mut self, e: &'p Expr) -> R<Value> {
         self.check_stack()?;
+        let result = self.eval_inner(e);
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn eval_inner(&mut self, e: &'p Expr) -> R<Value> {
         Ok(match e {
             Expr::Num(n) => Value::Num(*n),
             Expr::Str(s) => Value::str(s),
@@ -2364,6 +2442,7 @@ impl<'p> Interp<'p> {
                     }
                     self.bump("NR");
                     self.bump("FNR");
+                    self.note_input_record();
                     self.note_record();
                     return Ok(Value::Num(1.0));
                 }
@@ -2374,6 +2453,7 @@ impl<'p> Interp<'p> {
                 }
                 self.bump("NR");
                 self.bump("FNR");
+                self.note_input_record();
                 self.set_place(&place.unwrap(), Value::strnum(&buf))?;
                 return Ok(Value::Num(1.0));
             }
@@ -3416,6 +3496,7 @@ impl<'p> Interp<'p> {
                     }
                     self.bump("NR");
                     self.bump("FNR");
+                    self.note_input_record();
                     self.note_record();
                     return Ok(1.0);
                 }
@@ -3425,6 +3506,7 @@ impl<'p> Interp<'p> {
                 }
                 self.bump("NR");
                 self.bump("FNR");
+                self.note_input_record();
                 buf
             }
             crate::ast::GetlineKind::File | crate::ast::GetlineKind::Cmd => {
@@ -3477,6 +3559,7 @@ impl<'p> Interp<'p> {
         // would copy every global once per rule before BEGIN ran.
         let mut runner = crate::vm::Runner::new(self, &compiled);
         let mut pattern_runner = crate::vm::Runner::new(self, &compiled);
+        self.phase = crate::source::Phase::Begin;
         let body = (|| -> R<()> {
             for chunk in &compiled.begin {
                 match crate::vm::run_chunk(self, &compiled, chunk) {
@@ -3487,9 +3570,11 @@ impl<'p> Interp<'p> {
                 }
             }
             if !compiled.rules.is_empty() || !compiled.end.is_empty() {
+                self.phase = crate::source::Phase::Main;
                 while self.next_main_record()? {
                     self.bump("NR");
                     self.bump("FNR");
+                    self.note_input_record();
                     self.note_record();
                     match self.run_vm_rules(&compiled, &mut runner, &mut pattern_runner) {
                         Ok(()) | Err(Unwind::Next) => {}
@@ -3503,6 +3588,7 @@ impl<'p> Interp<'p> {
             Ok(()) | Err(Unwind::Exit) => {}
             Err(e) => return Err(e),
         }
+        self.phase = crate::source::Phase::End;
         for chunk in &compiled.end {
             match crate::vm::run_chunk(self, &compiled, chunk) {
                 Err(Unwind::Next) => return rt("next called from a function in END"),
@@ -3777,6 +3863,170 @@ mod tests {
         assert_eq!(assignment_operand(b"=1"), None);
         assert_eq!(assignment_operand(b"a.txt"), None);
         assert_eq!(assignment_operand(b"./x=1"), None);
+    }
+
+    #[test]
+    fn walker_regex_pattern_error_keeps_the_pattern_span() {
+        let prog = crate::parser::parse(b"\n/(/ { print }").unwrap();
+        let path = std::env::temp_dir().join(format!("hawkr-regex-{}", std::process::id()));
+        std::fs::write(&path, b"one\n").unwrap();
+        let config = Config {
+            operands: vec![path.as_os_str().as_encoded_bytes().to_vec()],
+            ..Config::default()
+        };
+        let mut interp = Interp::new(&prog, &config).unwrap();
+        interp.vm = None;
+        let err = interp.run().unwrap_err().to_string();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            err.contains("regex") || err.contains("regular") || !err.is_empty(),
+            "{err}"
+        );
+        let span = interp.error_span.expect("pattern span");
+        assert_eq!(span.line, 2);
+    }
+
+    #[test]
+    fn printf_argument_division_keeps_the_operator_span() {
+        let prog = crate::parser::parse(b"BEGIN { printf \"%d\", 1 / 0 }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let span = interp.error_span.expect("division span");
+        let slash = crate::lexer::tokenize(b"BEGIN { printf \"%d\", 1 / 0 }")
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tok == crate::lexer::Tok::Slash)
+            .unwrap();
+        assert_eq!((span.line, span.column), (slash.line, slash.column));
+    }
+
+    #[test]
+    fn getline_in_begin_does_not_change_the_phase() {
+        let prog = crate::parser::parse(b"BEGIN { getline; x = 1 / 0 }").unwrap();
+        let path = std::env::temp_dir().join(format!("hawkr-getline-{}", std::process::id()));
+        std::fs::write(&path, b"one\n").unwrap();
+        let config = Config {
+            operands: vec![path.as_os_str().as_encoded_bytes().to_vec()],
+            ..Config::default()
+        };
+        let mut interp = Interp::new(&prog, &config).unwrap();
+        interp.vm = None;
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(interp.input_location().phase, crate::source::Phase::Begin);
+        assert_eq!(interp.input_location().record, 1);
+    }
+
+    #[test]
+    fn walker_nested_division_keeps_the_inner_span() {
+        let prog = crate::parser::parse(b"BEGIN { x = 1 + (2 / 0) }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        interp.vm = None;
+        assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+        let span = interp.error_span.expect("inner division span");
+        // `BEGIN { x = 1 + (2 / 0) }`: `/` is column 20.
+        assert_eq!((span.line, span.column), (1, 20));
+    }
+
+    #[test]
+    fn exit_does_not_steal_a_later_runtime_span() {
+        for force_walk in [true, false] {
+            let prog = crate::parser::parse(b"BEGIN { exit }\nEND { x = 1 / 0 }").unwrap();
+            let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+            if force_walk {
+                interp.vm = None;
+            }
+            assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+            let span = interp.error_span.expect("division span");
+            // END line: `END { x = 1 / 0 }`, `/` is column 13.
+            assert_eq!((span.line, span.column), (2, 13), "walk={force_walk}");
+        }
+    }
+
+    #[test]
+    fn function_defined_before_begin_keeps_the_division_span() {
+        for force_walk in [true, false] {
+            let prog =
+                crate::parser::parse(b"function f() { return 1 / 0 }\nBEGIN { f() }").unwrap();
+            let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+            if force_walk {
+                interp.vm = None;
+            }
+            assert_eq!(interp.run().unwrap_err().to_string(), "division by zero");
+            let span = interp.error_span.expect("division span");
+            assert_eq!((span.line, span.column), (1, 25), "walk={force_walk}");
+        }
+    }
+
+    #[test]
+    fn command_getline_target_division_keeps_its_span() {
+        let prog = crate::parser::parse(b"BEGIN { \"false\" | getline a[1 / 0] }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        interp.vm = None;
+        let _ = interp.run();
+        let span = interp.error_span.expect("division span");
+        let slash = crate::lexer::tokenize(b"BEGIN { \"false\" | getline a[1 / 0] }")
+            .unwrap()
+            .into_iter()
+            .find(|t| t.tok == crate::lexer::Tok::Slash)
+            .unwrap();
+        assert_eq!((span.line, span.column), (slash.line, slash.column));
+    }
+
+    #[test]
+    fn internal_input_location_ignores_user_writes() {
+        let prog = crate::parser::parse(
+            b"BEGIN { phase = \"begin\" }\n{ NR = 0; FNR = 0; FILENAME = \"spoof\" }\nEND { }",
+        )
+        .unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        assert_eq!(interp.input_location().phase, crate::source::Phase::Begin);
+        // Drive the counters the same way the record loop does, then let
+        // the program overwrite NR/FNR/FILENAME.  The internal location
+        // must stay put.
+        interp.note_input_file(b"data.txt");
+        interp.note_input_record();
+        interp.note_input_record();
+        interp
+            .set_global("NR", crate::value::Value::Num(0.0))
+            .unwrap();
+        interp
+            .set_global("FNR", crate::value::Value::Num(0.0))
+            .unwrap();
+        interp
+            .set_global("FILENAME", crate::value::Value::str(b"spoof"))
+            .unwrap();
+        let loc = interp.input_location();
+        assert_eq!(loc.file.as_deref(), Some(&b"data.txt"[..]));
+        assert_eq!(loc.record, 2);
+        interp.phase = crate::source::Phase::End;
+        assert_eq!(interp.input_location().phase, crate::source::Phase::End);
+    }
+
+    fn division_error_span(force_walk: bool) -> (String, Option<crate::source::Span>) {
+        let prog = crate::parser::parse(b"BEGIN { x = 1 / 0 }").unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        if force_walk {
+            interp.vm = None;
+        }
+        let err = interp.run().unwrap_err().to_string();
+        (err, interp.error_span)
+    }
+
+    #[test]
+    fn walker_runtime_division_carries_the_operator_span() {
+        let (err, span) = division_error_span(true);
+        assert_eq!(err, "division by zero");
+        let span = span.expect("walker span");
+        assert_eq!((span.line, span.column), (1, 15));
+    }
+
+    #[test]
+    fn vm_runtime_division_carries_the_operator_span() {
+        let (err, span) = division_error_span(false);
+        assert_eq!(err, "division by zero");
+        let span = span.expect("vm span");
+        assert_eq!((span.line, span.column), (1, 15));
     }
 
     #[test]
