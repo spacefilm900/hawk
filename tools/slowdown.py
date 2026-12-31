@@ -111,10 +111,15 @@ def effective_ratio_threshold(
     threshold=DEFAULT_THRESHOLD,
     min_delta=MIN_DELTA_SECONDS,
 ):
-    """Ratio a workload must reach before it can be called slow.
+    """Informational ratio: the larger of the 20% bar and the noise guard.
 
-    The 20% bar and the absolute floor both apply.  Once the base median
-    is at least 0.3 s, 20% is more than 0.03 s, so this returns 1.20.
+    The decision itself uses two separate checks: the paired ratio must
+    be at least `threshold`, and the median delta must be at least
+    `min_delta`.  Those two numbers can disagree, because the paired
+    ratio and the difference of medians are independent.  This helper
+    only estimates how large a ratio would be if the floor were turned
+    into a cutoff on the base median.  Once that median is at least
+    0.3 s, 20% is more than 0.03 s, so this returns 1.20.
     """
     if base_median <= 0:
         return threshold
@@ -159,7 +164,9 @@ def judge_workload(
             f"base median {base_median:.3f}s is under {min_base:.3f}s",
         )
     delta = head_median - base_median
-    needed = effective_ratio_threshold(base_median, threshold, min_delta)
+    # Report the two checks the decision actually uses.  The paired
+    # ratio and the difference of medians are independent, so folding
+    # the 0.03 s floor into a ratio cutoff can print a false comparison.
     if ratio >= threshold and delta >= min_delta:
         return Verdict(
             name,
@@ -167,8 +174,8 @@ def judge_workload(
             ratio,
             base_median,
             head_median,
-            f"paired ratio {ratio:.3f} >= {needed:.3f} and "
-            f"head is {delta:.3f}s slower",
+            f"paired ratio {ratio:.3f} >= {threshold:.3f} and "
+            f"head is {delta:.3f}s slower (noise guard {min_delta:.3f}s)",
         )
     return Verdict(
         name,
@@ -176,7 +183,8 @@ def judge_workload(
         ratio,
         base_median,
         head_median,
-        f"paired ratio {ratio:.3f}; effective threshold {needed:.3f}",
+        f"paired ratio {ratio:.3f}; threshold {threshold:.3f}; "
+        f"noise guard {min_delta:.3f}s",
     )
 
 
