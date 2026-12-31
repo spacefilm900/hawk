@@ -22,7 +22,7 @@ export PATH
 export RUSTFLAGS="${RUSTFLAGS:--D warnings}"
 export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-never}"
 
-LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/hawk-check.XXXXXX")
+LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/hawkr-check.XXXXXX")
 trap 'rm -rf "$LOGDIR"' EXIT
 
 RESULTS=()
@@ -39,7 +39,7 @@ run_logged() {
   return $?
 }
 
-echo "hawk check: logs in $LOGDIR"
+echo "hawkr check: logs in $LOGDIR"
 echo
 
 echo "==> cargo fmt --check"
@@ -77,7 +77,7 @@ fi
 
 echo "==> cargo build --release"
 if run_logged "$LOGDIR/build.log" cargo build --quiet --release; then
-  pass "release build" "target/release/hawk"
+  pass "release build" "target/release/hawkr"
 else
   fail "release build" "see $LOGDIR/build.log"
   tail -40 "$LOGDIR/build.log"
@@ -111,7 +111,7 @@ eval "$(awk '
       own_p+0, own_f+0, own_s+0, o_p+0, o_f+0, o_s+0, g_p+0, g_f+0, g_s+0
   }
 ' "$LOGDIR/corpus.log")"
-# hawk's runner treats a new failure of a previously passing case as a
+# hawkr's runner treats a new failure of a previously passing case as a
 # regression (nonzero exit) even if the "fail" column in the table is the
 # count of cases that did not match expected output this run. Report both.
 report_corpus() {

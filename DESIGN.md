@@ -1,6 +1,6 @@
-# hawk design notes
+# hawkr design notes
 
-hawk is a Rust port of pyawk. The **semantic decisions** are pyawk's and are
+hawkr is a Rust port of pyawk. The **semantic decisions** are pyawk's and are
 not repeated here. They are in
 [docs/pyawk-v1.0-DESIGN.md](docs/pyawk-v1.0-DESIGN.md), a copy of pyawk's
 DESIGN.md at tag `v1.0`. It covers values and strnums, the lexer rules,
@@ -14,23 +14,25 @@ question open, the project's tie-break rule applies:
 This file covers what is specific to the Rust implementation: the
 architecture, how values and bytes are represented, and short notes on the
 Rust idioms the code relies on. The notes are for readers who know
-programming well but not Rust. Decisions that hawk takes differently from
+programming well but not Rust. Decisions that hawkr takes differently from
 pyawk v1.0 are listed at the end.
 
-**v1.1 extras (branch `enhancements`).** hawk is being brought up to pyawk
+**v1.1 extras (branch `enhancements`).** hawkr is being brought up to pyawk
 v1.1: the POSIX parse-time errors, `nextfile`, the I/O and `getline` audit
 with `ENVIRON`, and UTF-8 locales. Their decisions are pyawk v1.1's, in
 [docs/pyawk-v1.1-DESIGN.md](docs/pyawk-v1.1-DESIGN.md) (a copy of pyawk's
 DESIGN.md at tag `v1.1`); "Porting pyawk v1.1" near the end of this file
-records how hawk implements them and any question pyawk left open.
+records how hawkr implements them and any question pyawk left open.
 
 ## Bytecode engine
 
-The bytecode engine is the default. `HAWK_VM=0` selects the tree walker.
-hawk compiles the parsed program into a list of instructions and runs that
+The bytecode engine is the default. `HAWKR_VM=0` selects the tree walker.
+The old name `HAWK_VM` still works as an alias; if both are set, `HAWKR_VM`
+wins. The same rule applies to `HAWKR_VM_STATS` and `HAWK_VM_STATS`.
+hawkr compiles the parsed program into a list of instructions and runs that
 list. If the program uses a construct the compiler does not yet translate,
 compilation stops and the tree walker runs the program, so the result stays
-the same. `HAWK_VM_STATS` records `vm` or `walk` plus the compiler's reason.
+the same. `HAWKR_VM_STATS` records `vm` or `walk` plus the compiler's reason.
 
 The compiled language includes pattern rules and ranges, `~` and `!~`,
 regular-expression values, the POSIX builtins, `getline`, redirections and
@@ -79,13 +81,13 @@ source bytes --lexer.rs--> Vec<Token> --parser.rs--> ast.rs --interp.rs--> outpu
 
 The crate is a library (`src/lib.rs`) plus a thin binary (`src/main.rs`).
 Each module keeps its unit tests at the bottom, in `#[cfg(test)] mod tests`.
-That section is compiled only for `cargo test`. `tests/run.rs` runs the `hawk` binary end to end, and the external corpus
+That section is compiled only for `cargo test`. `tests/run.rs` runs the `hawkr` binary end to end, and the external corpus
 runners check the rest (see README).
 
 ## Bytes everywhere
 
 AWK has to carry input that is not valid UTF-8 through unchanged. Rust's
-`String` and `&str` types *guarantee* valid UTF-8, so hawk uses them only
+`String` and `&str` types *guarantee* valid UTF-8, so hawkr uses them only
 for things that really are text: identifiers, which are ASCII, and error
 messages. All AWK data uses `Vec<u8>` (an owned, growable byte buffer) or
 `&[u8]` (a borrowed view of bytes). That includes program text, string
@@ -103,12 +105,12 @@ A function that can fail returns `Result<T, Error>`. That is an enum
 holding either `Ok(value)` or `Err(error)`. Rust has no exceptions; the `?`
 operator after a call means "if this is an `Err`, return it from the
 current function right away; otherwise unwrap the `Ok` value". `cli::main`
-is the one place that turns an `Error` into `hawk: ...` on stderr and exit
+is the one place that turns an `Error` into `hawkr: ...` on stderr and exit
 status 2. The message wording follows pyawk: `syntax error at source line
 N: ...`.
 
 AWK's own control flow (`next`, `return`, `break`, `continue`) is *not*
-an error. pyawk used Python exceptions for it. hawk's statement executor
+an error. pyawk used Python exceptions for it. hawkr's statement executor
 returns a small enum (`Flow::Normal`, `Flow::Break`, `Flow::Next`,
 `Flow::Return`, ...) that each loop, rule and call site inspects. That is
 explicit and costs nothing when nothing happens.
@@ -135,11 +137,11 @@ and a `match` must handle every variant, or the program does not compile.
 `Rc<[u8]>` is a reference-counted, immutable byte string. Copying a value
 then copies a pointer and bumps a counter instead of duplicating the bytes.
 That matters because AWK copies values constantly (assignments, function
-arguments, fields). `Rc` is single-threaded, and hawk has one thread.
+arguments, fields). `Rc` is single-threaded, and hawkr has one thread.
 
 Arrays (`array.rs`) are hash maps that remember insertion order, because
 pyawk's `for (k in a)` visits keys in insertion order (Python dictionaries
-keep it) and hawk prints the same. Arrays are passed to functions by
+keep it) and hawkr prints the same. Arrays are passed to functions by
 reference, and a variable can turn out to be an array only when a function
 uses it as one. So an array slot is `Rc<RefCell<Array>>`: shared
 ownership (`Rc`) of a value that may be changed through any of its owners
@@ -157,7 +159,7 @@ keep the fixed-seed FxHash.
 ## Execution model (phase 3)
 
 pyawk compiles the AST into Python closures before running it, because
-walking a tree in Python is slow. hawk instead walks the tree directly
+walking a tree in Python is slow. hawkr instead walks the tree directly
 (`interp.rs`): `exec(&Stmt)` runs a statement and `eval(&Expr)` computes a
 value, each a `match` over the node kinds. In Rust a tree walk is already
 fast, it is far simpler to read and to check against pyawk's semantics,
@@ -166,7 +168,7 @@ mutable interpreter are awkward in Rust). Correctness comes first.
 Performance was measured after v1.1 (see "Performance" below). The hot
 spots that section names (variable lookup, a fresh string per field) were
 removed without changing what programs print. The bytecode engine in
-`src/vm.rs` is now the default; `HAWK_VM=0` still selects this tree walker.
+`src/vm.rs` is now the default; `HAWKR_VM=0` still selects this tree walker.
 
 * **Variables.** Each ordinary global has a numbered slot holding
   `Var::Scalar(Value)` or `Var::Array(ArrayRef)`; a missing slot is still
@@ -205,7 +207,7 @@ removed without changing what programs print. The bytecode engine in
   with "expression nesting too deep". Each tree level costs the
   interpreter about 1 KiB in a release build and several in a debug
   build, more than parsing it did, so the parser's limits alone cannot
-  keep a small stack safe. On hawk's own 1 GiB stack this never fires for
+  keep a small stack safe. On hawkr's own 1 GiB stack this never fires for
   a program the parser accepts.
 * **Nesting in the program text.** The parser recurses too. Every
   recursive parsing function counts its depth and checks the stack it has
@@ -237,8 +239,8 @@ removed without changing what programs print. The bytecode engine in
 
 ## Regex (phase 6)
 
-hawk cannot use the `regex` crate (no dependencies), and that crate does not
-implement POSIX leftmost-longest matching anyway. hawk has its own engine in
+hawkr cannot use the `regex` crate (no dependencies), and that crate does not
+implement POSIX leftmost-longest matching anyway. hawkr has its own engine in
 `src/regex/`, modelled on pyawk v1.1's `regex.py` (semantics, error messages
 and limits):
 
@@ -296,7 +298,7 @@ The FS and split rules: `" "` splits at runs of blanks, tabs and newlines;
 any other single byte, regex-special or not (`|`, `.`, `\`), is a literal
 separator; `""` gives one field per byte; anything longer is a regex. In
 paragraph mode (`RS = ""`) newline is a separator as well (the regex becomes
-`\n|(FS)`). A multi-byte RS is a regex: hawk reads the whole input first
+`\n|(FS)`). A multi-byte RS is a regex: hawkr reads the whole input first
 (as pyawk does, so a match is never cut at a buffer boundary), and empty
 matches do not end a record.
 
@@ -329,12 +331,12 @@ over 295 doubles (ties, powers of ten, subnormals, the largest double,
 random bit patterns, up to `%.1000f`), 35 integer formats and 9 string
 formats. The table is committed (`tests/data/printf_table.tsv`) and the
 unit test `matches_the_c_library` checks every line, so the test needs no
-C compiler. hawk agrees with glibc on all of them but one family (below).
+C compiler. hawkr agrees with glibc on all of them but one family (below).
 
 Number parsing follows `strtod` for the AWK subset: leading blanks, sign,
 digits, `.`, exponent, the longest valid prefix. Rust's
 `str::parse::<f64>` is correctly rounded, so it does the final conversion
-once hawk has found that prefix.
+once hawkr has found that prefix.
 
 ## Rust idioms used, in brief
 
@@ -356,13 +358,13 @@ once hawk has found that prefix.
   avoid them by owning their data. Where they appear, they say "this
   borrowed view must not outlive the buffer it points into".
 
-## Where hawk deliberately differs from pyawk v1.0
+## Where hawkr deliberately differs from pyawk v1.0
 
 * **Regex alternation.** pyawk v1.0 translated EREs to Python's `re`, which
   picks the *first* matching alternative (`a|ab` on "ab" matched "a"; a
-  documented known gap). hawk's own engine is leftmost-longest from the
+  documented known gap). hawkr's own engine is leftmost-longest from the
   start, as POSIX requires and pyawk v1.1 does.
-* **Bytes.** pyawk v1.0 decoded input as text. hawk works on bytes, so
+* **Bytes.** pyawk v1.0 decoded input as text. hawkr works on bytes, so
   `length`, `substr` and `index` count bytes in v1.0 scope, which is the
   C-locale behaviour and what the corpus (run under `LC_ALL=C`) expects.
 * **Lexer details.** Numeric literals are converted to `f64` in the lexer
@@ -374,9 +376,9 @@ once hawk has found that prefix.
   way also counts the continued line, which pyawk v1.0 forgot, so errors
   after it name the right line (as onetrue-awk does).
 * **`cmd | getline` result in arithmetic.** `"cmd" | getline x + 1` is
-  `("cmd" | getline x) + 1` in hawk, as in gawk and mawk; the same holds for
+  `("cmd" | getline x) + 1` in hawkr, as in gawk and mawk; the same holds for
   `- * / % ^`. pyawk v1.0 rejects it as a syntax error, and onetrue-awk
-  reads it as a concatenation with `+1`. hawk follows the reference
+  reads it as a concatenation with `+1`. hawkr follows the reference
   majority (`gawk/getline.awk` in the corpus). pyawk v1.1 made the same
   change, so this is no longer a difference from the current pyawk.
 * **ASCII-only names.** `-v name=value`, `name=value` operands and program
@@ -386,10 +388,10 @@ once hawk has found that prefix.
 * **`%#g` rounding up to a power of ten.** glibc prints
   `printf "%#g", 999999.5` as `1.e+06` (it keeps the precision of the `f`
   style it first chose); C and POSIX ask for `1.00000e+06`, which pyawk
-  prints, and so does hawk (the user's decision: follow POSIX here). gawk,
+  prints, and so does hawkr (the user's decision: follow POSIX here). gawk,
   mawk and onetrue-awk show the glibc output since they call it.
 * **`%c` of 128 to 255** writes that single raw byte, as gawk does in the
-  C locale (the user's decision, in keeping with hawk working on bytes).
+  C locale (the user's decision, in keeping with hawkr working on bytes).
   pyawk v1.0 wrote the Unicode character, UTF-8 encoded (two bytes).
   Since stage 4 of the v1.1 port, C mode writes the low byte of any code
   (`%c` of 321 is `A`), as pyawk v1.1, gawk and mawk do; UTF-8 mode
@@ -407,20 +409,20 @@ once hawk has found that prefix.
   double has are at most 1,074 decimals or 767 significant digits, and
   the rest are zeros.
 * **Write errors on close.** pyawk v1.0 ignores a failed flush when a
-  file is closed (`print > "/dev/full"` exits 0); hawk reports it and
+  file is closed (`print > "/dev/full"` exits 0); hawkr reports it and
   exits 2, as gawk, mawk and onetrue-awk do.
 * **Deep nesting.** pyawk v1.0 fails (Python's recursion limit) before
-  1,000 nested parentheses; hawk accepts up to 5,000 and reports anything
+  1,000 nested parentheses; hawkr accepts up to 5,000 and reports anything
   deeper as "program is nested too deeply" (pyawk v1.1's wording; exit
   status 2). Likewise for operator chains: pyawk v1.0
   fails before 1,000 terms of `1+1+...`, onetrue-awk's parser stack
-  before 100,000; hawk takes about 20,000 (gawk and mawk take millions).
+  before 100,000; hawkr takes about 20,000 (gawk and mawk take millions).
   In a regex, nesting is "too deeply nested" past 2,000 levels;
   pyawk v1.0 gives up at 500 nested groups.
 * **Misplaced parenthesised lists.** A list `(a, b)` is valid only right
   before `in` or as print's whole argument list. pyawk v1.0 found other
   uses only when running them ("parenthesised expression list used as a
-  value", and only if reached) and accepted `print ((a, b))`; hawk
+  value", and only if reached) and accepted `print ((a, b))`; hawkr
   rejects them all as syntax errors while parsing, as gawk, mawk and
   onetrue-awk do.
 * **`tolower`/`toupper`** change ASCII letters only (bytes, the C locale);
@@ -537,26 +539,26 @@ with real pipes, `/dev/full` and signals). What changed:
   `fflush()`, or exit): the data is lost. Standard output is the
   exception, following onetrue (the majority on each point): a failed
   flush of stdout makes `fflush()` return -1 and the program carries on;
-  at exit hawk reports "write error on standard output (reason)" and
+  at exit hawkr reports "write error on standard output (reason)" and
   exits 2, even after `exit 3`. When standard error itself cannot be
-  written, hawk still exits 2 and drops the message: `eprintln!` would
+  written, hawkr still exits 2 and drops the message: `eprintln!` would
   panic there, so `cli.rs` writes messages with a `report` function that
   ignores the failure.
 * **Broken pipe.** When the reader of our stdout goes away (also at the
   final flush), or a command we print to exits while we are still writing
-  to it (`print | "head -1"` in a loop), hawk dies of SIGPIPE: no
+  to it (`print | "head -1"` in a loop), hawkr dies of SIGPIPE: no
   message, and the shell sees status 141, as for any C program. Only at
   `close()` (or exit) is a command that stopped reading not an error:
   the rest of its buffer is dropped and `close()` returns its status. The Rust runtime ignores SIGPIPE at
   start-up, so the write fails with `BrokenPipe` instead; `cli.rs` then
   restores the default action and raises the signal with two libc
   functions, `signal` and `raise`, declared in an `unsafe extern "C"`
-  block. This is hawk's only `unsafe` code; it is a call into the C
+  block. This is hawkr's only `unsafe` code; it is a call into the C
   library every Rust program already links, not a crate.
-* **Ctrl-C** kills hawk by SIGINT, so the shell sees 130, as with the C
+* **Ctrl-C** kills hawkr by SIGINT, so the shell sees 130, as with the C
   awks. pyawk instead catches it and exits with code 130; a signal death
-  is better for shells and scripts (a loop around hawk stops on Ctrl-C),
-  so hawk keeps the default. **Flagged decision.**
+  is better for shells and scripts (a loop around hawkr stops on Ctrl-C),
+  so hawkr keeps the default. **Flagged decision.**
 * **ENVIRON** was already right: values are strnums, so ` 42 ` and `1e2`
   compare as numbers, but `0x1A` is a string (onetrue and mawk; gawk
   reads hex), values are not escape-processed, and child processes see
@@ -569,7 +571,7 @@ before every getline (mawk, gawk).
 
 ### UTF-8 (stage 4)
 
-hawk now has pyawk v1.1's two locale modes. The data stays bytes in both;
+hawkr now has pyawk v1.1's two locale modes. The data stays bytes in both;
 what changes is where the characters are.
 
 * **Mode.** The first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and
@@ -641,7 +643,7 @@ Decisions:
   (commit 8e43a30) uses the number too, so this is no longer a difference.
 * **String comparison** is by bytes in both modes. For valid UTF-8 that
   is code-point order. pyawk v1.1 first compared Python strings (invalid
-  bytes at U+DC80..DCFF), so `"\200" < "é"` was 0 there and 1 in hawk,
+  bytes at U+DC80..DCFF), so `"\200" < "é"` was 0 there and 1 in hawkr,
   mawk and gawk. pyawk since 2026-11-03 (commit fcc39f5) also compares
   by bytes, so the two now agree.
 * **Speed.** On the benchmark UTF-8 mode is within noise of C mode
@@ -653,7 +655,7 @@ Decisions:
 
 The figures in this section were measured on the tree walker, before the
 bytecode engine. The interpreter still walks the syntax tree when
-`HAWK_VM=0`. What changed in that earlier round is everything
+`HAWKR_VM=0`. What changed in that earlier round is everything
 the walk was doing besides the arithmetic: hashing a name, allocating a
 string, parsing that string back into a number, and throwing the string
 away. Callgrind (instruction counts, not a sampling profiler) on an
@@ -670,7 +672,7 @@ real check). Times are the best of 3, 500,000 lines,
 and gawk are on the same box. Absolute times will differ elsewhere; the
 ratios are the point.
 
-| program | hawk before | hawk after | mawk | gawk |
+| program | hawkr before | hawkr after | mawk | gawk |
 |---|---:|---:|---:|---:|
 | field sum | 0.26 | 0.07 | 0.05 | 0.07 |
 | regex filter | 0.13 | 0.06 | 0.05 | 0.06 |
@@ -679,9 +681,9 @@ ratios are the point.
 | printf | 0.47 | 0.21 | 0.22 | 0.34 |
 
 UTF-8 mode (`tools/bench.py --locale C.UTF-8`, same ASCII input) is the
-same story. hawk after / mawk / gawk:
+same story. hawkr after / mawk / gawk:
 
-| program | hawk | mawk | gawk |
+| program | hawkr | mawk | gawk |
 |---|---:|---:|---:|
 | field sum | 0.07 | 0.05 | 0.07 |
 | regex filter | 0.06 | 0.05 | 0.10 |
@@ -689,7 +691,7 @@ same story. hawk after / mawk / gawk:
 | regex FS + arrays | 0.08 | 0.08 | 0.12 |
 | printf | 0.22 | 0.22 | 0.35 |
 
-What each change did, and the hawk time before it and after it on the
+What each change did, and the hawkr time before it and after it on the
 field that moved (the others are in the commit message):
 
 * **Special variables live in fields, not the hash map** (`FS`, `RS`,
@@ -740,7 +742,7 @@ field that moved (the others are in the commit message):
 ### Shakespeare volume round (December 2026)
 
 The five small benchmarks were already close to mawk. The Shakespeare
-volume test was not: hawk took about 1.65 s on the body. gawk 5.4.1 with
+volume test was not: hawkr took about 1.65 s on the body. gawk 5.4.1 with
 its default matcher took about 0.99 s; gawk 5.3.2, and gawk 5.4.1 with
 `GAWK_GNU_MATCHERS=1`, took about 0.62 s. gawk 5.4's default matcher is
 slower on this regex work than the matcher gawk 5.3 uses. The earlier
@@ -767,20 +769,20 @@ seconds. Absolute times differ on other machines.
 | gawk 5.3.2 | 0.615 | 0.590 |
 | gawk 5.4.1, `GAWK_GNU_MATCHERS=1` | 0.631 | 0.602 |
 | gawk 5.4.1 default | 0.995 | 0.956 |
-| hawk before | 1.656 | 1.563 |
-| hawk after | 0.836 | 0.792 |
+| hawkr before | 1.656 | 1.563 |
+| hawkr after | 0.836 | 0.792 |
 
-hawk after this round is faster than gawk 5.4.1 with the default matcher
+hawkr after this round is faster than gawk 5.4.1 with the default matcher
 and slower than gawk 5.3.2 and than gawk 5.4.1 with the older matchers.
 
 On the same VM the five `tools/bench.py` programs stayed level with the
-previous hawk. Against gawk 5.3.2 hawk is still ahead on gsub (0.09
+previous hawkr. Against gawk 5.3.2 hawkr is still ahead on gsub (0.09
 against 0.21) and on regex FS (0.08 against 0.13), and close on the
 regex filter. Against
 gawk 5.4.1 default those gawk times are higher because of the new matcher
 (regex filter 0.28, gsub 0.34, regex FS 0.29) and should not be read as
 the old gawk column. UTF-8 mode on Shakespeare, measured earlier on this
-VM against gawk 5.4.1 default, was hawk 0.872 s and gawk 1.140 s on the
+VM against gawk 5.4.1 default, was hawkr 0.872 s and gawk 1.140 s on the
 body.
 
 ### What the bytecode engine changed
@@ -796,7 +798,7 @@ The regex filter is 0.058 s against `08ccc6e` at 0.064 s, and `gsub` is
 `tools/vm_fuzz.py` checks the two engines against each other.
 
 The notes below are what the tree-walker round left open. They are kept
-because `HAWK_VM=0` still runs that walker.
+because `HAWKR_VM=0` still runs that walker.
 
 * **Slots for every variable** are now in place. A pass over the tree
   gives each name a number, and `get` and `set` index a `Vec`. That is
@@ -807,7 +809,7 @@ because `HAWK_VM=0` still runs that walker.
   or a small bytecode the main loop switches on: load slot, add, store
   slot, next record. The `match` on `Expr` and the stack check on every
   node go away. Control flow (`next`, `break`, `exit`) is a jump or a
-  status code, which hawk already uses a status code for.
+  status code, which hawkr already uses a status code for.
 * **What it would not speed up.** Printf's digits, the DFA scan in the
   regex filter (already 0.06 against 0.05), and the array update (already
   level with mawk) are the work, not the walk. A compiler does not make
@@ -833,7 +835,7 @@ day it was written into the notes.
 
 * **`FILENAME` when reading standard input** (2026-11-07).
   If no file operand is processed (there are none, or only `var=value`
-  assignments), hawk reads standard input and sets `FILENAME` to `"-"`,
+  assignments), hawkr reads standard input and sets `FILENAME` to `"-"`,
   as POSIX.1-2024 requires: "awk shall set FILENAME to '-' and process
   standard input as if it was given as a file operand". mawk, gawk and
   pyawk do the same. `FILENAME` stays unset in `BEGIN` until input is
@@ -843,7 +845,7 @@ day it was written into the notes.
   (noted 2026-11, during the POSIX challenge work).
   The Austin Group is the body that maintains the POSIX standard.
   Interpretation #1198 (2019) records that POSIX is unclear whether an
-  empty or missing field has a string value. hawk follows the three
+  empty or missing field has a string value. hawkr follows the three
   reference awks and pyawk: a field past `NF`, and an existing empty
   field, is the empty string, not the uninitialized value, so `$5 == 0`
   is a *string* comparison and false. Those cases are *observational*:
@@ -854,6 +856,13 @@ day it was written into the notes.
   expression matches that character only, in both the C locale and
   UTF-8 mode. It does not expand to glibc's class (`e`, `E`, `É`, ...).
   The same rule is in pyawk's "Locales and UTF-8".
+
+* **Rename to hawkr** (2026-12-31). The owner approved renaming the
+  project from hawk to hawkr, because other AWK tools are called hawk.
+  The Cargo package, library crate, binary, error prefix (`hawkr:`),
+  and `HAWKR_*` environment variables use the new name. The old
+  `HAWK_*` names still work as aliases; if both are set, the new name
+  wins. Earlier releases keep the name hawk.
 
 * **Shortest matching follows POSIX.1-2024** (decision of 30 December 2026).
   `*?`, `+?`, `??` and `{m,n}?` are shortest repetitions. A `?` after one
@@ -868,17 +877,17 @@ day it was written into the notes.
   count stays in force. Ordinary patterns stay on the longest-match path.
   In UTF-8 mode, match lengths and the minimized counts are in characters.
   gawk 5.4.1 counts bytes here: `match("aé", /.*.+?/)` gives RLENGTH 1,
-  while the same pattern on the ASCII string `ae` gives 2, and hawk gives 2
+  while the same pattern on the ASCII string `ae` gives 2, and hawkr gives 2
   for `aé`. An empty match still does not separate records when RS is a
   regex. POSIX leaves a multi-character RS unspecified. Without `--posix`,
-  gawk 5.4.1 does treat RS as a regular expression, and hawk agrees with
+  gawk 5.4.1 does treat RS as a regular expression, and hawkr agrees with
   it on the cases checked: `RS = "a*?"` on `abcabc` is one record,
   `RS = "b+?"` on `abcabc` is `a`, `ca`, `c`, `RS = "bc"` on `xabcx` is
   `xa`, `x`, and `RS = "a??"` on `aaa` is one record. With `--posix`,
   gawk 5.4.1 does not compile a multi-character RS as a regular expression:
   `set_RS` in `io.c` builds the RS regex only when `--posix` is off. Under
   `--posix`, `RS = "a*?"` therefore separates on the first character `a`.
-  hawk keeps the same match `match()` uses, and an empty match does not
+  hawkr keeps the same match `match()` uses, and an empty match does not
   separate records. The shared table is `tests/corpus/shortest_match.json`.
   `tools/shortest_fuzz.py` compares random patterns with gawk.
 

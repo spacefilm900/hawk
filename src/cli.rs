@@ -1,9 +1,9 @@
-//! Command line: `hawk [-F fs] [-v var=val]... ('prog' | -f file...) [operand...]`.
+//! Command line: `hawkr [-F fs] [-v var=val]... ('prog' | -f file...) [operand...]`.
 //!
 //! Options come first; the first argument that is not an option is the
 //! program text (unless `-f` gave program files) and everything after it is
 //! an operand (an input file or `var=value`), passed on as ARGV.  Errors are
-//! reported as "hawk: message" with exit status 2, as pyawk does.
+//! reported as "hawkr: message" with exit status 2, as pyawk does.
 //!
 //! Arguments are bytes (`Vec<u8>`), not `String`s: on Unix a file name or
 //! an argument need not be valid UTF-8, and AWK passes them through as-is.
@@ -13,10 +13,10 @@ use std::io::{Read, Write};
 use crate::error::Error;
 use crate::interp::{Config, Interp};
 
-/// The version string printed by `hawk --version`.
+/// The version string printed by `hawkr --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const USAGE: &str = "usage: hawk [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
+const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
 
 /// The stack size of the interpreter thread.  Deeply recursive AWK
 /// functions recurse in the interpreter too; the main thread's default
@@ -48,7 +48,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             break;
         }
         if arg == b"--version" || arg == b"-V" {
-            println!("hawk {VERSION}");
+            println!("hawkr {VERSION}");
             return Err(None);
         }
         if arg == b"-h" || arg == b"--help" {
@@ -144,7 +144,7 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     Ok(Parsed { source, config })
 }
 
-/// Run hawk with `args` (the command line without the program name) and
+/// Run hawkr with `args` (the command line without the program name) and
 /// return the process exit status.
 pub fn main(args: Vec<Vec<u8>>) -> i32 {
     if args.first().map(|a| &a[..]) == Some(b"--dump-ast") {
@@ -154,7 +154,7 @@ pub fn main(args: Vec<Vec<u8>>) -> i32 {
         Ok(p) => p,
         Err(None) => return 0,
         Err(Some(msg)) => {
-            report(&format!("hawk: {msg}\n{USAGE}"));
+            report(&format!("hawkr: {msg}\n{USAGE}"));
             return 2;
         }
     };
@@ -192,7 +192,7 @@ fn on_big_stack<F: FnOnce(usize) -> i32 + Send + 'static>(job: F) -> i32 {
             return match handle.join() {
                 Ok(Some(status)) => status,
                 _ => {
-                    report("hawk: internal error\n");
+                    report("hawkr: internal error\n");
                     2
                 }
             };
@@ -211,7 +211,7 @@ fn run(parsed: Parsed) -> i32 {
     let stack_size = parsed.config.stack_size;
     let result = crate::parser::parse_with_stack(&parsed.source, stack_size).and_then(|program| {
         for warning in &program.warnings {
-            report(&format!("hawk: warning: {warning}\n"));
+            report(&format!("hawkr: warning: {warning}\n"));
         }
         let mut interp = Interp::new(&program, &parsed.config).map_err(|u| match u {
             crate::interp::Unwind::Err(e) => e,
@@ -226,7 +226,7 @@ fn run(parsed: Parsed) -> i32 {
         Err(Error::BrokenPipe) => die_of_sigpipe(),
         Err(e) => {
             let _ = std::io::stdout().flush();
-            report(&format!("hawk: {e}\n"));
+            report(&format!("hawkr: {e}\n"));
             2
         }
     }
@@ -239,7 +239,7 @@ fn report(msg: &str) {
     let _ = std::io::stderr().write_all(msg.as_bytes());
 }
 
-/// The reader of our output has gone away (`hawk ... | head -1`, or
+/// The reader of our output has gone away (`hawkr ... | head -1`, or
 /// `print | "head -1"`).  A C awk is simply killed by the SIGPIPE signal at
 /// that point, silently, and the shell reports status 141; mawk, onetrue-awk,
 /// gawk and pyawk all end that way.  Rust programs ignore SIGPIPE (so a
@@ -269,7 +269,7 @@ fn die_of_sigpipe() -> i32 {
     2
 }
 
-/// Hidden debugging aid: `hawk --dump-ast [-f progfile]... | 'program'`
+/// Hidden debugging aid: `hawkr --dump-ast [-f progfile]... | 'program'`
 /// parses the program and prints the tree in the canonical dump format
 /// (see `ast::dump_program`), which `tools/ast_check.py` compares with
 /// pyawk's parse.  Several `-f` files are joined with newlines, as pyawk does.
@@ -278,7 +278,7 @@ fn dump_ast(args: &[Vec<u8>]) -> i32 {
         Ok(p) => p,
         Err(None) => return 0,
         Err(Some(msg)) => {
-            report(&format!("hawk: {msg}\n"));
+            report(&format!("hawkr: {msg}\n"));
             return 2;
         }
     };
@@ -290,7 +290,7 @@ fn dump_ast(args: &[Vec<u8>]) -> i32 {
                 0
             }
             Err(e) => {
-                report(&format!("hawk: {e}\n"));
+                report(&format!("hawkr: {e}\n"));
                 2
             }
         }

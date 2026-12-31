@@ -3,7 +3,7 @@
 
 usage: tools/gen_unicode_tables.py [--gawk PATH] [--check] [--pyawk DIR]
 
-hawk's UTF-8 mode takes its character classes (`[[:alpha:]]` and the rest)
+hawkr's UTF-8 mode takes its character classes (`[[:alpha:]]` and the rest)
 and toupper/tolower from gawk, as pyawk v1.1 does: gawk in turn takes them
 from the C library's C.UTF-8 locale.  Rather than guess with another
 Unicode library, we ask gawk about every code point and store its answers.
@@ -17,7 +17,8 @@ result is a Rust module of sorted range tables.
 --pyawk DIR also checks the tables are the same as pyawk v1.1's
 (DIR/pyawk/unicode_tables.py), which came from GNU Awk 5.4.1.
 
-The gawk used is --gawk, else $HAWK_REF_GAWK, else "gawk" on PATH.
+The gawk used is --gawk, else $HAWKR_REF_GAWK, else $HAWK_REF_GAWK, else
+"gawk" on PATH. If both environment variables are set, HAWKR_REF_GAWK wins.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import corpus  # noqa: E402  (needs the sys.path line above)
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "src" / "unicode_tables.rs"
@@ -166,8 +170,10 @@ def same_as_pyawk(members, upper, lower, pyawk_dir):
 
 
 def default_gawk():
-    if os.environ.get("HAWK_REF_GAWK"):
-        return os.environ["HAWK_REF_GAWK"]
+    # The new name wins when it is set; the old HAWK_REF_GAWK name is an alias.
+    chosen = corpus.env_hawkr("HAWKR_REF_GAWK", "HAWK_REF_GAWK")
+    if chosen:
+        return chosen
     return "gawk"
 
 

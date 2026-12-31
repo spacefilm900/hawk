@@ -8,8 +8,8 @@ They are licensed under the **GNU General Public License version 3 or
 later**. See [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt) in this directory
 for the full licence text.
 
-These files are **test data only**. They are not part of the hawk
-interpreter. The hawk interpreter itself remains under the MIT licence
+These files are **test data only**. They are not part of the hawkr
+interpreter. The hawkr interpreter itself remains under the MIT licence
 (see the repository root [LICENSE](../../../LICENSE)).
 
 ## What is from gawk, and what is ours
@@ -23,7 +23,7 @@ From gawk 5.4.1 `test/` (GPL v3 or later):
   written by the importer to match gawk's Makefile rule)
 
 Produced by pyawk's importer (`scripts/import_gawk.py`) when this
-corpus was copied into hawk, and **not** part of the gawk
+corpus was copied into hawkr, and **not** part of the gawk
 distribution:
 
 - `*.operands`, `*.args` — how the harness invokes each case

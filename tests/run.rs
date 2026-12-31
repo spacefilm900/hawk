@@ -1,23 +1,23 @@
-//! End-to-end tests: run the real `hawk` binary and check what it prints.
+//! End-to-end tests: run the real `hawkr` binary and check what it prints.
 //!
 //! Cargo builds the binary before running files in `tests/` and tells us
-//! where it is through the `CARGO_BIN_EXE_hawk` environment variable.
+//! where it is through the `CARGO_BIN_EXE_hawkr` environment variable.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// Run hawk with `args`, feeding `input` on stdin.
+/// Run hawkr with `args`, feeding `input` on stdin.
 /// Returns (stdout, stderr, exit status).
-fn hawk(args: &[&str], input: &str) -> (String, String, i32) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+fn hawkr(args: &[&str], input: &str) -> (String, String, i32) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
-    // Write stdin then close it (dropping the handle) so hawk sees EOF.
+        .expect("hawkr runs");
+    // Write stdin then close it (dropping the handle) so hawkr sees EOF.
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.as_bytes()).unwrap();
     drop(stdin);
@@ -31,7 +31,7 @@ fn hawk(args: &[&str], input: &str) -> (String, String, i32) {
 
 /// Just the standard output, asserting success.
 fn out(args: &[&str], input: &str) -> String {
-    let (o, e, rc) = hawk(args, input);
+    let (o, e, rc) = hawkr(args, input);
     assert_eq!((rc, e.as_str()), (0, ""), "args {args:?}");
     o
 }
@@ -105,10 +105,10 @@ fn untyped_scalar_and_array_rules_survive_across_spellings() {
         out(&["BEGIN { print length(u), (\"x\" in u), length(u) }"], ""),
         "0 0 0\n"
     );
-    let (_, e, rc) = hawk(&["BEGIN { x = 1; print x[1] }"], "");
+    let (_, e, rc) = hawkr(&["BEGIN { x = 1; print x[1] }"], "");
     assert_eq!(rc, 2);
     assert!(e.contains("can't use scalar x as array"), "{e}");
-    let (_, e, rc) = hawk(&["BEGIN { a[1] = 1; print a }"], "");
+    let (_, e, rc) = hawkr(&["BEGIN { a[1] = 1; print a }"], "");
     assert_eq!(rc, 2);
     assert!(e.contains("can't use array a in scalar context"), "{e}");
     // The action and END spell `s` separately; both must see the same slot.
@@ -138,7 +138,7 @@ fn command_line_assignments_and_specials_stay_visible() {
     assert_eq!(out(&["BEGIN { print NR, NF, FS == \" \" }"], ""), "0 0 1\n");
     // Set the variable in the child so a value in the developer's shell
     // cannot change the expected output.
-    let output = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let output = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
         .env("HAWK_SLOT_TEST", "slot-ok")
         .args(["{ print FILENAME, ENVIRON[\"HAWK_SLOT_TEST\"] }"])
@@ -146,7 +146,7 @@ fn command_line_assignments_and_specials_stay_visible() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     let mut output = output;
     output.stdin.take().unwrap().write_all(b"x\n").unwrap();
     let output = output.wait_with_output().unwrap();
@@ -160,8 +160,8 @@ fn argc_assignment_operand_limits_the_files_that_are_read() {
     // operands after it are not read. The old one-name cache could keep
     // the original ARGC and open those files anyway.
     let dir = std::env::temp_dir();
-    let a = dir.join("hawk_argc_a.txt");
-    let b = dir.join("hawk_argc_b.txt");
+    let a = dir.join("hawkr_argc_a.txt");
+    let b = dir.join("hawkr_argc_b.txt");
     std::fs::write(&a, "a\n").unwrap();
     std::fs::write(&b, "b\n").unwrap();
     let prog = "{ print }";
@@ -292,7 +292,7 @@ fn assignments_from_the_command_line() {
 
 #[test]
 fn program_files_and_double_dash() {
-    let dir = std::env::temp_dir().join(format!("hawk-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hawkr-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a.awk");
     let b = dir.join("b.awk");
@@ -308,10 +308,10 @@ fn program_files_and_double_dash() {
 fn control_flow_and_exit() {
     let prog = "{ if ($1 == \"stop\") exit 3; if ($1 == \"skip\") next; print }
                 END { print \"end\" }";
-    let (o, _, rc) = hawk(&[prog], "a\nskip\nb\nstop\nc\n");
+    let (o, _, rc) = hawkr(&[prog], "a\nskip\nb\nstop\nc\n");
     assert_eq!((o.as_str(), rc), ("a\nb\nend\n", 3));
     // exit inside END stops at once; a bare exit keeps the earlier status.
-    let (o, _, rc) = hawk(
+    let (o, _, rc) = hawkr(
         &["BEGIN { exit 4 } END { print \"x\"; exit; print \"y\" }"],
         "",
     );
@@ -335,11 +335,11 @@ fn functions_and_arrays() {
 fn deep_recursion_is_an_error_not_a_crash() {
     let ok = "function r(n) { return n == 0 ? 0 : 1 + r(n - 1) } BEGIN { print r(10000) }";
     assert_eq!(out(&[ok], ""), "10000\n");
-    let (_, e, rc) = hawk(&["function r(n) { return r(n + 1) } BEGIN { r(1) }"], "");
+    let (_, e, rc) = hawkr(&["function r(n) { return r(n + 1) } BEGIN { r(1) }"], "");
     assert_eq!(
         (e.as_str(), rc),
         (
-            "hawk: function call nesting too deep (runaway recursion?)\n",
+            "hawkr: function call nesting too deep (runaway recursion?)\n",
             2
         )
     );
@@ -347,16 +347,16 @@ fn deep_recursion_is_an_error_not_a_crash() {
 
 #[test]
 fn runtime_errors_exit_2_after_flushing_output() {
-    let (o, e, rc) = hawk(&["BEGIN { print \"before\"; x = 1 / 0 }"], "");
+    let (o, e, rc) = hawkr(&["BEGIN { print \"before\"; x = 1 / 0 }"], "");
     assert_eq!(
         (o.as_str(), e.as_str(), rc),
-        ("before\n", "hawk: division by zero\n", 2)
+        ("before\n", "hawkr: division by zero\n", 2)
     );
-    let (_, e, rc) = hawk(&["{ print }", "/no/such/file"], "");
+    let (_, e, rc) = hawkr(&["{ print }", "/no/such/file"], "");
     assert_eq!(
         (e.as_str(), rc),
         (
-            "hawk: cannot open /no/such/file (No such file or directory)\n",
+            "hawkr: cannot open /no/such/file (No such file or directory)\n",
             2
         )
     );
@@ -364,15 +364,15 @@ fn runtime_errors_exit_2_after_flushing_output() {
 
 #[test]
 fn usage_errors() {
-    let usage = "usage: hawk [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
-    let (_, e, rc) = hawk(&[], "");
-    assert_eq!((e, rc), (format!("hawk: no program given\n{usage}"), 2));
-    let (_, e, rc) = hawk(&["-q", "BEGIN{}"], "");
-    assert_eq!((e, rc), (format!("hawk: unknown option -q\n{usage}"), 2));
-    let (_, e, rc) = hawk(&["-v", "1x=2", "BEGIN{}"], "");
+    let usage = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
+    let (_, e, rc) = hawkr(&[], "");
+    assert_eq!((e, rc), (format!("hawkr: no program given\n{usage}"), 2));
+    let (_, e, rc) = hawkr(&["-q", "BEGIN{}"], "");
+    assert_eq!((e, rc), (format!("hawkr: unknown option -q\n{usage}"), 2));
+    let (_, e, rc) = hawkr(&["-v", "1x=2", "BEGIN{}"], "");
     assert_eq!(
         (e, rc),
-        (format!("hawk: improper assignment: -v 1x=2\n{usage}"), 2)
+        (format!("hawkr: improper assignment: -v 1x=2\n{usage}"), 2)
     );
 }
 
@@ -397,7 +397,7 @@ fn bare_printf_prints_nothing() {
 
 #[test]
 fn rand_matches_pyawk() {
-    // pyawk uses Python's random.Random(0), so does hawk.
+    // pyawk uses Python's random.Random(0), so does hawkr.
     assert_eq!(
         out(
             &["BEGIN { print rand(); srand(1); print rand(), srand() }"],
@@ -531,7 +531,7 @@ fn regex_split_fs_and_rs() {
 
 #[test]
 fn bad_regex_is_a_runtime_error() {
-    let (o, e, rc) = hawk(&[r#"{ print "x" ~ "a{2,1}" }"#], "\n");
+    let (o, e, rc) = hawkr(&[r#"{ print "x" ~ "a{2,1}" }"#], "\n");
     assert_eq!((o.as_str(), rc), ("", 2));
     assert!(
         e.contains("bad regular expression /a{2,1}/: interval {n,m} with m < n"),
@@ -542,15 +542,15 @@ fn bad_regex_is_a_runtime_error() {
 #[test]
 fn failed_writes_to_files_are_reported() {
     // /dev/full accepts the open but fails every write (Linux).  The output
-    // is small, so it sits in hawk's buffer until the file is closed; the
+    // is small, so it sits in hawkr's buffer until the file is closed; the
     // failure must still be reported, as gawk, mawk and onetrue-awk do.
     if !std::path::Path::new("/dev/full").exists() {
         return;
     }
-    let msg = "hawk: write error on /dev/full (No space left on device)\n";
-    let (_, e, rc) = hawk(&["BEGIN { print \"x\" > \"/dev/full\" }"], "");
+    let msg = "hawkr: write error on /dev/full (No space left on device)\n";
+    let (_, e, rc) = hawkr(&["BEGIN { print \"x\" > \"/dev/full\" }"], "");
     assert_eq!((e.as_str(), rc), (msg, 2));
-    let (o, e, rc) = hawk(
+    let (o, e, rc) = hawkr(
         &["BEGIN { print \"x\" > \"/dev/full\"; close(\"/dev/full\"); print \"after\" }"],
         "",
     );
@@ -560,10 +560,10 @@ fn failed_writes_to_files_are_reported() {
 #[test]
 fn runs_when_the_big_stack_cannot_be_reserved() {
     // Under a small address-space limit the 1 GiB interpreter stack cannot
-    // be reserved; hawk must fall back to a smaller one, not give up.
+    // be reserved; hawkr must fall back to a smaller one, not give up.
     let script = format!(
         "ulimit -v 600000 && exec '{}' 'BEGIN {{ print 1 }}'",
-        env!("CARGO_BIN_EXE_hawk")
+        env!("CARGO_BIN_EXE_hawkr")
     );
     let out = Command::new("sh").args(["-c", &script]).output().unwrap();
     let (o, e) = (
@@ -581,7 +581,7 @@ fn version_is_1_2_1() {
     // `--version` prints the version from Cargo.toml; v1.1 added the pyawk
     // v1.1 features, v1.2 was the performance round, and v1.2.1 is the
     // FILENAME "-" (standard input) fix plus GitHub Actions CI.
-    assert_eq!(out(&["--version"], ""), "hawk 1.2.1\n");
+    assert_eq!(out(&["--version"], ""), "hawkr 1.2.1\n");
 }
 
 #[test]
@@ -593,13 +593,13 @@ fn next_inside_a_function() {
     let prog = "function skip() { if ($1 == \"b\") next; return 1 } skip() { print }";
     assert_eq!(out(&[prog], "a\nb\nc\n"), "a\nc\n");
     // Called from BEGIN or END there is no record to skip: a fatal error.
-    let (o, e, code) = hawk(
+    let (o, e, code) = hawkr(
         &["function f() { next } BEGIN { print 1; f(); print 2 }"],
         "",
     );
     assert_eq!((o.as_str(), code), ("1\n", 2));
     assert!(e.contains("next called from a function in BEGIN"), "{e}");
-    let (_, e, code) = hawk(&["function f() { next } END { f() }"], "x\n");
+    let (_, e, code) = hawkr(&["function f() { next } END { f() }"], "x\n");
     assert_eq!(code, 2);
     assert!(e.contains("next called from a function in END"), "{e}");
 }
@@ -632,17 +632,17 @@ fn deep_nesting_is_an_error() {
         "(".repeat(200_000),
         ")".repeat(200_000)
     );
-    let path = std::env::temp_dir().join(format!("hawk-deep-{}.awk", std::process::id()));
+    let path = std::env::temp_dir().join(format!("hawkr-deep-{}.awk", std::process::id()));
     std::fs::write(&path, deep).unwrap();
-    let (o, e, rc) = hawk(&["-f", path.to_str().unwrap()], "");
+    let (o, e, rc) = hawkr(&["-f", path.to_str().unwrap()], "");
     std::fs::remove_file(&path).unwrap();
     assert_eq!((o.as_str(), rc), ("", 2));
-    assert_eq!(e, "hawk: program is nested too deeply\n");
+    assert_eq!(e, "hawkr: program is nested too deeply\n");
 }
 
 #[test]
 fn nextfile_skips_the_rest_of_the_file() {
-    let dir = std::env::temp_dir().join(format!("hawk-nextfile-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hawkr-nextfile-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a");
     let b = dir.join("b");
@@ -680,7 +680,7 @@ fn environ_values_are_strnums_but_hex_is_a_string() {
         print ENVIRON["ESC"]
         ENVIRON["SP"] = "changed"; system("echo \"[$SP]\"")
     }"#;
-    let out = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let out = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg(prog)
         .env("SP", " 42 ")
@@ -763,9 +763,9 @@ fn multi_subscript_read_joins_with_subsep() {
 /// file, exit 2 (pyawk, mawk, gawk; onetrue skips it).
 #[test]
 fn a_directory_operand_is_an_error() {
-    let (o, e, rc) = hawk(&["{ print }", "/"], "");
+    let (o, e, rc) = hawkr(&["{ print }", "/"], "");
     assert_eq!(
         (o.as_str(), e.as_str(), rc),
-        ("", "hawk: cannot open / (Is a directory)\n", 2)
+        ("", "hawkr: cannot open / (Is a directory)\n", 2)
     );
 }

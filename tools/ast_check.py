@@ -1,13 +1,13 @@
-"""Compare hawk's parser with pyawk v1.1's on every corpus program.
+"""Compare hawkr's parser with pyawk v1.1's on every corpus program.
 
-For each ``*.awk`` file in tests/corpus, run ``hawk --dump-ast -f FILE`` and
+For each ``*.awk`` file in tests/corpus, run ``hawkr --dump-ast -f FILE`` and
 pyawk v1.1's parser (through tools/ast_dump.py) and compare:
 
 * both parse and the trees are identical: ``same``;
 * both reject the program: ``both-reject`` (the message is compared too,
   and a different message is listed but not counted as a failure);
-* a program listed in ``DELIBERATE`` (hawk differs from pyawk v1.1 on
-  purpose, see DESIGN.md) must be accepted by hawk and rejected by pyawk:
+* a program listed in ``DELIBERATE`` (hawkr differs from pyawk v1.1 on
+  purpose, see DESIGN.md) must be accepted by hawkr and rejected by pyawk:
   ``deliberate``;
 * anything else is a mismatch, printed and counted; exit status 1.
 
@@ -28,19 +28,19 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from corpus import CORPUS, DEFAULT_HAWK, REPO
+from corpus import CORPUS, DEFAULT_HAWKR, REPO
 
 
-# The pyawk release whose parser hawk is compared with.
+# The pyawk release whose parser hawkr is compared with.
 PYAWK_TAG = "v1.1"
 
-# Programs where hawk's parse differs from pyawk v1.1 on purpose (hawk
+# Programs where hawkr's parse differs from pyawk v1.1 on purpose (hawkr
 # accepts, pyawk rejects).  Each entry names its DESIGN.md section.
 DELIBERATE: set[str] = set()
 # (pyawk v1.0 rejected "cmd | getline x + 1" in gawk/getline.awk; v1.1
-# parses it the way hawk does, so that entry is gone.)
+# parses it the way hawkr does, so that entry is gone.)
 
-# Programs that pyawk v1.1 parses differently because hawk has not caught
+# Programs that pyawk v1.1 parses differently because hawkr has not caught
 # up yet (the v1.1 port in progress on branch ``enhancements``).  They are
 # listed, not counted as failures; each stage empties its part.
 PENDING: set[str] = set()  # empty: stages 1 and 2 are done
@@ -58,11 +58,11 @@ def extract_pyawk(repo: Path, dest: Path) -> None:
         t.extractall(dest, filter="data")
 
 
-def hawk_dump(hawk: Path, prog: Path) -> str:
-    r = subprocess.run([str(hawk), "--dump-ast", "-f", str(prog)], capture_output=True)
+def hawkr_dump(hawkr: Path, prog: Path) -> str:
+    r = subprocess.run([str(hawkr), "--dump-ast", "-f", str(prog)], capture_output=True)
     if r.returncode == 0:
         return r.stdout.decode("ascii").rstrip("\n")
-    msg = r.stderr.decode("utf-8", "replace").strip().removeprefix("hawk: ")
+    msg = r.stderr.decode("utf-8", "replace").strip().removeprefix("hawkr: ")
     return f"ERROR: {msg}"
 
 
@@ -78,7 +78,7 @@ def pyawk_dump(pyawk_dir: Path, prog: Path) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--pyawk-repo", type=Path, default=REPO.parent / "pyawk")
-    ap.add_argument("--hawk", type=Path, default=DEFAULT_HAWK)
+    ap.add_argument("--hawkr", type=Path, default=DEFAULT_HAWKR)
     ap.add_argument("-v", "--verbose", action="store_true", help="list message differences too")
     args = ap.parse_args()
 
@@ -88,7 +88,7 @@ def main() -> int:
         extract_pyawk(args.pyawk_repo, pyawk_dir)
 
         def compare(prog: Path) -> tuple[Path, str, str]:
-            return prog, hawk_dump(args.hawk, prog), pyawk_dump(pyawk_dir, prog)
+            return prog, hawkr_dump(args.hawkr, prog), pyawk_dump(pyawk_dir, prog)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(compare, programs))
@@ -108,14 +108,14 @@ def main() -> int:
             both_reject += 1
             msg_diff += 1
             if args.verbose:
-                print(f"message differs: {name}\n  hawk:  {h}\n  pyawk: {p}")
+                print(f"message differs: {name}\n  hawkr:  {h}\n  pyawk: {p}")
         elif str(name) in PENDING:
             pending += 1
             if args.verbose:
                 print(f"pending: {name}")
         else:
             mismatches.append(name)
-            print(f"MISMATCH {name}\n  hawk:  {h[:400]}\n  pyawk: {p[:400]}")
+            print(f"MISMATCH {name}\n  hawkr:  {h[:400]}\n  pyawk: {p[:400]}")
     print(
         f"{len(results)} programs: {same} same tree, {both_reject} rejected by both "
         f"({msg_diff} with a different message), {deliberate} deliberate differences, "

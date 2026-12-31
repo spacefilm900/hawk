@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A rough speed comparison of hawk against other awks.
+"""A rough speed comparison of hawkr against other awks.
 
 usage: tools/bench.py [--lines N] [--runs N] [--locale LOCALE] AWK...
 

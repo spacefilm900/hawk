@@ -4,6 +4,7 @@
 Run with `python3 tools/test_tools.py`.
 """
 
+import os
 import shutil
 import sys
 import tempfile
@@ -18,7 +19,7 @@ class ExtraEnv(unittest.TestCase):
     """`Case.extra_env` reads `<name>.environ`: one NAME=value per line."""
 
     def case_with(self, text: str) -> corpus.Case:
-        directory = Path(tempfile.mkdtemp(prefix="hawk-test-tools-"))
+        directory = Path(tempfile.mkdtemp(prefix="hawkr-test-tools-"))
         self.addCleanup(shutil.rmtree, directory)
         (directory / "x.environ").write_text(text, encoding="utf-8")
         return corpus.Case("golden", "x", directory)
@@ -35,6 +36,34 @@ class ExtraEnv(unittest.TestCase):
     def test_empty_name_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "=v"):
             self.case_with("=v\n").extra_env()
+
+
+class HawkrEnvAlias(unittest.TestCase):
+    """HAWKR_* wins when set; the old HAWK_* name is still read."""
+
+    def setUp(self):
+        self._saved = {
+            key: os.environ.get(key)
+            for key in ("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS")
+        }
+        for key in self._saved:
+            os.environ.pop(key, None)
+
+    def tearDown(self):
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_new_name_wins_when_both_are_set(self):
+        os.environ["HAWKR_VOLUME_TESTS"] = "/new"
+        os.environ["HAWK_VOLUME_TESTS"] = "/old"
+        self.assertEqual(corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"), "/new")
+
+    def test_old_name_is_used_when_new_name_is_unset(self):
+        os.environ["HAWK_VOLUME_TESTS"] = "/old"
+        self.assertEqual(corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"), "/old")
 
 
 if __name__ == "__main__":

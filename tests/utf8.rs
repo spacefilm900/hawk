@@ -5,17 +5,17 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-/// Run `hawk prog` with LC_ALL set to `locale`, feeding `input`; returns
+/// Run `hawkr prog` with LC_ALL set to `locale`, feeding `input`; returns
 /// stdout as bytes (stderr is shown if the run fails).
 fn run_in(locale: &str, prog: &str, input: &[u8]) -> Vec<u8> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", locale)
         .arg(prog)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     child.stdin.take().unwrap().write_all(input).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(
@@ -52,7 +52,7 @@ fn the_locale_variables_choose_the_mode() {
     assert_eq!(run_in("en_GB.utf8", prog, "é\n".as_bytes()), b"1\n");
     assert_eq!(run_in("C", prog, "é\n".as_bytes()), b"2\n");
     // LC_ALL empty: LC_CTYPE, then LANG decide.
-    let o = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let o = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "")
         .env("LC_CTYPE", "")
         .env("LANG", "C.UTF-8")
@@ -172,14 +172,14 @@ fn raw_regex_rs_is_linear_in_the_input() {
                 .chain([0xff, b'\n'])
         })
         .collect();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C.UTF-8")
         .arg(r#"BEGIN { RS = "\377\n" } END { print NR, $0 }"#)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
-    // Feed the input from another thread, so a slow hawk cannot block us.
+        .expect("hawkr runs");
+    // Feed the input from another thread, so a slow hawkr cannot block us.
     let mut stdin = child.stdin.take().unwrap();
     let feeder = std::thread::spawn(move || {
         let _ = stdin.write_all(&input);

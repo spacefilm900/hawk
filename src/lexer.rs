@@ -13,7 +13,7 @@
 /// Used for string literals and also for `-v` assignments, operand
 /// assignments and `-F`.  An undefined escape such as `\q` or `\&` loses its
 /// backslash (`"\q"` is `q`), which is what onetrue-awk and gawk do (mawk
-/// keeps it).  pyawk follows the majority, and so does hawk; see
+/// keeps it).  pyawk follows the majority, and so does hawkr; see
 /// docs/pyawk-v1.0-DESIGN.md, "Undefined escapes in strings".  A lone
 /// backslash at the very end is kept.
 ///
@@ -197,7 +197,7 @@ impl Builtin {
 /// or `Tok::Str(bytes)`.  The parser `match`es on these.
 ///
 /// Keywords and operators each get their own variant.  `func` is not a
-/// keyword: like `gawk --posix` and mawk, hawk treats it as an ordinary name.
+/// keyword: like `gawk --posix` and mawk, hawkr treats it as an ordinary name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     // ---- values and names

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live differential and stress checks of hawk against reference awks.
+"""Live differential and stress checks of hawkr against reference awks.
 
 usage: tools/differential.py [--awk CMD] [--ref NAME=CMD ...] [--only SECTION ...]
                              [--scale N] [--jobs N] [--summary FILE]
@@ -23,20 +23,20 @@ Sections:
   many output files with close(), paragraph mode, recursion, NR/FNR over
   several files, and very long records. Every program uses only POSIX
   behaviour. If at least two references produce the same output and exit
-  status, hawk must match it, or the section fails. A program where the
+  status, hawkr must match it, or the section fails. A program where the
   references disagree is reported, not gated.
 * ``regex`` (report only). The probe from tools/regex_check.py is run live
   on every pattern of tests/corpus/regex_differential*.json. The report
-  counts lines where hawk differs from the unanimous live references, and
+  counts lines where hawkr differs from the unanimous live references, and
   lines where the live references differ from the recorded majority, which
   is drift between reference versions. tools/regex_check.py remains the
   gate for the recorded answers.
 * ``golden`` (report only). Each golden corpus case runs under every
-  reference, and the report lists where hawk differs from all references
+  reference, and the report lists where hawkr differs from all references
   that agree. The golden .out files, which tools/run_corpus.py gates,
   remain the specification.
 
-Exit status: 1 if a ``stress`` program fails its gate, 2 if hawk or every
+Exit status: 1 if a ``stress`` program fails its gate, 2 if hawkr or every
 reference is missing, otherwise 0. Only the Python standard library is
 used.
 """
@@ -208,14 +208,14 @@ def run_awk(argv: list[str], prog: str, opts: list[str], operands: list[str], cw
         return b"<timeout>", None, time.monotonic() - t
 
 
-def section_stress(hawk: list[str], refs: dict[str, list[str]], scale: int, report: list[str]) -> int:
+def section_stress(hawkr: list[str], refs: dict[str, list[str]], scale: int, report: list[str]) -> int:
     failures = 0
-    with tempfile.TemporaryDirectory(prefix="hawk-stress-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hawkr-stress-") as tmp:
         root = Path(tmp) / "data"
         root.mkdir()
         gen_data(root, scale)
         report.append("## stress (gate)\n")
-        report.append("| program | references agreeing | hawk | hawk s | " + " | ".join(f"{n} s" for n in refs) + " |")
+        report.append("| program | references agreeing | hawkr | hawkr s | " + " | ".join(f"{n} s" for n in refs) + " |")
         report.append("|---|---|---|---:|" + "---:|" * len(refs))
         for name, prog, operands, opts in STRESS:
             results = {}
@@ -225,11 +225,11 @@ def section_stress(hawk: list[str], refs: dict[str, list[str]], scale: int, repo
                     shutil.rmtree(work)
                 shutil.copytree(root, work)
                 results[rname] = run_awk(argv, prog, opts, operands, work, 300)
-            work = Path(tmp) / "w-hawk"
+            work = Path(tmp) / "w-hawkr"
             if work.exists():
                 shutil.rmtree(work)
             shutil.copytree(root, work)
-            h_out, h_rc, h_t = run_awk(hawk, prog, opts, operands, work, 300)
+            h_out, h_rc, h_t = run_awk(hawkr, prog, opts, operands, work, 300)
             votes = Counter((out, rc) for out, rc, _ in results.values() if rc is not None)
             top = votes.most_common(1)
             agree = [r for r, (o, c, _) in results.items() if top and (o, c) == top[0][0]]
@@ -238,7 +238,7 @@ def section_stress(hawk: list[str], refs: dict[str, list[str]], scale: int, repo
                 verdict = "PASS" if ok else "FAIL"
                 if not ok:
                     failures += 1
-                    print(f"stress FAIL {name}: hawk differs from {', '.join(agree)}", file=sys.stderr)
+                    print(f"stress FAIL {name}: hawkr differs from {', '.join(agree)}", file=sys.stderr)
                     _show_diff(top[0][0][0], h_out)
             else:
                 verdict = "no majority (not gated)"
@@ -253,13 +253,13 @@ def _show_diff(want: bytes, got: bytes) -> None:
     import difflib
     a = want.decode("utf-8", "replace").splitlines()
     b = got.decode("utf-8", "replace").splitlines()
-    for line in list(difflib.unified_diff(a, b, "references", "hawk", lineterm="", n=1))[:30]:
+    for line in list(difflib.unified_diff(a, b, "references", "hawkr", lineterm="", n=1))[:30]:
         print("    " + line, file=sys.stderr)
 
 
 # --- regex --------------------------------------------------------------------
 
-def section_regex(hawk: list[str], refs: dict[str, list[str]], jobs: int, report: list[str]) -> None:
+def section_regex(hawkr: list[str], refs: dict[str, list[str]], jobs: int, report: list[str]) -> None:
     records = (json.loads(regex_check.RECORD.read_text(encoding="utf-8"))["records"]
                + json.loads(regex_check.RECORD_UTF8.read_text(encoding="utf-8"))["records"])
     voters_c = [r for r in ("mawk", "onetrue", "gawk --posix") if r in refs]
@@ -268,10 +268,10 @@ def section_regex(hawk: list[str], refs: dict[str, list[str]], jobs: int, report
     def one(rec):
         voters = voters_u if regex_check.table_of(rec) == "utf8" else voters_c
         outs = {v: regex_check.run_probe(refs[v], rec) for v in voters}
-        h = regex_check.run_probe(hawk, rec)
+        h = regex_check.run_probe(hawkr, rec)
         return rec, voters, outs, h
 
-    hawk_vs_unanimous = drift = lines = 0
+    hawkr_vs_unanimous = drift = lines = 0
     examples: list[str] = []
     with ThreadPoolExecutor(jobs) as pool:
         for rec, voters, outs, h in pool.map(one, records):
@@ -282,25 +282,25 @@ def section_regex(hawk: list[str], refs: dict[str, list[str]], jobs: int, report
                     live = answers.pop()
                     hv = h[i] if i < len(h) else None
                     if hv != live:
-                        hawk_vs_unanimous += 1
+                        hawkr_vs_unanimous += 1
                         if len(examples) < 15:
-                            examples.append(f"/{rec['pattern']}/ on {inp!r}: refs {live!r}, hawk {hv!r}")
+                            examples.append(f"/{rec['pattern']}/ on {inp!r}: refs {live!r}, hawkr {hv!r}")
                     if rec["expected"][i] is not None and live != rec["expected"][i]:
                         drift += 1
     report.append("## regex (report only)\n")
     report.append(f"- voters: C table {', '.join(voters_c) or 'none'}; UTF-8 table {', '.join(voters_u) or 'none'}")
     report.append(f"- probe lines: {lines}")
-    report.append(f"- hawk differs from unanimous live references: {hawk_vs_unanimous}")
+    report.append(f"- hawkr differs from unanimous live references: {hawkr_vs_unanimous}")
     report.append(f"- live references differ from the recorded majority (reference-version drift): {drift}")
     if examples:
         report.append("\n```\n" + "\n".join(examples) + "\n```")
     report.append("")
-    print(f"regex: {lines} lines; hawk vs unanimous refs: {hawk_vs_unanimous}; reference drift: {drift}")
+    print(f"regex: {lines} lines; hawkr vs unanimous refs: {hawkr_vs_unanimous}; reference drift: {drift}")
 
 
 # --- golden -------------------------------------------------------------------
 
-def section_golden(hawk: list[str], refs: dict[str, list[str]], jobs: int, report: list[str]) -> None:
+def section_golden(hawkr: list[str], refs: dict[str, list[str]], jobs: int, report: list[str]) -> None:
     cases = [c for c in corpus.discover(corpus.CATEGORIES) if c.status != "skip"]
 
     def norm(case, out):
@@ -308,7 +308,7 @@ def section_golden(hawk: list[str], refs: dict[str, list[str]], jobs: int, repor
 
     def one(case):
         res = {}
-        for name, argv in {"hawk": hawk, **refs}.items():
+        for name, argv in {"hawkr": hawkr, **refs}.items():
             try:
                 p = corpus.run_case(case, argv, timeout=30)
                 res[name] = (norm(case, p.stdout), p.returncode)
@@ -325,19 +325,19 @@ def section_golden(hawk: list[str], refs: dict[str, list[str]], jobs: int, repor
     with ThreadPoolExecutor(jobs) as pool:
         for case, res in pool.map(one, cases):
             ref_answers = {res[r] for r in voters}
-            if len(voters) >= 2 and len(ref_answers) == 1 and res["hawk"] not in ref_answers:
+            if len(voters) >= 2 and len(ref_answers) == 1 and res["hawkr"] not in ref_answers:
                 differs.append(case.id)
     report.append("## golden corpus (report only)\n")
     report.append(f"- cases run: {len(cases)}; voters: {', '.join(voters)}")
-    report.append(f"- hawk differs from all references, which agree with each other: {len(differs)}"
+    report.append(f"- hawkr differs from all references, which agree with each other: {len(differs)}"
                   + (f" ({', '.join(differs[:40])})" if differs else ""))
     report.append("- The golden .out files are the specification; see tools/run_corpus.py.\n")
-    print(f"golden: {len(cases)} cases; hawk vs unanimous refs: {len(differs)} {differs[:20]}")
+    print(f"golden: {len(cases)} cases; hawkr vs unanimous refs: {len(differs)} {differs[:20]}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWK))
+    ap.add_argument("--awk", default=str(corpus.DEFAULT_HAWKR))
     ap.add_argument("--ref", action="append", default=[], metavar="NAME=CMD")
     ap.add_argument("--only", nargs="*", choices=["stress", "regex", "golden"])
     ap.add_argument("--scale", type=int, default=1, help="multiply stress input sizes")
@@ -345,27 +345,27 @@ def main() -> int:
     ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"),
                     help="append a Markdown report here (default: $GITHUB_STEP_SUMMARY)")
     opts = ap.parse_args()
-    hawk = shlex.split(opts.awk)
-    if "/" in hawk[0]:
-        if not Path(hawk[0]).exists():
-            print(f"differential: {hawk[0]} not found (run `cargo build --release` first)", file=sys.stderr)
+    hawkr = shlex.split(opts.awk)
+    if "/" in hawkr[0]:
+        if not Path(hawkr[0]).exists():
+            print(f"differential: {hawkr[0]} not found (run `cargo build --release` first)", file=sys.stderr)
             return 2
-        hawk[0] = str(Path(hawk[0]).resolve())
+        hawkr[0] = str(Path(hawkr[0]).resolve())
     refs = find_refs(opts.ref)
     if not refs:
         print("differential: no reference awk found", file=sys.stderr)
         return 2
     print("references: " + "; ".join(f"{n} = {' '.join(a)}" for n, a in refs.items()))
-    report = ["# hawk differential and stress check\n",
+    report = ["# hawkr differential and stress check\n",
               "References: " + ", ".join(f"`{n}` (`{' '.join(a)}`)" for n, a in refs.items()) + "\n"]
     sections = opts.only or ["stress", "regex", "golden"]
     failures = 0
     if "stress" in sections:
-        failures += section_stress(hawk, refs, opts.scale, report)
+        failures += section_stress(hawkr, refs, opts.scale, report)
     if "regex" in sections:
-        section_regex(hawk, refs, opts.jobs, report)
+        section_regex(hawkr, refs, opts.jobs, report)
     if "golden" in sections:
-        section_golden(hawk, refs, opts.jobs, report)
+        section_golden(hawkr, refs, opts.jobs, report)
     if opts.summary:
         with open(opts.summary, "a", encoding="utf-8") as f:
             f.write("\n".join(report) + "\n")

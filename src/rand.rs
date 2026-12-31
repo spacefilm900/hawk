@@ -1,7 +1,7 @@
 //! `rand()` and `srand()`: the same random numbers as pyawk.
 //!
 //! POSIX does not say which generator awk uses, and the reference awks all
-//! differ, so hawk copies pyawk exactly: Python's `random.Random`, which is
+//! differ, so hawkr copies pyawk exactly: Python's `random.Random`, which is
 //! the Mersenne Twister (MT19937) seeded the way CPython seeds it.  With the
 //! default seed 0, `rand()` gives the same sequence as `python3 -c 'import
 //! random; r = random.Random(0); print(r.random())'`.

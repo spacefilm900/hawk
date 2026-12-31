@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Time hawk against gawk 5.3.2 and the other installed awks.
+"""Time hawkr against gawk 5.3.2 and the other installed awks.
 
 usage:
-  tools/speed.py [--runs N] [--hawk PATH] [--baseline PATH]
+  tools/speed.py [--runs N] [--hawkr PATH] [--baseline PATH]
 
 The Shakespeare text is not in this repository. The harness looks for the
-awk-volume-tests checkout in HAWK_VOLUME_TESTS, then ../awk-volume-tests,
+awk-volume-tests checkout in HAWKR_VOLUME_TESTS (or HAWK_VOLUME_TESTS), then ../awk-volume-tests,
 then /tmp/awk-volume-tests. That checkout's fetch.sh downloads the text
 and checks the pinned SHA-256. If the checkout or the text is missing,
 the harness says so and does not invent a time.
 
 Every command runs with LC_ALL=C. Times are wall-clock seconds. The
 report prints every run, then the median, so a single slow run is visible.
-Ratios are median(hawk) / median(gawk 5.3.2). gawk 5.3.2 is run with its
+Ratios are median(hawkr) / median(gawk 5.3.2). gawk 5.3.2 is run with its
 default matcher, not --posix.
 """
 import argparse
@@ -21,6 +21,9 @@ import statistics
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(__file__))
+import corpus  # noqa: E402  (needs the sys.path line above)
 
 # The arithmetic loop used for the stage 1 checkpoint.  It is 5,000,000
 # additions of a loop index into a scalar, then one print.
@@ -59,7 +62,7 @@ def trusted(path):
 
 def volume_root():
     candidates = [
-        os.environ.get("HAWK_VOLUME_TESTS"),
+        corpus.env_hawkr("HAWKR_VOLUME_TESTS", "HAWK_VOLUME_TESTS"),
         os.path.join(os.path.dirname(__file__), "..", "..", "awk-volume-tests"),
         "/tmp/awk-volume-tests",
     ]
@@ -131,7 +134,7 @@ def fmt_times(times):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--hawk", default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawk"))
+    ap.add_argument("--hawkr", default=os.path.join(os.path.dirname(__file__), "..", "target", "release", "hawkr"))
     ap.add_argument("--baseline", default="/tmp/hawk-stage1/hawk-08ccc6e")
     ap.add_argument("--locale", default="C")
     opts = ap.parse_args()
@@ -145,7 +148,7 @@ def main():
     awks.append(("gawk 5.3.2", [gawk532]))
     if os.path.isfile(opts.baseline) and trusted(opts.baseline):
         awks.append(("hawk 08ccc6e", [opts.baseline]))
-    awks.append(("hawk", [os.path.abspath(opts.hawk)]))
+    awks.append(("hawkr", [os.path.abspath(opts.hawkr)]))
     gawk541 = "/tmp/src/gawk-5.4.1/gawk"
     if os.path.isfile(gawk541) and trusted(gawk541):
         awks.append(("gawk 5.4.1", [gawk541]))
@@ -178,7 +181,7 @@ def main():
     rows.append(("function calls", lambda cmd: cmd + [CALLS]))
     rows.append(("real calls", lambda cmd: cmd + [CALLS_REAL]))
 
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "hawk-stage1")
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "hawkr-stage1")
     os.makedirs(cache, mode=0o700, exist_ok=True)
     data = os.path.join(cache, "bench-lines.txt")
     def line_count(path):
@@ -236,9 +239,9 @@ def main():
                     times, out = measure(f"{awk_name} {name}", build(cmd), env, 1, expect)
                 except SystemExit as err:
                     # mawk's UTF-8 Shakespeare output differs from gawk.
-                    # That is not a hawk failure; skip that awk for this row.
+                    # That is not a hawkr failure; skip that awk for this row.
                     if (
-                        awk_name == "hawk"
+                        awk_name == "hawkr"
                         or awk_name.startswith("hawk ")
                         or awk_name == "gawk 5.3.2"
                     ):

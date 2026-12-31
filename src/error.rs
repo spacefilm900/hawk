@@ -1,9 +1,9 @@
-//! The one error type every stage of hawk reports problems with.
+//! The one error type every stage of hawkr reports problems with.
 //!
 //! Rust has no exceptions.  A function that can fail returns
 //! `Result<T, Error>`, and callers pass errors upwards with the `?` operator
 //! (see DESIGN.md, "Errors").  `cli::main` prints the error as
-//! `hawk: <message>` and exits with status 2, the same as pyawk.
+//! `hawkr: <message>` and exits with status 2, the same as pyawk.
 
 use std::fmt;
 
@@ -16,7 +16,7 @@ pub enum Error {
     Syntax { msg: String, line: Option<u32> },
     /// A fatal problem while the program runs.
     Runtime(String),
-    /// The reader of our output went away (e.g. `hawk ... | head`, or
+    /// The reader of our output went away (e.g. `hawkr ... | head`, or
     /// `print | "head -1"`): the run ends quietly by the SIGPIPE signal,
     /// as a C awk's does (see `cli::die_of_sigpipe`).
     BrokenPipe,

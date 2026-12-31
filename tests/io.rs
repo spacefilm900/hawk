@@ -19,21 +19,21 @@ struct Ran {
     status: ExitStatus,
 }
 
-/// Run `hawk prog` with `input` on stdin.  `stdout` / `stderr` replace
+/// Run `hawkr prog` with `input` on stdin.  `stdout` / `stderr` replace
 /// the captured streams (to point one at /dev/full, say); a replaced
 /// stream reads back as "".
 fn run_with(prog: &str, input: &str, stdout: Option<File>, stderr: Option<File>) -> Ran {
     // `map_or_else` uses the file if there is one, or else a pipe.
     let out = stdout.map_or_else(Stdio::piped, Stdio::from);
     let err = stderr.map_or_else(Stdio::piped, Stdio::from);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg(prog)
         .stdin(Stdio::piped())
         .stdout(out)
         .stderr(err)
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     let mut stdin = child.stdin.take().unwrap();
     // A program that never reads its input may exit first: ignore errors.
     let _ = stdin.write_all(input.as_bytes());
@@ -62,7 +62,7 @@ fn full() -> Option<File> {
 fn reader_going_away_kills_us_with_sigpipe() {
     // Like `awk ... | head -1`: mawk, onetrue-awk and gawk are all killed
     // by SIGPIPE (the shell shows status 141), silently.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg("BEGIN { for (i = 0; i < 1000000; i++) print i }")
         .stdin(Stdio::null())
@@ -94,7 +94,7 @@ fn command_going_away_kills_us_with_sigpipe() {
 
 #[test]
 fn reader_gone_before_the_final_flush_kills_us_with_sigpipe() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg("BEGIN { system(\"sleep 0.3\"); print \"x\" }")
         .stdin(Stdio::null())
@@ -113,7 +113,7 @@ fn reader_gone_before_the_final_flush_kills_us_with_sigpipe() {
 #[test]
 fn ctrl_c_ends_the_run_with_status_130() {
     // A C awk is killed by SIGINT, which a shell reports as 130 (128 + 2).
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg("BEGIN { print \"go\"; fflush(); while (1) x++ }")
         .stdin(Stdio::null())
@@ -151,7 +151,7 @@ fn null_file_or_command_name_is_an_error() {
         let r = run(prog, "");
         assert_eq!(r.status.code(), Some(2), "{prog}");
         assert!(
-            r.err.starts_with("hawk: null file name in "),
+            r.err.starts_with("hawkr: null file name in "),
             "{prog}: {}",
             r.err
         );
@@ -172,7 +172,7 @@ fn fflush_on_a_full_stdout_gives_minus_one_then_a_write_error() {
     assert_eq!(lines.next(), Some("-1 -1"));
     assert_eq!(
         lines.next(),
-        Some("hawk: write error on standard output (No space left on device)")
+        Some("hawkr: write error on standard output (No space left on device)")
     );
     assert_eq!(r.status.code(), Some(2));
 }
@@ -190,7 +190,7 @@ fn fflush_of_a_full_file_stops_the_program() {
         );
         assert_eq!((r.out.as_str(), r.status.code()), ("", Some(2)), "{call}");
         assert!(
-            r.err.starts_with("hawk: write error on /dev/full"),
+            r.err.starts_with("hawkr: write error on /dev/full"),
             "{call}"
         );
     }
@@ -269,7 +269,7 @@ fn close_on_a_full_disk_stops_the_program() {
     );
     assert_eq!(r.out, "");
     assert!(
-        r.err.starts_with("hawk: write error on /dev/full"),
+        r.err.starts_with("hawkr: write error on /dev/full"),
         "{}",
         r.err
     );
@@ -284,7 +284,7 @@ fn close_dev_stdout_on_a_full_disk_stops_the_program() {
     let r = run_with(prog, "", Some(f), None);
     assert_eq!(r.err.lines().count(), 1, "{}", r.err);
     assert!(
-        r.err.starts_with("hawk: write error on /dev/stdout"),
+        r.err.starts_with("hawkr: write error on /dev/stdout"),
         "{}",
         r.err
     );
@@ -309,7 +309,7 @@ fn unwritable_stderr_gives_status_2() {
     if full().is_none() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("hawk-io-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hawkr-io-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out");
     for prog in [
@@ -349,9 +349,9 @@ fn close_returns_the_exit_status_of_a_command() {
 #[test]
 fn dash_is_a_file_name_for_output() {
     // mawk and onetrue-awk write a file called "-" (gawk: standard output).
-    let dir = std::env::temp_dir().join(format!("hawk-dash-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hawkr-dash-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let o = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C") // C mode unless a test says otherwise
         .arg("BEGIN { print \"dash\" > \"-\"; print \"out\" }")
         .current_dir(&dir)
@@ -369,19 +369,19 @@ fn dash_is_a_file_name_for_output() {
 // if the file is standard input".  mawk and gawk do this; hawk v1.2 left
 // FILENAME empty.  (awk-posix-challenge cases AWK-391, 392 and 399.)
 
-/// Run `hawk prog operands...` with `input` on stdin; return stdout.
+/// Run `hawkr prog operands...` with `input` on stdin; return stdout.
 fn run_operands(prog: &str, operands: &[&str], input: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hawk"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
         .arg(prog)
         .args(operands)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("hawk runs");
+        .expect("hawkr runs");
     let mut stdin = child.stdin.take().unwrap();
     let _ = stdin.write_all(input.as_bytes());
-    drop(stdin); // closing stdin lets hawk see end of input
+    drop(stdin); // closing stdin lets hawkr see end of input
     let o = child.wait_with_output().unwrap();
     String::from_utf8_lossy(&o.stdout).into_owned()
 }

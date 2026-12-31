@@ -1,4 +1,4 @@
-# regex patterns hawk passes; written by --update-passing (one id per line)
+# regex patterns hawkr passes; written by --update-passing (one id per line)
 alternation:(aa|a)*b
 alternation:(aa|a)a
 alternation:(ab|a)(bc|c)?
