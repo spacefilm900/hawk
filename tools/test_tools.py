@@ -354,6 +354,34 @@ class ReleaseArchive(unittest.TestCase):
                 rel = path.relative_to(repo).as_posix()
                 self.assertIn(f"{name}/{rel}", names, f"archive is missing {rel}")
 
+    def test_package_script_replaces_examples_on_rerun(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-rerun-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        dist = work / "dist"
+        cmd = ["bash", str(script), str(binary), name, str(dist)]
+        subprocess.run(cmd, check=True, cwd=repo)
+
+        stale = dist / name / "examples" / "stale.txt"
+        stale.write_text("leftover from an earlier package\n", encoding="utf-8")
+        subprocess.run(cmd, check=True, cwd=repo)
+
+        archive = dist / f"{name}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+
+        self.assertNotIn(f"{name}/examples/examples", names)
+        self.assertNotIn(f"{name}/examples/examples/README.md", names)
+        self.assertNotIn(f"{name}/examples/stale.txt", names)
+        self.assertIn(f"{name}/examples/README.md", names)
+        self.assertIn(f"{name}/examples/count.awk", names)
+
 
 if __name__ == "__main__":
     unittest.main()
