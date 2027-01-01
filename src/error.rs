@@ -5,6 +5,7 @@
 //! (see DESIGN.md, "Errors").  `cli::main` prints the full diagnostic and
 //! exits with status 2.
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// What went wrong.  `#[derive(...)]` asks the compiler to write the
@@ -47,11 +48,12 @@ impl Error {
     }
 
     /// The sentence stored on the error, without the `hawkr:` prefix.
-    pub fn message(&self) -> &str {
+    /// Bytes that are not valid UTF-8 are shown with the replacement character.
+    pub fn message(&self) -> Cow<'_, str> {
         match self {
-            Error::Syntax { msg, .. } | Error::Runtime(msg) => msg,
-            Error::RuntimeBytes(_) => "can't read input file",
-            Error::BrokenPipe => "broken pipe",
+            Error::Syntax { msg, .. } | Error::Runtime(msg) => Cow::Borrowed(msg),
+            Error::RuntimeBytes(msg) => String::from_utf8_lossy(msg),
+            Error::BrokenPipe => Cow::Borrowed("broken pipe"),
         }
     }
 

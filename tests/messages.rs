@@ -832,7 +832,7 @@ fn missing_span_omits_the_column_and_the_caret() {
     );
     let text = hawkr::diagnostic::render(
         hawkr::diagnostic::Shape::Syntax,
-        err.message(),
+        err.message().as_ref(),
         Some(&diag),
         None,
     );
