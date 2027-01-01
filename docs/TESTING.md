@@ -13,7 +13,7 @@ This page explains how hawkr is tested, gives the latest results, and describes 
 
 ## Latest results
 
-Recorded on DATE. Running `make check` should give the same counts or better. If a count drops, that's a regression.
+Recorded on 1 January 2027. Running `make check` should give the same counts or better. If a count drops, that's a regression.
 
 | check | what it tests | result |
 |---|---|---|
