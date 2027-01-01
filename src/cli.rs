@@ -71,15 +71,23 @@ Environment:
                    still accepted.  If both the old and the new name are
                    set, the HAWKR_* name wins.
 
+Errors and warnings:
+  Messages go to standard error. They give the line and column, show
+  the line of the program with ^ under the problem, and sometimes end
+  with a hint. Warnings start \"hawkr: warning\" and don't stop the
+  program. See DIAGNOSTICS in man hawkr for more.
+
 Exit status:
   0     success, including --help and --version
   n     the value given to `exit n` in the program, from 0 to 255;
         larger values wrap around, so `exit 256` gives 0.  Negative
         values wrap the same way, so `exit -1` gives 255.  A bare
         `exit` keeps an earlier status, or 0 if none was set
-  2     a usage error, a syntax error, a runtime error, or a program
-        that --dump-bytecode cannot list
-  141   the reader of standard output went away (the SIGPIPE signal)
+  2     an error stopped hawkr: a mistake on the command line, in the
+        program or while it was running, or a program that
+        --dump-bytecode can't list
+  141   the program reading hawkr's output stopped early, as in
+        hawkr ... | head -1; this isn't an error
 
 More information:
   man hawkr      the full manual, if it is installed

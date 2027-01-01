@@ -193,6 +193,71 @@ class SlowdownCompare(unittest.TestCase):
         self.assertNotIn(">= 1.300", verdict.detail)
 
 
+class AstCheckDeliberate(unittest.TestCase):
+    """DELIBERATE covers a warning-text difference as well as accept/reject."""
+
+    def setUp(self):
+        import ast_check  # noqa: E402  (tools/ is already on sys.path)
+
+        self.ast_check = ast_check
+
+    def test_extra_args_is_listed_with_the_reason(self):
+        listed = self.ast_check.DELIBERATE
+        self.assertIn("golden/functions/extra_args.awk", listed)
+        reason = listed["golden/functions/extra_args.awk"]
+        self.assertTrue(reason)
+        self.assertIn("warning", reason.lower())
+
+    def test_same_tree_with_different_warning_text_is_deliberate(self):
+        hawkr = (
+            'Program([], [], [], [], '
+            '["function g accepts only 1 value but is given 2 values; '
+            'the extra one is not used"])'
+        )
+        pyawk = (
+            'Program([], [], [], [], '
+            '["line 2: function g called with 2 args, accepts only 1"])'
+        )
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk", hawkr, pyawk
+        )
+        self.assertEqual(kind, "deliberate")
+
+    def test_unlisted_warning_text_difference_is_a_mismatch(self):
+        hawkr = 'Program([], [], [], [], ["hawkr warning"])'
+        pyawk = 'Program([], [], [], [], ["pyawk warning"])'
+        kind = self.ast_check.classify("golden/functions/other.awk", hawkr, pyawk)
+        self.assertEqual(kind, "mismatch")
+
+    def test_listed_program_with_a_different_tree_is_still_a_mismatch(self):
+        hawkr = 'Program([Block([])], [], [], [], ["hawkr warning"])'
+        pyawk = 'Program([], [], [], [], ["pyawk warning"])'
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk", hawkr, pyawk
+        )
+        self.assertEqual(kind, "mismatch")
+
+    def test_listed_program_with_a_missing_or_extra_warning_is_a_mismatch(self):
+        # The exemption is for different warning text, not for a warning
+        # that one parser emits and the other does not.
+        none = "Program([], [], [], [], [])"
+        one = 'Program([], [], [], [], ["warning"])'
+        two = 'Program([], [], [], [], ["warning", "another"])'
+        name = "golden/functions/extra_args.awk"
+        self.assertEqual(self.ast_check.classify(name, none, one), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, none), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, two), "mismatch")
+
+    def test_hawkr_accepts_pyawk_rejects_still_counts_when_listed(self):
+        # Keep the original DELIBERATE meaning: hawkr accepts, pyawk rejects.
+        self.ast_check.DELIBERATE["golden/example.awk"] = "hawkr accepts this"
+        self.addCleanup(self.ast_check.DELIBERATE.pop, "golden/example.awk", None)
+        kind = self.ast_check.classify(
+            "golden/example.awk", "Program([], [], [], [], [])", "ERROR: rejected"
+        )
+        self.assertEqual(kind, "deliberate")
+
+
 class VmFuzzCoverage(unittest.TestCase):
     """The engine cross-check must exercise the areas the audit listed."""
 

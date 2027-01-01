@@ -1,33 +1,35 @@
 # Testing and repository layout
 
-This page holds the detailed test notes and the source layout that used
-to sit on the README front page. For a first run, start with
-[README.md](../README.md). For the rules a change must follow, see
-[HANDOVER.md](../HANDOVER.md).
+This page explains how hawkr is tested, gives the latest results, and describes how the source code is laid out. It's mainly for people working on hawkr. To install and use hawkr, start with the [README](../README.md). For the rules a change must follow, see [HANDOVER.md](../HANDOVER.md).
 
-## Current results
+## Words used on this page
 
-Figures below were recorded on 30 December 2026 under the old name
-hawk, then confirmed after the 31 December 2026 rename. A later
-`make check` should match these counts, or beat them without editing
-tests. If a count drops, that is a regression.
+- **Reference awks:** the three other awks that hawkr is compared with. They are onetrue awk (installed as `original-awk`), GNU awk run as `gawk --posix`, and mawk.
+- **Golden corpus:** a collection of small awk programs, each with its input and the exact output it must produce.
+- **Gate:** a check that must pass before a change is accepted. A **report** is a check whose results are shown but don't block a change.
+- **Regression:** something that used to work and now doesn't.
+- **The two engines:** hawkr normally runs programs on its bytecode engine (the "VM"). The older tree-walking engine (the "walker") is kept for testing, and for the few programs the bytecode engine can't run.
+- **Differential check:** running the same programs through hawkr and the reference awks, and comparing the results.
 
-| suite | result |
-|---|---|
-| golden corpus | 154 of 154 |
-| imported onetrue suite | 215 passed, 9 skipped |
-| imported gawk suite | 192 passed, 112 skipped |
-| regex tables | every line agrees (13,503 C-locale lines, 2,152 UTF-8 lines) |
-| parse trees vs pyawk | 682 programs, 0 mismatches |
+## Latest results
 
-`printf` also agrees with the C library on a table of about 18,000 cases
-(`tools/printf_table.py`).
+Recorded on 1 January 2027. Running `make check` should give the same counts or better. If a count drops, that's a regression. The parse-tree check needs a copy of pyawk beside hawkr, and the challenge runs separately, with `make challenge`.
 
-The Independent POSIX AWK Challenge
-([spacefilm900/awk-posix-challenge](https://github.com/spacefilm900/awk-posix-challenge),
-tag v0.6) is a separate check. `make challenge` clones that tag and runs
-the challenge's own runner. Portable cases are the gate; observational
-cases are reported and do not fail the run. See HANDOVER.md.
+| check | what it tests | result |
+|---|---|---|
+| golden corpus | 154 small programs, in 14 groups | all 154 pass |
+| onetrue suite | tests copied from onetrue awk | 215 pass, 9 skipped |
+| gawk suite | tests copied from GNU awk | 192 pass, 112 skipped |
+| regex tables | patterns checked against the answer most reference awks give | every line agrees: 13,503 lines of plain text and 2,152 of UTF-8 |
+| parse trees | hawkr reads each program into the same structure as pyawk 1.1 | 682 programs: 653 read the same way, 28 rejected by both, 1 deliberate difference |
+| printf table | printf output compared with the C library's | all 17,939 cases agree |
+| Independent POSIX AWK Challenge, v0.6 | a separate set of tests written from the POSIX standard | all 475 portable cases pass |
+
+A skipped test is one that hawkr isn't expected to pass. It might check gawk's own wording of an error, use a feature only gawk has, need a particular national language setting, or cover a case where the reference awks disagree among themselves.
+
+The deliberate parse-tree difference is `golden/functions/extra_args.awk`. hawkr reads it the same way as pyawk, but words its warning about the extra argument differently.
+
+The challenge sorts its tests into three kinds. *Portable* cases are behaviour the POSIX standard settles, and they're the gate. *Observational* cases record common practice where the standard is unclear, and *nonportable* cases cover behaviour the standard leaves to each awk. Those two kinds are reported only. hawkr matches 48 of the 52 observational cases and the 1 nonportable case.
 
 ## How to run the tests
 
@@ -35,7 +37,7 @@ cases are reported and do not fail the run. See HANDOVER.md.
 make check                     # every suite, then a one-line-per-suite summary (see HANDOVER.md)
 make challenge                 # Independent POSIX AWK Challenge v0.6
 tools/regress.sh               # the full regression: run it after every change
-cargo test                     # unit tests only
+cargo test                     # Rust's own unit and end-to-end tests
 tools/test_tools.py            # unit tests of the Python harness
 tools/run_corpus.py [-v] [--diff] [CATEGORY | CATEGORY/NAME ...]
 tools/regex_check.py [--show N]
@@ -48,14 +50,12 @@ python3 tools/slowdown.py --base-rev origin/enhancements   # fail if this tree i
 
 `tools/vm_fuzz.py` runs the same generated program on the tree walker and
 the bytecode engine and compares stdout, stderr, exit status, and the
-redirect files. `--seed` repeats a run. The generator now also covers
+files it writes. `--seed` repeats a run. The generator also covers
 `-v` and `-F`, ARGV/ARGC rewrites, operand assignments such as `FS=:`
 between files, regex RS, paragraph mode (`RS=""`), very long records,
 deeper recursion, and `srand` with a fixed seed followed by `rand`.
 
-Two redirects that write the same path, where close order decides the
-contents, stay a known non-goal: pipe and file writes to one path can
-finish in different orders even when both engines are right.
+One case isn't tested. If a program writes to the same file both through a pipe and directly, the two writes can finish in either order, so both engines can be right and still produce different files.
 
 CI runs a bounded job on every pull request. It prints the seed in the
 log. To reproduce a failure:
@@ -71,16 +71,7 @@ times a fixed set of workloads taken from `tools/speed.py` and
 `tools/bench.py` (arithmetic, function calls, and the usual file
 programs on generated input). Shakespeare is not required.
 
-Each round runs the base binary and then the head binary. The score is
-the median of those paired ratios, so a slow patch of machine load that
-hits both builds cancels out. File inputs are sized so each GitHub base
-median is about 0.3 seconds or more. A workload is judged only when the
-base median is at least 0.05 seconds. It counts as slower when the
-paired ratio is at least 1.20. The 0.03 second floor stays only as a
-noise guard: on a 0.3 second run, 20% is already 0.06 seconds, so the
-20% bar decides. If any workload looks slow, those workloads are
-measured again; the command fails only when the second measurement
-still looks slow.
+Each round runs the old build and then the new one. The score is the middle value (the median) of the ratios between them, so a burst of load on the machine slows both builds and cancels out. The inputs are sized so each workload takes about 0.3 seconds or more on GitHub. A workload counts as slower when the new build takes 20% longer or more. Workloads under 0.05 seconds aren't judged, because timing noise would swamp them. If any workload looks slower, it's measured again, and the check fails only if the second measurement agrees.
 
 ```sh
 # Compare two binaries you already built:
@@ -106,10 +97,11 @@ CI runs this on every pull request and on pushes to `enhancements` or
   run, to compare in sorted order, or to skip.
 * `tests/corpus/regex_differential.json` records the majority answer of mawk,
   onetrue-awk and `gawk --posix` for 570 regex patterns (13,503 lines).
-  This table is a hard gate: every line must agree.
+  This table is a gate: every line must agree.
 * `tests/corpus/regex_differential_utf8.json` does the same for 88 patterns
   on UTF-8 text (2,152 lines, onetrue-awk and `gawk --posix` under
-  `LC_ALL=C.UTF-8`). Also a hard gate.
+  `LC_ALL=C.UTF-8`). Also a gate.
+* `tests/corpus/shortest_match.json` holds 701 shortest-matching cases, checked by `tests/shortest.rs`.
 
 How the runners judge progress: `tests/corpus/PASSING` and `REGEX_PASSING`
 list the cases hawkr passed last time. A run fails only if one of those cases
@@ -121,15 +113,15 @@ of 561 corpus cases (121 skipped) and agrees on all 15,655 regex lines.
 `tools/ast_check.py` compares hawkr's parse of every corpus program with
 pyawk v1.1's, using the hidden `hawkr --dump-ast` flag (regress.sh runs it
 when a pyawk checkout sits next to this repository, and says so when it
-skips it).
+skips it). One program is listed as a deliberate difference; see Latest results.
 
 `tools/differential.py` is the slow check, and it needs reference awks: mawk,
 onetrue-awk (`original-awk`), `gawk --posix` and BusyBox, skipping any that
-are missing.
+are missing. Each awk is limited to 1 GiB of memory, because mawk can use far more than that on one regex test and stall the check.
 
 * **Gate:** 18 stress programs on large generated inputs must match the
   majority of the references.
-* **Reports only:** the regex probe run live, and the golden corpus, compared
+* **Reports only:** the regex tables, run against the installed reference awks, and the golden corpus, compared
   with the references that agree with each other.
 
 ## Continuous integration
@@ -160,7 +152,7 @@ It has these jobs:
 * `differential`: installs the reference awks with apt, then runs
   `tools/differential.py`. It is separate and slower, and it runs on Linux.
 
-The workflow uses no third-party crates and no secrets.
+The workflow uses no outside Rust libraries (called crates) and no passwords or keys.
 
 `.github/workflows/release.yml` builds download archives when a `v*` tag
 is pushed. `workflow_dispatch` is a dry run: it builds and uploads
@@ -173,7 +165,9 @@ workflow artifacts, and publishes nothing.
 | `src/main.rs` | the executable: hands the command line to the library |
 | `src/lib.rs` | the library root; declares the modules |
 | `src/cli.rs` | command-line options |
-| `src/error.rs` | the error type: syntax errors with a source line, runtime errors |
+| `src/error.rs` | the error type that every part of hawkr uses to report a problem |
+| `src/diagnostic.rs` | turns an error into the message printed on standard error |
+| `src/source.rs` | keeps track of where each part of the program came from, so messages can name the file, line and column |
 | `src/charset.rs` | UTF-8 locale handling |
 | `src/lexer.rs` | program text to tokens; string escapes |
 | `src/ast.rs` | the syntax tree, and its canonical text dump |
@@ -191,13 +185,19 @@ workflow artifacts, and publishes nothing.
 | `src/unicode_tables.rs` | generated Unicode class tables |
 | `tests/run.rs` | end-to-end tests of the `hawkr` binary |
 | `tests/help.rs` | `--help` and `-h` |
-| `tests/io.rs`, `tests/utf8.rs` | end-to-end I/O and UTF-8 tests |
+| `tests/io.rs`, `tests/utf8.rs` | end-to-end tests of input and output, and of UTF-8 |
+| `tests/messages.rs` | the full printed text of the main error messages |
+| `tests/diagnostic.rs` | the file, line and column each error records |
+| `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
+| `tests/shortest.rs` | POSIX shortest matching |
+| `tests/vm_engine.rs` | the bytecode engine matches the tree walker |
 | `tests/data/` | test data: the printf table |
 | `man/hawkr.1` | the manual page |
 | `DESIGN.md` | architecture and Rust notes |
 | `HANDOVER.md` | guide for a new maintainer |
 | `CHANGELOG.md` | notable changes by version |
-| `PLAN.md` | the phased plan for the port, up to v1.1 (later work is in DESIGN.md and HANDOVER.md) |
+| `PLAN.md` | the current plan |
+| `docs/HISTORY.md` | technical notes moved out of the changelog |
 | `docs/pyawk-v1.0-DESIGN.md` | pyawk's design notes at v1.0: the semantic decisions hawkr follows |
 | `docs/pyawk-v1.1-DESIGN.md` | pyawk's design notes at v1.1 |
 | `tools/` | test runners (Python, test tooling only) |

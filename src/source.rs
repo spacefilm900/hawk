@@ -1,13 +1,13 @@
 //! Source positions and the map of program units.
 //!
 //! A program comes from the command line or from one or more `-f` files.
-//! Today's parser still sees those files joined with newlines, so line
-//! numbers in the existing messages stay continuous.  This module keeps
-//! the original units so a later message can name the file and the line
-//! inside that file.
+//! The parser sees those files joined with newlines, as other awks do.
+//! This module keeps each original unit, so an error message can name the
+//! file, the line within that file and the column, and show the text of
+//! that line.
 //!
-//! Columns follow the same rule as [`crate::lexer::Token`]: 1-based
-//! character counts, tabs count as 1.
+//! Columns follow the same rule as [`crate::lexer::Token`]: they count
+//! characters from 1, and a tab counts as one.
 
 /// One piece of program text: the command-line program, or one `-f` file.
 #[derive(Debug, Clone, PartialEq, Eq)]

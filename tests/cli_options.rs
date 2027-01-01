@@ -484,7 +484,7 @@ fn help_lists_the_new_options_and_stays_within_76_columns() {
         "  --dump-bytecode list the instructions the program is turned into, then\n                  exit without running it"
     ), "{o}");
     assert!(o.contains(
-        "  2     a usage error, a syntax error, a runtime error, or a program\n        that --dump-bytecode cannot list"
+        "  2     an error stopped hawkr: a mistake on the command line, in the\n        program or while it was running, or a program that\n        --dump-bytecode can't list"
     ), "{o}");
 }
 
