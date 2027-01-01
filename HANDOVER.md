@@ -35,7 +35,7 @@ The target is POSIX.1-2024 AWK (IEEE Std 1003.1-2024), including
 `BEGINFILE`/`ENDFILE`, `IGNORECASE` and the time functions are out of
 scope unless the owner asks for them as opt-in additions.
 
-The latest release is 1.4.0. The `enhancements` branch has later changes that aren't released yet. CHANGELOG.md lists them under Unreleased.
+The latest release is 1.5.0. Changes made on `enhancements` after it are listed under Unreleased in CHANGELOG.md.
 
 On 31 December 2026 the owner approved renaming the project from hawk
 to hawkr, because other AWK tools are called hawk. Living documentation,
@@ -159,7 +159,7 @@ regression.
 
 ## Release and git workflow
 
-* **`main` is the published branch.** It holds the latest release, 1.4.0. It changes only through a release pull request the owner approves, and its history is never rewritten. Each release is marked by a tag, a named label for one commit: `v1.0`, `v1.1`, `v1.2`, `v1.2.1`, `v1.3.0` and `v1.4.0`.
+* **`main` is the published branch.** It holds the latest release, 1.5.0. It changes only through a release pull request the owner approves, and its history is never rewritten. Each release is marked by a tag, a named label for one commit: `v1.0`, `v1.1`, `v1.2`, `v1.2.1`, `v1.3.0`, `v1.4.0` and `v1.5.0`.
 * **Do all work on a branch made from `enhancements`,** and bring it back through a pull request (a proposed change put up for review). CodeRabbit, an automated reviewer on GitHub, comments on every pull request. Each finding it makes is turned into a test before it's fixed. Only the owner approves a merge.
 * **Review history.** Pull requests #1 and #2 were opened only so CodeRabbit could review the early work. They were closed without merging and kept for the record. Every change since then has come in through a reviewed pull request, from #3 onwards. The
   branches they used are kept as the tags `archive/review-base` and
