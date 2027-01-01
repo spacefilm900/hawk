@@ -1870,11 +1870,11 @@ impl Parser {
             if b == Builtin::Length {
                 return Ok(self.note_expr(builtin_span, Expr::Call(b, Vec::new())));
             }
-            self.last_error_span = Some(builtin_span);
-            return Err(Error::syntax(
-                format!("{} needs brackets, as in {}", b.name(), b.bracket_example()),
-                line,
-            ));
+            return Err(self.error(&format!(
+                "{} needs brackets, as in {}",
+                b.name(),
+                b.bracket_example()
+            )));
         }
         let mut parenthesised = Vec::new();
         let args = self.parse_call_args(Some(&mut parenthesised))?;
