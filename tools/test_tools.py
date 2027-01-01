@@ -250,6 +250,16 @@ class AstCheckDeliberate(unittest.TestCase):
         self.assertEqual(self.ast_check.classify(name, one, none), "mismatch")
         self.assertEqual(self.ast_check.classify(name, one, two), "mismatch")
 
+    def test_warning_text_exemption_does_not_cover_accept_reject(self):
+        # extra_args.awk is exempt only when both parsers accept the same
+        # tree and the same positive number of warnings, with different text.
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk",
+            "Program([], [], [], [], [])",
+            "ERROR: rejected",
+        )
+        self.assertEqual(kind, "mismatch")
+
     def test_hawkr_accepts_pyawk_rejects_still_counts_when_listed(self):
         # Keep the original DELIBERATE meaning: hawkr accepts, pyawk rejects.
         self.ast_check.DELIBERATE["golden/example.awk"] = "hawkr accepts this"
