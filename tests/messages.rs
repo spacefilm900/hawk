@@ -747,7 +747,10 @@ fn read_error_keeps_invalid_filename_bytes() {
     use std::os::unix::ffi::OsStrExt;
     let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"hawkr-read-\xff"));
     let _ = fs::remove_dir(&dir);
-    fs::create_dir(&dir).unwrap();
+    // macOS rejects a file name that is not valid UTF-8.
+    if fs::create_dir(&dir).is_err() {
+        return;
+    }
     let child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
         .env("LC_ALL", "C")
         .arg("{ print }")
