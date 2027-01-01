@@ -71,7 +71,7 @@ Three parts of the code are involved. `src/error.rs` holds the error type that e
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
 | `tests/run.rs` | end-to-end tests of the `hawkr` binary |
-| `tests/io.rs` | end-to-end I/O tests |
+| `tests/io.rs` | end-to-end input and output tests |
 | `tests/utf8.rs` | end-to-end UTF-8 tests |
 | `tests/help.rs` | `--help` and `-h` |
 | `tests/messages.rs` | the full printed text of the main error messages |

@@ -13,7 +13,7 @@ This page explains how hawkr is tested, gives the latest results, and describes 
 
 ## Latest results
 
-Recorded on 1 January 2027. Running `make check` should give the same counts or better. If a count drops, that's a regression.
+Recorded on 1 January 2027. Running `make check` should give the same counts or better. If a count drops, that's a regression. The parse-tree check needs a copy of pyawk beside hawkr, and the challenge runs separately, with `make challenge`.
 
 | check | what it tests | result |
 |---|---|---|
@@ -21,7 +21,7 @@ Recorded on 1 January 2027. Running `make check` should give the same counts or 
 | onetrue suite | tests copied from onetrue awk | 215 pass, 9 skipped |
 | gawk suite | tests copied from GNU awk | 192 pass, 112 skipped |
 | regex tables | patterns checked against the answer most reference awks give | every line agrees: 13,503 lines of plain text and 2,152 of UTF-8 |
-| parse trees | hawkr reads each program into the same structure as pyawk 1.1 | 682 programs: 681 the same, 1 deliberate difference |
+| parse trees | hawkr reads each program into the same structure as pyawk 1.1 | 682 programs: 653 read the same way, 28 rejected by both, 1 deliberate difference |
 | printf table | printf output compared with the C library's | all 17,939 cases agree |
 | Independent POSIX AWK Challenge, v0.6 | a separate set of tests written from the POSIX standard | all 475 portable cases pass |
 
@@ -185,7 +185,7 @@ workflow artifacts, and publishes nothing.
 | `src/unicode_tables.rs` | generated Unicode class tables |
 | `tests/run.rs` | end-to-end tests of the `hawkr` binary |
 | `tests/help.rs` | `--help` and `-h` |
-| `tests/io.rs`, `tests/utf8.rs` | end-to-end I/O and UTF-8 tests |
+| `tests/io.rs`, `tests/utf8.rs` | end-to-end tests of input and output, and of UTF-8 |
 | `tests/messages.rs` | the full printed text of the main error messages |
 | `tests/diagnostic.rs` | the file, line and column each error records |
 | `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
