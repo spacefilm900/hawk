@@ -166,9 +166,57 @@ pub fn parse_mode(src: &[u8], utf8: bool) -> Result<Parsed, Error> {
 
 fn bad(src: &[u8], why: &str) -> Error {
     Error::Runtime(format!(
-        "bad regular expression /{}/: {why}",
-        String::from_utf8_lossy(src)
+        "/{}/ isn't a valid regular expression: {}",
+        String::from_utf8_lossy(src),
+        reword_regex(why)
     ))
+}
+
+/// Turn the parser's short reason into the approved sentence.
+fn reword_regex(why: &str) -> String {
+    if why == "unexpected )" {
+        "there is a ')' with no '(' before it".into()
+    } else if why == "too deeply nested" {
+        "it has more than 2000 levels of nesting, such as brackets inside brackets".into()
+    } else if why == "empty alternative" {
+        "there is nothing on one side of a '|'".into()
+    } else if let Some(op) = why.strip_suffix(" with nothing to repeat") {
+        format!("'{op}' has nothing before it to repeat")
+    } else if why == "{ with nothing to repeat" {
+        "'{' has nothing before it to repeat".into()
+    } else if why == "unmatched (" {
+        "a '(' is never closed".into()
+    } else if why == "unterminated interval {" {
+        "a repeat count such as {2} or {2,5} is missing its closing '}'".into()
+    } else if let Some(rest) = why.strip_prefix("interval {")
+        && let Some((nums, _)) = rest.split_once('}')
+    {
+        format!("in {{{nums}}} the second number is smaller than the first")
+    } else if why == "unterminated [" {
+        "a '[' is never closed by ']'".into()
+    } else if why == "character class as range end" {
+        "a range can't end with a class such as [:digit:]".into()
+    } else if let Some(range) = why.strip_prefix("invalid range ") {
+        format!("the range {range} runs backwards")
+    } else if why == "unterminated [:" {
+        "'[:' is never closed by ':]'".into()
+    } else if why == "unterminated [." {
+        "'[.' is never closed by '.]'".into()
+    } else if why == "unterminated [=" {
+        "'[=' is never closed by '=]'".into()
+    } else if let Some(name) = why.strip_prefix("unknown character class ") {
+        format!(
+            "there is no class called {name}; the classes are alnum, alpha, blank, cntrl, digit, graph, lower, print, punct, space, upper and xdigit"
+        )
+    } else if let Some(elem) = why.strip_prefix("invalid collating element ") {
+        format!(
+            "hawkr supports only a single character inside [. .] and [= =], as in [.a.], so {elem} can't be used"
+        )
+    } else if why.starts_with("repetition count above ") {
+        "a repeat count can't be more than 32767".into()
+    } else {
+        why.to_string()
+    }
 }
 
 /// Parse `src` and keep each parenthesized group as [`Node::Group`].
@@ -703,7 +751,7 @@ impl Parser<'_> {
         if let Some(h) = hi
             && h < lo
         {
-            return Err("interval {n,m} with m < n".into());
+            return Err(format!("interval {{{lo},{h}}} with m < n"));
         }
         Ok(Some((lo, hi, k + 1)))
     }
@@ -1097,7 +1145,9 @@ mod tests {
         ] {
             let err = compile(src).unwrap_err();
             assert!(
-                err.ends_with("/: too deeply nested"),
+                err.contains(
+                    "it has more than 2000 levels of nesting, such as brackets inside brackets"
+                ),
                 "{}",
                 &err[err.len() - 40..]
             );
@@ -1117,24 +1167,43 @@ mod tests {
 
     #[test]
     fn errors() {
-        let e =
-            |s: &str, why: &str| assert_eq!(err(s), format!("bad regular expression /{s}/: {why}"));
-        e("*a", "* with nothing to repeat");
-        e("(+a)", "+ with nothing to repeat");
-        e("a|?b", "? with nothing to repeat");
-        e("{2}", "{ with nothing to repeat");
-        e("a{2", "unterminated interval {");
-        e("a{2,1}", "interval {n,m} with m < n");
-        e("a{32768}", "repetition count above 32767");
-        e("a||b", "empty alternative");
-        e("|a", "empty alternative");
-        e("(a", "unmatched (");
-        e("[a", "unterminated [");
-        e("[[:foo:]]", "unknown character class [:foo:]");
-        e("[z-a]", "invalid range z-a");
-        e("[a-[:digit:]]", "character class as range end");
-        e("[[.ab.]]", "invalid collating element [.ab.]");
-        e("[[:alpha]", "unterminated [:");
+        let e = |s: &str, why: &str| {
+            assert_eq!(
+                err(s),
+                format!("/{s}/ isn't a valid regular expression: {why}")
+            )
+        };
+        e("*a", "'*' has nothing before it to repeat");
+        e("(+a)", "'+' has nothing before it to repeat");
+        e("a|?b", "'?' has nothing before it to repeat");
+        e("{2}", "'{' has nothing before it to repeat");
+        e(
+            "a{2",
+            "a repeat count such as {2} or {2,5} is missing its closing '}'",
+        );
+        e(
+            "a{2,1}",
+            "in {2,1} the second number is smaller than the first",
+        );
+        e("a{32768}", "a repeat count can't be more than 32767");
+        e("a||b", "there is nothing on one side of a '|'");
+        e("|a", "there is nothing on one side of a '|'");
+        e("(a", "a '(' is never closed");
+        e("[a", "a '[' is never closed by ']'");
+        e(
+            "[[:foo:]]",
+            "there is no class called [:foo:]; the classes are alnum, alpha, blank, cntrl, digit, graph, lower, print, punct, space, upper and xdigit",
+        );
+        e("[z-a]", "the range z-a runs backwards");
+        e(
+            "[a-[:digit:]]",
+            "a range can't end with a class such as [:digit:]",
+        );
+        e(
+            "[[.ab.]]",
+            "hawkr supports only a single character inside [. .] and [= =], as in [.a.], so [.ab.] can't be used",
+        );
+        e("[[:alpha]", "'[:' is never closed by ':]'");
     }
 
     fn u(s: &[u8]) -> Parsed {
@@ -1193,12 +1262,12 @@ mod tests {
         assert_eq!(u("[[.é.]]".as_bytes()).node, lit("é"));
         assert_eq!(
             u_err("[[=ab=]]"),
-            "bad regular expression /[[=ab=]]/: invalid collating element [=ab=]"
+            "/[[=ab=]]/ isn't a valid regular expression: hawkr supports only a single character inside [. .] and [= =], as in [.a.], so [=ab=] can't be used"
         );
         // Ranges and their errors are by character.
         assert_eq!(
             u_err("[é-a]"),
-            "bad regular expression /[é-a]/: invalid range é-a"
+            "/[é-a]/ isn't a valid regular expression: the range é-a runs backwards"
         );
         assert_eq!(
             u("[à-é]".as_bytes()).node,

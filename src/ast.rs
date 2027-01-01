@@ -273,6 +273,15 @@ pub struct Function {
     pub body: Vec<Stmt>,
 }
 
+/// A warning found while reading the program.  It does not stop the run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Warning {
+    /// The sentence after `warning at line L, column C:`.
+    pub message: String,
+    /// Where the warning points.
+    pub span: crate::source::Span,
+}
+
 /// The whole program.  `functions` keeps definition order (pyawk's dict
 /// does too); `warnings` are printed on stderr before the program runs.
 #[derive(Debug, PartialEq, Default)]
@@ -281,7 +290,7 @@ pub struct Program {
     pub rules: Vec<Rule>,
     pub end: Vec<Vec<Stmt>>,
     pub functions: Vec<Function>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     /// The program units and how joined lines map back to a `-f` file.
     /// Existing tests that build a `Program` by hand leave this empty.
     pub source: crate::source::SourceMap,
@@ -328,6 +337,16 @@ impl Program {
     /// The span of a statement that belongs to this program, if recorded.
     pub fn stmt_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
         self.spans.stmt(stmt)
+    }
+
+    /// The span of the `>`, `>>` or `|` on a print or printf, if it has one.
+    pub fn redirect_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
+        self.spans.redirect(stmt)
+    }
+
+    /// The span of the `<` or `|` on a getline, if it has one.
+    pub fn getline_op_span(&self, expr: &Expr) -> Option<crate::source::Span> {
+        self.spans.getline(expr)
     }
 }
 
@@ -443,7 +462,7 @@ impl Dumper {
                 })
             });
             d.w(", ");
-            d.list(&p.warnings, |d, s| d.quoted(s.as_bytes()));
+            d.list(&p.warnings, |d, w| d.quoted(w.message.as_bytes()));
         });
     }
 

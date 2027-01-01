@@ -106,7 +106,7 @@ impl Regex {
         let limit = nfa::limit(utf8);
         if size > limit {
             return Err(Error::Runtime(format!(
-                "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                 String::from_utf8_lossy(src)
             )));
         }
@@ -115,14 +115,14 @@ impl Regex {
         let kept = if let Some(grouped) = grouped.as_ref().filter(|_| minimal) {
             if minimal::program_size(grouped) > limit {
                 return Err(Error::Runtime(format!(
-                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                     String::from_utf8_lossy(src)
                 )));
             }
             let prog = minimal::compile(grouped);
             if prog.len() > limit {
                 return Err(Error::Runtime(format!(
-                    "bad regular expression /{}/: too big (needs more than {limit} automaton states)",
+                    "/{}/ isn't a valid regular expression: it is too big for hawkr to handle",
                     String::from_utf8_lossy(src)
                 )));
             }
@@ -859,10 +859,7 @@ mod tests {
     #[test]
     fn limits() {
         let e = Regex::new(b"(a{1000}){1001}").err().unwrap().to_string();
-        assert!(
-            e.ends_with("too big (needs more than 1000000 automaton states)"),
-            "{e}"
-        );
+        assert!(e.ends_with("it is too big for hawkr to handle"), "{e}");
         assert!(Regex::new(b"a{32767}").is_ok());
         assert!(Regex::new(b"a{32768}").is_err());
         // Many DFA states: the cache is flushed and matching still works.
@@ -940,7 +937,7 @@ mod tests {
         let err = Regex::with_mode(b"[[:alpha:]]{4000}", true).err().unwrap();
         assert!(
             err.to_string()
-                .ends_with("too big (needs more than 4000000 automaton states)")
+                .ends_with("it is too big for hawkr to handle")
         );
         // An empty match inside a character is never reported.
         let r = ure(br"\351*");

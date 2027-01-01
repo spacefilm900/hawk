@@ -74,6 +74,10 @@ pub struct ResolvedPos {
 pub struct SpanIndex {
     exprs: std::collections::HashMap<usize, Span>,
     stmts: std::collections::HashMap<usize, Span>,
+    /// Span of `>`, `>>` or `|` on a print or printf.
+    redirects: std::collections::HashMap<usize, Span>,
+    /// Span of `<` or `|` on a getline.
+    getlines: std::collections::HashMap<usize, Span>,
 }
 
 impl SpanIndex {
@@ -96,6 +100,28 @@ impl SpanIndex {
     pub fn stmt(&self, stmt: &crate::ast::Stmt) -> Option<Span> {
         self.stmts
             .get(&(stmt as *const crate::ast::Stmt as usize))
+            .copied()
+    }
+
+    pub fn insert_redirect(&mut self, stmt: &crate::ast::Stmt, span: Span) {
+        self.redirects
+            .insert(stmt as *const crate::ast::Stmt as usize, span);
+    }
+
+    pub fn redirect(&self, stmt: &crate::ast::Stmt) -> Option<Span> {
+        self.redirects
+            .get(&(stmt as *const crate::ast::Stmt as usize))
+            .copied()
+    }
+
+    pub fn insert_getline(&mut self, expr: &crate::ast::Expr, span: Span) {
+        self.getlines
+            .insert(expr as *const crate::ast::Expr as usize, span);
+    }
+
+    pub fn getline(&self, expr: &crate::ast::Expr) -> Option<Span> {
+        self.getlines
+            .get(&(expr as *const crate::ast::Expr as usize))
             .copied()
     }
 }
@@ -171,6 +197,9 @@ fn copy_stmt(
             }
             if let (Some((_, x)), Some((_, y))) = (xr, yr) {
                 copy_expr(original, x, y, index);
+            }
+            if let Some(span) = original.redirect_span(a) {
+                index.insert_redirect(b, span);
             }
         }
         (
@@ -311,6 +340,9 @@ fn copy_expr(
             }
             if let (Some(x), Some(y)) = (xs, ys) {
                 copy_expr(original, x, y, index);
+            }
+            if let Some(span) = original.getline_op_span(a) {
+                index.insert_getline(b, span);
             }
         }
         _ => {}

@@ -16,7 +16,7 @@ fn syntax_diagnostic_names_the_f_file_and_the_source_line() {
             text: b"BEGIN { x = }".to_vec(),
         },
     ]);
-    let err = Error::syntax("unexpected token, found '}'", 2);
+    let err = Error::syntax("unexpected '}'", 2);
     let diag = hawkr::diagnostic::describe(
         &err,
         Some(Span {
@@ -34,10 +34,7 @@ fn syntax_diagnostic_names_the_f_file_and_the_source_line() {
     assert_eq!(diag.line_text, b"BEGIN { x = }");
     assert!(diag.input.is_none());
     // The existing message text is unchanged.
-    assert_eq!(
-        err.to_string(),
-        "syntax error at source line 2: unexpected token, found '}'"
-    );
+    assert_eq!(err.to_string(), "syntax error at line 2: unexpected '}'");
 }
 
 #[test]

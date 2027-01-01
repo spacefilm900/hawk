@@ -165,6 +165,8 @@ struct Compiler<'a> {
     code: Vec<Op>,
     spans: Vec<Option<crate::source::Span>>,
     span: Option<crate::source::Span>,
+    /// Operator span of the print or printf now being compiled.
+    redirect_span: Option<crate::source::Span>,
     cx: &'a mut ProgramCx,
     prog: &'a Program,
     locals: Vec<String>,
@@ -185,6 +187,7 @@ impl<'a> Compiler<'a> {
             code: Vec::new(),
             spans: Vec::new(),
             span: None,
+            redirect_span: None,
             cx,
             prog,
             locals: locals.to_vec(),
@@ -198,6 +201,7 @@ impl<'a> Compiler<'a> {
             code: Vec::new(),
             spans: Vec::new(),
             span: self.span,
+            redirect_span: self.redirect_span,
             cx: self.cx,
             prog: self.prog,
             locals: self.locals.clone(),
@@ -288,15 +292,19 @@ impl<'a> Compiler<'a> {
         if let Some(span) = self.prog.stmt_span(s) {
             self.span = Some(span);
         }
+        let saved_redirect = self.redirect_span;
+        self.redirect_span = self.prog.redirect_span(s);
         self.depth += 1;
         if self.depth > 400 {
             self.depth -= 1;
             self.span = saved;
+            self.redirect_span = saved_redirect;
             return Err(Fallback::Limit);
         }
         let result = self.stmt_inner(s);
         self.depth -= 1;
         self.span = saved;
+        self.redirect_span = saved_redirect;
         result
     }
 
@@ -737,7 +745,15 @@ impl<'a> Compiler<'a> {
                 kind,
                 target,
                 source,
-            } => self.getline(*kind, target.as_deref(), source.as_deref())?,
+            } => {
+                let saved = self.span;
+                if let Some(span) = self.prog.getline_op_span(e) {
+                    self.span = Some(span);
+                }
+                let result = self.getline(*kind, target.as_deref(), source.as_deref());
+                self.span = saved;
+                result?;
+            }
             Expr::Group(_) => return Err(Fallback::Other),
         }
         Ok(())
@@ -845,6 +861,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn effect(&mut self, e: &Expr) -> Result<bool, Fallback> {
+        let saved = self.span;
+        if let Some(span) = self.prog.expr_span(e) {
+            self.span = Some(span);
+        }
+        let result = self.effect_inner(e);
+        self.span = saved;
+        result
+    }
+
+    fn effect_inner(&mut self, e: &Expr) -> Result<bool, Fallback> {
         match e {
             Expr::Assign(op, target, value) => {
                 self.assign_store(*op, target, value)?;
@@ -929,6 +955,10 @@ impl<'a> Compiler<'a> {
         match target {
             Expr::Var(name) => self.assign_value(op, name, value)?,
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {
@@ -940,6 +970,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the array name.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -947,6 +979,10 @@ impl<'a> Compiler<'a> {
                 self.store_elem_keep(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
@@ -955,6 +991,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the field.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1024,6 +1062,10 @@ impl<'a> Compiler<'a> {
                 self.store_var(name);
             }
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {
@@ -1033,6 +1075,7 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1040,12 +1083,17 @@ impl<'a> Compiler<'a> {
                 self.store_elem(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1432,7 +1480,14 @@ impl<'a> Compiler<'a> {
             Redirect::Append => 1,
             Redirect::Pipe => 2,
         };
+        // The write instruction carries the operator span.  A later write
+        // failure is moved back to the print or printf when it is reported.
+        let saved = self.span;
+        if let Some(span) = self.redirect_span {
+            self.span = Some(span);
+        }
         self.emit(Op::PrintWrite { kind });
+        self.span = saved;
         Ok(())
     }
 

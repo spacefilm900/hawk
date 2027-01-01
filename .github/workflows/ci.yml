@@ -143,7 +143,7 @@ jobs:
             if [[ $rc -eq 0 ]]; then
               return 0
             fi
-            if [[ $rc -eq 2 ]] && grep -Eq 'nested too deeply|nesting too deep|too deeply nested' /tmp/hawkr-probe.err; then
+            if [[ $rc -eq 2 ]] && grep -Eq 'nested too deeply|calling each other too deeply|levels of nesting' /tmp/hawkr-probe.err; then
               return 0
             fi
             echo "unexpected status: $label" >&2
@@ -172,8 +172,8 @@ jobs:
             out=$("$@" 2>/tmp/hawkr-probe.err)
             rc=$?
             set -e
-            if grep -q 'too deeply nested' /tmp/hawkr-probe.err; then
-              err='too deeply nested'
+            if grep -q 'levels of nesting' /tmp/hawkr-probe.err; then
+              err='levels of nesting'
             else
               err=$(tr '\n' ' ' </tmp/hawkr-probe.err | cut -c1-120)
             fi
@@ -189,7 +189,7 @@ jobs:
             if [[ $rc -eq 0 ]]; then
               return 0
             fi
-            if [[ $rc -eq 2 ]] && grep -q 'too deeply nested' /tmp/hawkr-probe.err; then
+            if [[ $rc -eq 2 ]] && grep -q 'levels of nesting' /tmp/hawkr-probe.err; then
               return 0
             fi
             echo "unexpected status: $label" >&2

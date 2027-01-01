@@ -161,6 +161,35 @@ impl Builtin {
         }
     }
 
+    /// A valid example call, used when the builtin is written without brackets.
+    pub fn bracket_example(self) -> &'static str {
+        use Builtin::*;
+        match self {
+            Length => "length(s)",
+            Substr => "substr(s, 2, 3)",
+            Index => "index(s, \"x\")",
+            Split => "split(s, parts)",
+            Sub => "sub(/a/, \"b\")",
+            Gsub => "gsub(/a/, \"b\")",
+            Match => "match(s, /re/)",
+            Sprintf => "sprintf(\"%d\", n)",
+            Sin => "sin(1)",
+            Cos => "cos(1)",
+            Atan2 => "atan2(1, 2)",
+            Exp => "exp(1)",
+            Log => "log(1)",
+            Sqrt => "sqrt(4)",
+            Int => "int(1.5)",
+            Rand => "rand()",
+            Srand => "srand()",
+            Tolower => "tolower(s)",
+            Toupper => "toupper(s)",
+            System => "system(\"date\")",
+            Close => "close(\"file\")",
+            Fflush => "fflush()",
+        }
+    }
+
     /// The builtin called `name`, if there is one.
     pub fn from_name(name: &str) -> Option<Builtin> {
         use Builtin::*;
@@ -408,6 +437,15 @@ pub fn tokenize_unit(src: &[u8], unit: u32) -> Result<Vec<Token>, Error> {
 
 /// `tokenize`, and on failure the span of the byte where lexing stopped.
 pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source::Span)> {
+    tokenize_located_raw(src).map_err(|(error, span, _)| (error, span))
+}
+
+/// A lex failure: the text error, its span, and raw message bytes when the
+/// text form would replace an invalid byte.
+pub type LexerFailure = (Error, crate::source::Span, Option<Vec<u8>>);
+
+/// Like `tokenize_located`, and on an unexpected byte also the raw message.
+pub fn tokenize_located_raw(src: &[u8]) -> Result<Vec<Token>, LexerFailure> {
     let mut lx = Lexer {
         src,
         pos: 0,
@@ -416,16 +454,19 @@ pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source:
         col: 1,
         unit: 0,
         tokens: Vec::new(),
+        error_span: None,
+        error_bytes: None,
     };
     match lx.run() {
         Ok(()) => Ok(lx.tokens),
         Err(error) => Err((
             error,
-            crate::source::Span {
+            lx.error_span.unwrap_or(crate::source::Span {
                 unit: 0,
                 line: lx.line,
                 column: lx.col,
-            },
+            }),
+            lx.error_bytes,
         )),
     }
 }
@@ -545,13 +586,36 @@ struct Lexer<'a> {
     col: u32,
     unit: u32,
     tokens: Vec<Token>,
+    /// Where a lexer error should point.  Unterminated strings and
+    /// regular expressions point at the opening quote or slash, not at
+    /// the place the scan gave up.
+    error_span: Option<crate::source::Span>,
+    /// Raw bytes of an unexpected-character message, so an invalid byte
+    /// such as 0xff is not replaced with U+FFFD.
+    error_bytes: Option<Vec<u8>>,
 }
 
 // `impl` blocks hold the methods of a type.  `&mut self` means the method
 // may modify the lexer.
 impl Lexer<'_> {
-    fn error(&self, msg: &str) -> Error {
+    fn error(&mut self, msg: &str) -> Error {
+        if self.error_span.is_none() {
+            self.error_span = Some(crate::source::Span {
+                unit: self.unit,
+                line: self.line,
+                column: self.col,
+            });
+        }
         Error::syntax(msg, self.line)
+    }
+
+    /// Point a later lexer error at this line and column.
+    fn mark_error_at(&mut self, line: u32, column: u32) {
+        self.error_span = Some(crate::source::Span {
+            unit: self.unit,
+            line,
+            column,
+        });
     }
 
     /// The previous token, if any.  `Option<&Tok>` is either `None` or a
@@ -671,7 +735,9 @@ impl Lexer<'_> {
             let c = match self.at(i) {
                 None | Some(b'\n') => {
                     self.sync_error_col(i);
-                    return Err(self.error("unterminated string"));
+                    // The approved message points at the opening quote.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this string has no closing \""));
                 }
                 Some(c) => c,
             };
@@ -737,7 +803,9 @@ impl Lexer<'_> {
             let c = match self.at(i) {
                 None | Some(b'\n') => {
                     self.sync_error_col(i);
-                    return Err(self.error("unterminated regular expression"));
+                    // The approved message points at the opening slash.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this regular expression has no closing /"));
                 }
                 Some(c) => c,
             };
@@ -885,12 +953,28 @@ impl Lexer<'_> {
                 Ok(())
             }
             None => {
-                // `escape_ascii` shows a non-printable byte as `\xNN`.
-                let shown = rest[0].escape_ascii();
-                Err(self.error(&format!("unexpected character '{shown}'")))
+                // Show the character itself, including a non-ASCII letter
+                // such as é.  A byte that is not part of a UTF-8 character
+                // is shown as that one byte.
+                let shown = show_unexpected(rest);
+                self.mark_error_at(self.line, self.col);
+                let mut msg = Vec::from(&b"'"[..]);
+                msg.extend_from_slice(&shown);
+                msg.extend_from_slice(b"' isn't part of the AWK language");
+                self.error_bytes = Some(msg.clone());
+                Err(self.error(&String::from_utf8_lossy(&msg)))
             }
         }
     }
+}
+
+/// The character an unexpected-character error names.
+///
+/// A valid UTF-8 sequence is shown as that character, so `é` is not
+/// printed as a byte code.  Any other byte is shown as itself.
+fn show_unexpected(rest: &[u8]) -> Vec<u8> {
+    let n = crate::charset::char_len(rest, 0).max(1).min(rest.len());
+    rest[..n].to_vec()
 }
 
 /// Position of `needle` within `hay`, if present.
@@ -1059,7 +1143,7 @@ mod tests {
         // a NL /x\ny/ d EOF
         assert_eq!(lines, [1, 1, 2, 3, 3]);
         let e = tokenize(b"\n/x\\\ny").unwrap_err().to_string();
-        assert!(e.starts_with("syntax error at source line 3"), "{e}");
+        assert!(e.starts_with("syntax error at line 3"), "{e}");
     }
 
     #[test]
@@ -1232,25 +1316,25 @@ mod tests {
         let err = |src: &[u8]| tokenize(src).unwrap_err().to_string();
         assert_eq!(
             err(b"\"unterminated"),
-            "syntax error at source line 1: unterminated string"
+            "syntax error at line 1: this string has no closing \""
         );
         assert_eq!(
             err(b"x\n\"a\nb\""),
-            "syntax error at source line 2: unterminated string"
+            "syntax error at line 2: this string has no closing \""
         );
         assert_eq!(
             err(b"/unterminated"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         assert_eq!(
             err(b"/a\n/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // A character class such as [:alpha:] must close on its own line;
         // the regex may not run on to a `:]` further down the program.
         assert_eq!(
             err(b"/[[:a/\n:]]/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // ... but a backslash-newline continues the regex on the next line.
         assert_eq!(
@@ -1259,11 +1343,11 @@ mod tests {
         );
         assert_eq!(
             err(b"a @ b"),
-            "syntax error at source line 1: unexpected character '@'"
+            "syntax error at line 1: '@' isn't part of the AWK language"
         );
         assert_eq!(
             err(b"a \xc3\xa9"),
-            "syntax error at source line 1: unexpected character '\\xc3'"
+            "syntax error at line 1: 'é' isn't part of the AWK language"
         );
     }
 
@@ -1307,9 +1391,9 @@ mod tests {
     #[test]
     fn continued_unterminated_string_error_column_matches_its_line() {
         let (_err, span) = tokenize_located(b"    \"a\\\nb").unwrap_err();
-        // After the continuation the scan is on line 2, which holds only `b`.
-        assert_eq!(span.line, 2);
-        assert_eq!(span.column, 2);
+        // The message points at the opening quote, which is on line 1.
+        assert_eq!(span.line, 1);
+        assert_eq!(span.column, 5);
     }
 
     #[test]

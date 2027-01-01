@@ -96,9 +96,12 @@ pub struct Io {
 /// and pyawk (mawk quietly fails instead).  `what` is "print" or "getline".
 fn check_name(name: &[u8], what: &str) -> Result<(), Error> {
     if name.is_empty() {
-        return Err(Error::Runtime(format!(
-            "null file name in {what} redirection"
-        )));
+        let msg = if what == "getline" {
+            "this getline has an empty file name"
+        } else {
+            "this output redirection has an empty file name"
+        };
+        return Err(Error::Runtime(msg.into()));
     }
     Ok(())
 }
@@ -110,11 +113,13 @@ pub fn write_error(e: io::Error, name: &[u8]) -> Error {
     if e.kind() == io::ErrorKind::BrokenPipe {
         Error::BrokenPipe
     } else {
-        Error::Runtime(format!(
-            "write error on {} ({})",
-            String::from_utf8_lossy(name),
-            strerror(&e)
-        ))
+        {
+            let mut text = b"can't write to ".to_vec();
+            text.extend_from_slice(name);
+            text.extend_from_slice(b": ");
+            text.extend_from_slice(strerror(&e).as_bytes());
+            Error::RuntimeBytes(text)
+        }
     }
 }
 
@@ -200,7 +205,7 @@ impl Io {
     /// standard output is flushed first, to keep the two in a sensible
     /// order.  A failure (`2>/dev/full`) stops the program with status 2,
     /// as in mawk, onetrue-awk and gawk; the message itself is lost.
-    fn write_stderr(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub(crate) fn write_stderr(&mut self, data: &[u8]) -> Result<(), Error> {
         let _ = self.stdout.flush();
         io::stderr()
             .write_all(data)
@@ -212,11 +217,18 @@ impl Io {
     /// the caller before this.
     fn open_output(&mut self, kind: Redirect, name: &[u8]) -> Result<Output, Error> {
         let fail = |e: io::Error| {
-            Error::Runtime(format!(
-                "can't redirect to {} ({})",
-                String::from_utf8_lossy(name),
-                strerror(&e)
-            ))
+            let mut text = Vec::new();
+            if matches!(kind, Redirect::Pipe) {
+                text.extend_from_slice(b"can't start the command '");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b"': ");
+            } else {
+                text.extend_from_slice(b"can't open ");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b" for writing: ");
+            }
+            text.extend_from_slice(strerror(&e).as_bytes());
+            Error::RuntimeBytes(text)
         };
         let path = OsStr::from_bytes(name);
         match kind {
@@ -277,11 +289,11 @@ impl Io {
             check_name(cmd, "getline")?;
             self.flush_all()?;
             let mut child = shell(cmd).stdout(Stdio::piped()).spawn().map_err(|e| {
-                Error::Runtime(format!(
-                    "can't open pipe {} ({})",
-                    String::from_utf8_lossy(cmd),
-                    strerror(&e)
-                ))
+                let mut text = b"can't start the command '".to_vec();
+                text.extend_from_slice(cmd);
+                text.extend_from_slice(b"': ");
+                text.extend_from_slice(strerror(&e).as_bytes());
+                Error::RuntimeBytes(text)
             })?;
             let pipe = child.stdout.take().unwrap();
             let input = Input {
@@ -426,7 +438,7 @@ impl Io {
         // onetrue-awk, gawk and pyawk report it and exit with status 2.
         self.stdout.flush().map_err(|e| match e.kind() {
             io::ErrorKind::BrokenPipe => Error::BrokenPipe,
-            _ => Error::Runtime(format!("write error on standard output ({})", strerror(&e))),
+            _ => Error::Runtime(format!("can't write to standard output: {}", strerror(&e))),
         })?;
         match first_error {
             Some(e) => Err(e),
