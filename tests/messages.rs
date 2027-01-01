@@ -844,6 +844,20 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn getline_source_print_keeps_its_location_for_a_deferred_write_error() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\nBEGIN { getline x < source() }";
+    let (err, rc) = hawkr(&[prog], "", true);
+    assert_eq!(rc, 2, "{err}");
+    assert_eq!(
+        err,
+        "hawkr: error at line 1, column 21: can't write to /dev/full: No space left on device\n    after reading all the input\n    function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\n                        ^\n"
+    );
+}
+
+#[test]
 fn getline_field_target_error_points_at_the_field() {
     check(
         &["BEGIN { getline $(-1) < \"/dev/null\" }"],
