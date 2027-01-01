@@ -333,6 +333,21 @@ class TestingDocLimits(unittest.TestCase):
             docs,
         )
 
+    def test_slowdown_sentence_includes_the_noise_guard(self):
+        repo = Path(__file__).resolve().parent.parent
+        import slowdown
+
+        verdict = slowdown.judge_workload("x", [0.100] * 5, [0.125] * 5)
+        self.assertEqual(verdict.kind, "ok")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+        self.assertLess(verdict.head_median - verdict.base_median, 0.03)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "A workload counts as slower when the new build takes at least 20% longer "
+            "and at least 0.03 seconds longer.",
+            docs,
+        )
+
 
 class ReleaseArchive(unittest.TestCase):
     """The release packaging step must put examples/ in every archive."""
