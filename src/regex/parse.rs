@@ -177,7 +177,7 @@ fn reword_regex(why: &str) -> String {
     if why == "unexpected )" {
         "there is a ')' with no '(' before it".into()
     } else if why == "too deeply nested" {
-        "it has more than 2000 levels of brackets inside brackets".into()
+        "it has more than 2000 levels of nesting, such as brackets inside brackets".into()
     } else if why == "empty alternative" {
         "there is nothing on one side of a '|'".into()
     } else if let Some(op) = why.strip_suffix(" with nothing to repeat") {
@@ -1145,7 +1145,9 @@ mod tests {
         ] {
             let err = compile(src).unwrap_err();
             assert!(
-                err.contains("it has more than 2000 levels of brackets inside brackets"),
+                err.contains(
+                    "it has more than 2000 levels of nesting, such as brackets inside brackets"
+                ),
                 "{}",
                 &err[err.len() - 40..]
             );

@@ -217,6 +217,24 @@ impl Vm {
             self.fail_pc = pc.saturating_sub(1);
             if matches!(result, Err(crate::interp::Unwind::Err(_))) && interp.error_span.is_none() {
                 interp.error_span = self.fail_span(compiled, spans);
+                // A write failure stays on the print or printf.  Other
+                // redirect and getline failures keep the operator span
+                // recorded on the failing instruction.
+                if let Err(crate::interp::Unwind::Err(crate::error::Error::Runtime(msg))) = &result
+                    && msg.starts_with("can't write to ")
+                    && !msg.starts_with("can't write to standard output:")
+                {
+                    interp.error_span = interp.io_span.or(interp.error_span);
+                } else if let Err(crate::interp::Unwind::Err(crate::error::Error::Runtime(msg))) =
+                    &result
+                    && (msg == "this output redirection has an empty file name"
+                        || msg == "this getline has an empty file name"
+                        || (msg.starts_with("can't open ") && msg.contains(" for writing:"))
+                        || msg.starts_with("can't start the command ")
+                        || msg.starts_with("can't read input file "))
+                {
+                    interp.error_span = interp.op_span.or(interp.error_span);
+                }
             }
             interp.vm_unwind_frames(frame_base);
             self.rs_snap.truncate(rs_base);
@@ -688,6 +706,7 @@ impl Vm {
                         2 => Some(crate::ast::Redirect::Pipe),
                         _ => Some(crate::ast::Redirect::Write),
                     };
+                    interp.op_span = self.op_span(compiled, spans, *func_ix, *pc);
                     interp.vm_output(redirect, &dest, &self.print_line)?;
                 }
                 Op::PrintRecord => interp.vm_print_record()?,
@@ -1031,6 +1050,7 @@ impl Vm {
                 }
                 Op::Getline { kind, target } => {
                     interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
+                    interp.op_span = interp.io_span;
                     // The source is evaluated first, then the target, so the
                     // target's index or key is on top of the source.
                     let place = self.getline_place(interp, target)?;

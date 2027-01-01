@@ -301,7 +301,7 @@ fn on_big_stack<F: FnOnce(usize) -> i32 + Send + 'static>(job: F) -> i32 {
                 _ => {
                     report_bytes(&crate::diagnostic::render(
                         crate::diagnostic::Shape::Internal,
-                        "internal error: internal error",
+                        "internal error: the worker thread stopped unexpectedly",
                         None,
                         None,
                     ));

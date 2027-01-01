@@ -109,52 +109,81 @@ pub fn runtime_shape(msg: &str) -> Shape {
 }
 
 /// The approved hint for a message, if that message has one.
-pub fn hint_for(msg: &str) -> Option<&'static str> {
+pub fn hint_for(msg: &str) -> Option<String> {
     if msg == "this string has no closing \"" {
-        Some("a string must end on the line where it starts; use \\n for a line break")
+        Some("a string must end on the line where it starts; use \\n for a line break".into())
     } else if msg == "this regular expression has no closing /" {
-        Some("to match a / inside it, write \\/")
+        Some("to match a / inside it, write \\/".into())
     } else if msg.starts_with("the program ended before the '{'") {
-        Some("add a '}' to close it")
+        Some("add a '}' to close it".into())
     } else if msg == "the program is nested too deeply to read" {
-        Some("move some of the inner parts into functions")
+        Some("move some of the inner parts into functions".into())
     } else if msg.contains("is an array, so it can't be used as a single value") {
-        Some("use an element such as a[\"key\"], or loop over it with for (k in a)")
+        Some("use an element such as a[\"key\"], or loop over it with for (k in a)".into())
     } else if msg.contains("is an array, so it can't be given a single value") {
-        Some("assign to an element instead, such as a[\"key\"] = 2")
+        Some("assign to an element instead, such as a[\"key\"] = 2".into())
     } else if msg.contains("already holds a single value, so it can't be used as an array") {
-        Some("use a different name for the array")
+        Some("use a different name for the array".into())
     } else if msg == "this expression is nested too deeply to work out" {
-        Some("split it into smaller steps using variables")
+        Some("split it into smaller steps using variables".into())
     } else if msg.ends_with("there is a ')' with no '(' before it") {
-        Some("to match a ) itself, write \\)")
+        Some("to match a ) itself, write \\)".into())
     } else if msg.ends_with("there is nothing on one side of a '|'") {
-        Some("to match a | itself, write \\|")
+        Some("to match a | itself, write \\|".into())
     } else if msg.ends_with("'*' has nothing before it to repeat") {
-        Some("to match a * itself, write \\*")
+        Some("to match a * itself, write \\*".into())
     } else if msg.ends_with("'+' has nothing before it to repeat") {
-        Some("to match a + itself, write \\+")
+        Some("to match a + itself, write \\+".into())
     } else if msg.ends_with("'?' has nothing before it to repeat") {
-        Some("to match a ? itself, write \\?")
+        Some("to match a ? itself, write \\?".into())
     } else if msg.ends_with("'{' has nothing before it to repeat") {
-        Some("to match a { itself, write \\{")
+        Some("to match a { itself, write \\{".into())
     } else if msg.ends_with("a '(' is never closed") {
-        Some("add a ')', or write \\( to match a ( itself")
+        Some("add a ')', or write \\( to match a ( itself".into())
     } else if msg.contains("the second number is smaller than the first") {
-        Some("write {2,3}")
+        Some("write {2,3}".into())
     } else if msg.ends_with("a range can't end with a class such as [:digit:]") {
-        Some("list them separately, as in [a[:digit:]]")
+        Some("list them separately, as in [a[:digit:]]".into())
     } else if msg.contains("runs backwards") {
-        Some("write a-z")
+        Some(reversed_range_hint(msg))
     } else if msg.ends_with("it is too big for hawkr to handle") {
-        Some("use smaller repeat counts")
+        Some("use smaller repeat counts".into())
     } else if msg == "this output redirection has an empty file name"
         || msg == "this getline has an empty file name"
     {
-        Some("check that the variable holding the file name has a value")
+        Some("check that the variable holding the file name has a value".into())
     } else {
         None
     }
+}
+
+/// `the range 9-0 runs backwards` hints `write 0-9`.
+fn reversed_range_hint(msg: &str) -> String {
+    let Some(rest) = msg.split("the range ").nth(1) else {
+        return "write a-z".into();
+    };
+    let Some(range) = rest.strip_suffix(" runs backwards") else {
+        return "write a-z".into();
+    };
+    format!("write {}", reverse_range(range))
+}
+
+/// Reverse `LO-HI`, including a `-` that is itself one end of the range.
+fn reverse_range(range: &str) -> String {
+    if let Some(hi) = range.strip_prefix("--") {
+        return format!("{hi}--");
+    }
+    if range.starts_with('-') && range.len() > 1 {
+        let hi = &range[2.min(range.len())..];
+        return format!("{hi}--");
+    }
+    if let Some(lo) = range.strip_suffix("--") {
+        return format!("-{lo}");
+    }
+    if let Some((lo, hi)) = range.split_once('-') {
+        return format!("{hi}-{lo}");
+    }
+    range.to_string()
 }
 
 /// Render one diagnostic as the bytes written to stderr, including the
@@ -293,7 +322,8 @@ pub fn render_error(
         Shape::Syntax | Shape::Runtime | Shape::Warning => Some(describe(error, span, map, input)),
         Shape::Plain | Shape::Internal => None,
     };
-    render(shape, msg, diag.as_ref(), hint_for(msg))
+    let hint = hint_for(msg);
+    render(shape, msg, diag.as_ref(), hint.as_deref())
 }
 
 /// Render a located syntax error, preferring raw message bytes when present.

@@ -161,6 +161,35 @@ impl Builtin {
         }
     }
 
+    /// A valid example call, used when the builtin is written without brackets.
+    pub fn bracket_example(self) -> &'static str {
+        use Builtin::*;
+        match self {
+            Length => "length(s)",
+            Substr => "substr(s, 2, 3)",
+            Index => "index(s, \"x\")",
+            Split => "split(s, parts)",
+            Sub => "sub(/a/, \"b\")",
+            Gsub => "gsub(/a/, \"b\")",
+            Match => "match(s, /re/)",
+            Sprintf => "sprintf(\"%d\", n)",
+            Sin => "sin(1)",
+            Cos => "cos(1)",
+            Atan2 => "atan2(1, 2)",
+            Exp => "exp(1)",
+            Log => "log(1)",
+            Sqrt => "sqrt(4)",
+            Int => "int(1.5)",
+            Rand => "rand()",
+            Srand => "srand()",
+            Tolower => "tolower(s)",
+            Toupper => "toupper(s)",
+            System => "system(\"date\")",
+            Close => "close(\"file\")",
+            Fflush => "fflush()",
+        }
+    }
+
     /// The builtin called `name`, if there is one.
     pub fn from_name(name: &str) -> Option<Builtin> {
         use Builtin::*;

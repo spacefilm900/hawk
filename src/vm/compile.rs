@@ -165,6 +165,8 @@ struct Compiler<'a> {
     code: Vec<Op>,
     spans: Vec<Option<crate::source::Span>>,
     span: Option<crate::source::Span>,
+    /// Operator span of the print or printf now being compiled.
+    redirect_span: Option<crate::source::Span>,
     cx: &'a mut ProgramCx,
     prog: &'a Program,
     locals: Vec<String>,
@@ -185,6 +187,7 @@ impl<'a> Compiler<'a> {
             code: Vec::new(),
             spans: Vec::new(),
             span: None,
+            redirect_span: None,
             cx,
             prog,
             locals: locals.to_vec(),
@@ -198,6 +201,7 @@ impl<'a> Compiler<'a> {
             code: Vec::new(),
             spans: Vec::new(),
             span: self.span,
+            redirect_span: self.redirect_span,
             cx: self.cx,
             prog: self.prog,
             locals: self.locals.clone(),
@@ -288,15 +292,19 @@ impl<'a> Compiler<'a> {
         if let Some(span) = self.prog.stmt_span(s) {
             self.span = Some(span);
         }
+        let saved_redirect = self.redirect_span;
+        self.redirect_span = self.prog.redirect_span(s);
         self.depth += 1;
         if self.depth > 400 {
             self.depth -= 1;
             self.span = saved;
+            self.redirect_span = saved_redirect;
             return Err(Fallback::Limit);
         }
         let result = self.stmt_inner(s);
         self.depth -= 1;
         self.span = saved;
+        self.redirect_span = saved_redirect;
         result
     }
 
@@ -737,7 +745,15 @@ impl<'a> Compiler<'a> {
                 kind,
                 target,
                 source,
-            } => self.getline(*kind, target.as_deref(), source.as_deref())?,
+            } => {
+                let saved = self.span;
+                if let Some(span) = self.prog.getline_op_span(e) {
+                    self.span = Some(span);
+                }
+                let result = self.getline(*kind, target.as_deref(), source.as_deref());
+                self.span = saved;
+                result?;
+            }
             Expr::Group(_) => return Err(Fallback::Other),
         }
         Ok(())
@@ -1464,7 +1480,14 @@ impl<'a> Compiler<'a> {
             Redirect::Append => 1,
             Redirect::Pipe => 2,
         };
+        // The write instruction carries the operator span.  A later write
+        // failure is moved back to the print or printf when it is reported.
+        let saved = self.span;
+        if let Some(span) = self.redirect_span {
+            self.span = Some(span);
+        }
         self.emit(Op::PrintWrite { kind });
+        self.span = saved;
         Ok(())
     }
 

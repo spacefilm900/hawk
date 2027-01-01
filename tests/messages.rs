@@ -285,7 +285,7 @@ fn syntax_messages() {
     check(
         &["BEGIN { print sqrt 4 }"],
         "",
-        "hawkr: syntax error at line 1, column 20: sqrt needs brackets around its argument, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                       ^\n",
+        "hawkr: syntax error at line 1, column 20: sqrt needs brackets, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                       ^\n",
         2,
     );
     check(
@@ -446,6 +446,10 @@ fn regex_runtime_messages() {
             "hawkr: error at line 1, column 15: /[z-a]/ isn't a valid regular expression: the range z-a runs backwards\n    before reading any input\n    BEGIN { print match(\"a\", \"[z-a]\") }\n                  ^\nhint: write a-z\n",
         ),
         (
+            "BEGIN { print match(\"a\", \"[9-0]\") }",
+            "hawkr: error at line 1, column 15: /[9-0]/ isn't a valid regular expression: the range 9-0 runs backwards\n    before reading any input\n    BEGIN { print match(\"a\", \"[9-0]\") }\n                  ^\nhint: write 0-9\n",
+        ),
+        (
             "BEGIN { print match(\"a\", \"[[:alpha]\") }",
             "hawkr: error at line 1, column 15: /[[:alpha]/ isn't a valid regular expression: '[:' is never closed by ':]'\n    before reading any input\n    BEGIN { print match(\"a\", \"[[:alpha]\") }\n                  ^\n",
         ),
@@ -501,13 +505,13 @@ fn input_and_io_messages() {
     check(
         &["BEGIN { print \"x\" > \"\" }"],
         "",
-        "hawkr: error at line 1, column 9: this output redirection has an empty file name\n    before reading any input\n    BEGIN { print \"x\" > \"\" }\n            ^\nhint: check that the variable holding the file name has a value\n",
+        "hawkr: error at line 1, column 19: this output redirection has an empty file name\n    before reading any input\n    BEGIN { print \"x\" > \"\" }\n                      ^\nhint: check that the variable holding the file name has a value\n",
         2,
     );
     check(
         &["BEGIN { getline x < \"\" }"],
         "",
-        "hawkr: error at line 1, column 9: this getline has an empty file name\n    before reading any input\n    BEGIN { getline x < \"\" }\n            ^\nhint: check that the variable holding the file name has a value\n",
+        "hawkr: error at line 1, column 19: this getline has an empty file name\n    before reading any input\n    BEGIN { getline x < \"\" }\n                      ^\nhint: check that the variable holding the file name has a value\n",
         2,
     );
     if std::path::Path::new("/dev/full").exists() {
@@ -521,7 +525,7 @@ fn input_and_io_messages() {
     check(
         &["BEGIN { print \"x\" > \"no-such-dir/out.txt\" }"],
         "",
-        "hawkr: error at line 1, column 9: can't open no-such-dir/out.txt for writing: No such file or directory\n    before reading any input\n    BEGIN { print \"x\" > \"no-such-dir/out.txt\" }\n            ^\n",
+        "hawkr: error at line 1, column 19: can't open no-such-dir/out.txt for writing: No such file or directory\n    before reading any input\n    BEGIN { print \"x\" > \"no-such-dir/out.txt\" }\n                      ^\n",
         2,
     );
 }
@@ -649,10 +653,10 @@ fn review_locations_stay_on_the_failing_construct() {
     check(
         &["BEGIN { print \"previous\"; if (sprintf(\"%s%s\")) print 1 }"],
         "",
-        "hawkr: warning at line 1, column 31: this sprintf format asks for 2 values but is given only 0; the missing ones are printed as empty\n    BEGIN { print \"previous\"; if (sprintf(\"%s%s\")) print 1 }\n                                  ^\n",
+        "hawkr: warning at line 1, column 31: this sprintf format asks for 2 values but is given only 0; the missing ones are treated as empty\n    BEGIN { print \"previous\"; if (sprintf(\"%s%s\")) print 1 }\n                                  ^\n",
         0,
     );
-    let nested = "hawkr: warning at line 1, column 15: this sprintf format asks for 2 values but is given only 1; the missing one is printed as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                  ^\nhawkr: warning at line 1, column 31: this sprintf format asks for 1 value but is given only 0; the missing one is printed as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                                  ^\n";
+    let nested = "hawkr: warning at line 1, column 15: this sprintf format asks for 2 values but is given only 1; the missing one is treated as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                  ^\nhawkr: warning at line 1, column 31: this sprintf format asks for 1 value but is given only 0; the missing one is treated as empty\n    BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }\n                                  ^\n";
     check(
         &["BEGIN { print sprintf(\"%s%s\", sprintf(\"%s\")) }"],
         "",

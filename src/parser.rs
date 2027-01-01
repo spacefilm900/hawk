@@ -160,7 +160,13 @@ pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program
     match parser.parse_program() {
         Ok(mut prog) => {
             prog.source = map.clone();
-            prog.spans = index_spans(&prog, &parser.expr_spans, &parser.stmt_spans);
+            prog.spans = index_spans(
+                &prog,
+                &parser.expr_spans,
+                &parser.stmt_spans,
+                &parser.redirect_spans,
+                &parser.getline_spans,
+            );
             Ok(prog)
         }
         Err(error) => Err(LocatedError {
@@ -314,6 +320,12 @@ struct Parser {
     expr_spans: Vec<Span>,
     /// Spans of statements, in the same finished order.
     stmt_spans: Vec<Span>,
+    /// Operator span of each print/printf, in finished order.  `None` when
+    /// the statement has no redirection.
+    redirect_spans: Vec<Option<Span>>,
+    /// Operator span of each getline, in finished order.  `None` for a
+    /// plain `getline`.
+    getline_spans: Vec<Option<Span>>,
     /// Span of the syntax-error site, filled in when an error is built.
     last_error_span: Option<Span>,
 }
@@ -356,6 +368,8 @@ impl Parser {
             group_awaits_in: false,
             expr_spans: Vec::new(),
             stmt_spans: Vec::new(),
+            redirect_spans: Vec::new(),
+            getline_spans: Vec::new(),
             last_error_span: None,
         }
     }
@@ -1289,7 +1303,9 @@ impl Parser {
             _ => None,
         };
         let mut redirect = None;
+        let mut redirect_span = None;
         if let Some(kind) = kind {
+            redirect_span = Some(self.span());
             self.advance();
             // Parsed at concatenation level (like gawk): `> "a" "b"` writes
             // to file "ab"; a ?: or comparison target needs parentheses.
@@ -1298,6 +1314,7 @@ impl Parser {
         }
         // A bare `printf` (no format) prints nothing: onetrue-awk and gawk
         // accept it, mawk rejects it.
+        self.redirect_spans.push(redirect_span);
         Ok(self.note_stmt(
             span,
             if is_printf {
@@ -1492,6 +1509,7 @@ impl Parser {
             self.advance();
             self.advance();
             let target = self.parse_optional_lvalue()?;
+            self.getline_spans.push(Some(span));
             left = self.note_expr(
                 span,
                 Expr::Getline {
@@ -1801,7 +1819,16 @@ impl Parser {
                 if self.accept(&Tok::Lt) {
                     // A tight operand: `getline < "a" "b"` is
                     // `(getline < "a") "b"`.
+                    // `accept` has already moved past `<`, so the operator
+                    // is the previous token.
+                    let tok = &self.tokens[self.pos - 1];
+                    let op = Span {
+                        unit: tok.unit,
+                        line: tok.line,
+                        column: tok.column,
+                    };
                     let source = self.parse_postfix()?;
+                    self.getline_spans.push(Some(op));
                     return Ok(self.note_expr(
                         span,
                         Expr::Getline {
@@ -1811,6 +1838,7 @@ impl Parser {
                         },
                     ));
                 }
+                self.getline_spans.push(None);
                 Ok(self.note_expr(
                     span,
                     Expr::Getline {
@@ -1843,9 +1871,9 @@ impl Parser {
                 return Ok(self.note_expr(builtin_span, Expr::Call(b, Vec::new())));
             }
             return Err(self.error(&format!(
-                "{} needs brackets around its argument, as in {}(4)",
+                "{} needs brackets, as in {}",
                 b.name(),
-                b.name()
+                b.bracket_example()
             )));
         }
         let mut parenthesised = Vec::new();
@@ -1862,8 +1890,9 @@ impl Parser {
                     args.len()
                 )
             } else if hi == usize::MAX {
+                let word = if lo == 1 { "argument" } else { "arguments" };
                 format!(
-                    "{} takes at least {lo} arguments, but is given {}",
+                    "{} takes at least {lo} {word}, but is given {}",
                     b.name(),
                     args.len()
                 )
@@ -1955,144 +1984,112 @@ fn index_spans(
     prog: &Program,
     expr_spans: &[Span],
     stmt_spans: &[Span],
+    redirect_spans: &[Option<Span>],
+    getline_spans: &[Option<Span>],
 ) -> crate::source::SpanIndex {
-    let mut index = crate::source::SpanIndex::default();
-    let mut ei = 0usize;
-    let mut si = 0usize;
+    let mut walk = SpanWalk {
+        expr_spans,
+        stmt_spans,
+        redirect_spans,
+        getline_spans,
+        ei: 0,
+        si: 0,
+        ri: 0,
+        gi: 0,
+        index: crate::source::SpanIndex::default(),
+    };
     // Parse order, not BEGIN-then-rules-then-END-then-functions: a
     // function may be written before BEGIN, and the span vectors follow
     // the order the parser finished each item.
     if prog.item_order.is_empty() {
         for block in &prog.begin {
-            index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
+            index_stmts(block, &mut walk);
         }
         for rule in &prog.rules {
-            index_rule(rule, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
+            index_rule(rule, &mut walk);
         }
         for block in &prog.end {
-            index_stmts(block, expr_spans, stmt_spans, &mut ei, &mut si, &mut index);
+            index_stmts(block, &mut walk);
         }
         for f in &prog.functions {
-            index_stmts(
-                &f.body, expr_spans, stmt_spans, &mut ei, &mut si, &mut index,
-            );
+            index_stmts(&f.body, &mut walk);
         }
     } else {
         for item in &prog.item_order {
             match *item {
-                crate::ast::TopItem::Begin(i) => {
-                    index_stmts(
-                        &prog.begin[i],
-                        expr_spans,
-                        stmt_spans,
-                        &mut ei,
-                        &mut si,
-                        &mut index,
-                    );
-                }
-                crate::ast::TopItem::Rule(i) => {
-                    index_rule(
-                        &prog.rules[i],
-                        expr_spans,
-                        stmt_spans,
-                        &mut ei,
-                        &mut si,
-                        &mut index,
-                    );
-                }
-                crate::ast::TopItem::End(i) => {
-                    index_stmts(
-                        &prog.end[i],
-                        expr_spans,
-                        stmt_spans,
-                        &mut ei,
-                        &mut si,
-                        &mut index,
-                    );
-                }
-                crate::ast::TopItem::Function(i) => {
-                    index_stmts(
-                        &prog.functions[i].body,
-                        expr_spans,
-                        stmt_spans,
-                        &mut ei,
-                        &mut si,
-                        &mut index,
-                    );
-                }
+                crate::ast::TopItem::Begin(i) => index_stmts(&prog.begin[i], &mut walk),
+                crate::ast::TopItem::Rule(i) => index_rule(&prog.rules[i], &mut walk),
+                crate::ast::TopItem::End(i) => index_stmts(&prog.end[i], &mut walk),
+                crate::ast::TopItem::Function(i) => index_stmts(&prog.functions[i].body, &mut walk),
             }
         }
     }
-    index
+    walk.index
 }
 
-fn index_rule(
-    rule: &crate::ast::Rule,
-    expr_spans: &[Span],
-    stmt_spans: &[Span],
-    ei: &mut usize,
-    si: &mut usize,
-    index: &mut crate::source::SpanIndex,
-) {
+/// Cursors into the span lists recorded while parsing.
+struct SpanWalk<'a> {
+    expr_spans: &'a [Span],
+    stmt_spans: &'a [Span],
+    redirect_spans: &'a [Option<Span>],
+    getline_spans: &'a [Option<Span>],
+    ei: usize,
+    si: usize,
+    ri: usize,
+    gi: usize,
+    index: crate::source::SpanIndex,
+}
+
+fn index_rule(rule: &crate::ast::Rule, walk: &mut SpanWalk<'_>) {
     if let Some(p) = &rule.pattern {
-        index_expr(p, expr_spans, ei, index);
+        index_expr(p, walk);
     }
     if let Some(e) = &rule.end {
-        index_expr(e, expr_spans, ei, index);
+        index_expr(e, walk);
     }
     if let Some(body) = &rule.action {
-        index_stmts(body, expr_spans, stmt_spans, ei, si, index);
+        index_stmts(body, walk);
     }
 }
 
-fn index_stmts(
-    body: &[Stmt],
-    expr_spans: &[Span],
-    stmt_spans: &[Span],
-    ei: &mut usize,
-    si: &mut usize,
-    index: &mut crate::source::SpanIndex,
-) {
+fn index_stmts(body: &[Stmt], walk: &mut SpanWalk<'_>) {
     for stmt in body {
-        index_stmt(stmt, expr_spans, stmt_spans, ei, si, index);
+        index_stmt(stmt, walk);
     }
 }
 
-fn index_stmt(
-    stmt: &Stmt,
-    expr_spans: &[Span],
-    stmt_spans: &[Span],
-    ei: &mut usize,
-    si: &mut usize,
-    index: &mut crate::source::SpanIndex,
-) {
+fn index_stmt(stmt: &Stmt, walk: &mut SpanWalk<'_>) {
     match stmt {
-        Stmt::Block(body) => index_stmts(body, expr_spans, stmt_spans, ei, si, index),
-        Stmt::Expr(e) => index_expr(e, expr_spans, ei, index),
+        Stmt::Block(body) => index_stmts(body, walk),
+        Stmt::Expr(e) => index_expr(e, walk),
         Stmt::Print { args, redirect } | Stmt::Printf { args, redirect } => {
             for a in args {
-                index_expr(a, expr_spans, ei, index);
+                index_expr(a, walk);
             }
             if let Some((_, dest)) = redirect {
-                index_expr(dest, expr_spans, ei, index);
+                index_expr(dest, walk);
             }
+            if let Some(Some(span)) = walk.redirect_spans.get(walk.ri) {
+                walk.index.insert_redirect(stmt, *span);
+            }
+            walk.ri += 1;
         }
         Stmt::If { test, then, orelse } => {
-            index_expr(test, expr_spans, ei, index);
-            index_stmt(then, expr_spans, stmt_spans, ei, si, index);
+            index_expr(test, walk);
+            index_stmt(then, walk);
             if let Some(s) = orelse {
-                index_stmt(s, expr_spans, stmt_spans, ei, si, index);
+                index_stmt(s, walk);
             }
         }
         Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
             // `do` notes the body before the test; `while` notes the test
             // before the body.  Match the parser's order.
             if matches!(stmt, Stmt::DoWhile { .. }) {
-                index_stmt(body, expr_spans, stmt_spans, ei, si, index);
-                index_expr(test, expr_spans, ei, index);
+                index_stmt(body, walk);
+                index_expr(test, walk);
             } else {
-                index_expr(test, expr_spans, ei, index);
-                index_stmt(body, expr_spans, stmt_spans, ei, si, index);
+                index_expr(test, walk);
+                index_stmt(body, walk);
             }
         }
         Stmt::For {
@@ -2102,43 +2099,38 @@ fn index_stmt(
             body,
         } => {
             if let Some(s) = init {
-                index_stmt(s, expr_spans, stmt_spans, ei, si, index);
+                index_stmt(s, walk);
             }
             if let Some(e) = test {
-                index_expr(e, expr_spans, ei, index);
+                index_expr(e, walk);
             }
             if let Some(s) = step {
-                index_stmt(s, expr_spans, stmt_spans, ei, si, index);
+                index_stmt(s, walk);
             }
-            index_stmt(body, expr_spans, stmt_spans, ei, si, index);
+            index_stmt(body, walk);
         }
-        Stmt::ForIn { body, .. } => index_stmt(body, expr_spans, stmt_spans, ei, si, index),
+        Stmt::ForIn { body, .. } => index_stmt(body, walk),
         Stmt::Exit(e) | Stmt::Return(e) => {
             if let Some(e) = e {
-                index_expr(e, expr_spans, ei, index);
+                index_expr(e, walk);
             }
         }
         Stmt::Delete { subs, .. } => {
             if let Some(subs) = subs {
                 for e in subs {
-                    index_expr(e, expr_spans, ei, index);
+                    index_expr(e, walk);
                 }
             }
         }
         Stmt::Break | Stmt::Continue | Stmt::Next | Stmt::NextFile => {}
     }
-    if let Some(&span) = stmt_spans.get(*si) {
-        index.insert_stmt(stmt, span);
+    if let Some(&span) = walk.stmt_spans.get(walk.si) {
+        walk.index.insert_stmt(stmt, span);
     }
-    *si += 1;
+    walk.si += 1;
 }
 
-fn index_expr(
-    expr: &Expr,
-    expr_spans: &[Span],
-    ei: &mut usize,
-    index: &mut crate::source::SpanIndex,
-) {
+fn index_expr(expr: &Expr, walk: &mut SpanWalk<'_>) {
     match expr {
         Expr::Num(_) | Expr::Str(_) | Expr::Regex(_) | Expr::Var(_) => {}
         Expr::Index(_, subs)
@@ -2146,34 +2138,34 @@ fn index_expr(
         | Expr::Call(_, subs)
         | Expr::UserCall(_, subs) => {
             for e in subs {
-                index_expr(e, expr_spans, ei, index);
+                index_expr(e, walk);
             }
         }
-        Expr::Field(e) | Expr::Unary(_, e) => index_expr(e, expr_spans, ei, index),
+        Expr::Field(e) | Expr::Unary(_, e) => index_expr(e, walk),
         Expr::Assign(_, t, v)
         | Expr::Or(t, v)
         | Expr::And(t, v)
         | Expr::Compare(_, t, v)
         | Expr::Concat(t, v)
         | Expr::Binary(_, t, v) => {
-            index_expr(t, expr_spans, ei, index);
-            index_expr(v, expr_spans, ei, index);
+            index_expr(t, walk);
+            index_expr(v, walk);
         }
         Expr::Cond(t, a, b) => {
-            index_expr(t, expr_spans, ei, index);
-            index_expr(a, expr_spans, ei, index);
-            index_expr(b, expr_spans, ei, index);
+            index_expr(t, walk);
+            index_expr(a, walk);
+            index_expr(b, walk);
         }
         Expr::In(subs, _) => {
             for e in subs {
-                index_expr(e, expr_spans, ei, index);
+                index_expr(e, walk);
             }
         }
         Expr::Match { left, regex, .. } => {
-            index_expr(left, expr_spans, ei, index);
-            index_expr(regex, expr_spans, ei, index);
+            index_expr(left, walk);
+            index_expr(regex, walk);
         }
-        Expr::IncDec { target, .. } => index_expr(target, expr_spans, ei, index),
+        Expr::IncDec { target, .. } => index_expr(target, walk),
         Expr::Getline {
             kind,
             target,
@@ -2183,25 +2175,31 @@ fn index_expr(
             // `getline` parses the command (the source) before the target.
             if matches!(kind, crate::ast::GetlineKind::Cmd) {
                 if let Some(s) = source {
-                    index_expr(s, expr_spans, ei, index);
+                    index_expr(s, walk);
                 }
                 if let Some(t) = target {
-                    index_expr(t, expr_spans, ei, index);
+                    index_expr(t, walk);
                 }
             } else {
                 if let Some(t) = target {
-                    index_expr(t, expr_spans, ei, index);
+                    index_expr(t, walk);
                 }
                 if let Some(s) = source {
-                    index_expr(s, expr_spans, ei, index);
+                    index_expr(s, walk);
                 }
             }
         }
     }
-    if let Some(&span) = expr_spans.get(*ei) {
-        index.insert_expr(expr, span);
+    if matches!(expr, Expr::Getline { .. }) {
+        if let Some(Some(span)) = walk.getline_spans.get(walk.gi) {
+            walk.index.insert_getline(expr, *span);
+        }
+        walk.gi += 1;
     }
-    *ei += 1;
+    if let Some(&span) = walk.expr_spans.get(walk.ei) {
+        walk.index.insert_expr(expr, span);
+    }
+    walk.ei += 1;
 }
 
 impl Parser {
@@ -2885,7 +2883,7 @@ mod tests {
             ),
             (
                 "sprintf()",
-                "sprintf takes at least 1 arguments, but is given 0",
+                "sprintf takes at least 1 argument, but is given 0",
             ),
         ] {
             let msg = err(&format!("BEGIN {{ if (0) x = {call} }}"));
@@ -2988,7 +2986,9 @@ mod tests {
             rhs("length"),
             Expr::Call(crate::lexer::Builtin::Length, vec![])
         );
-        assert!(err("BEGIN { x = substr }").contains("substr needs brackets around its argument"));
+        assert!(
+            err("BEGIN { x = substr }").contains("substr needs brackets, as in substr(s, 2, 3)")
+        );
     }
 
     // ------------------------------------------------------------ range patterns

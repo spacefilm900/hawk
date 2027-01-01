@@ -338,6 +338,16 @@ impl Program {
     pub fn stmt_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
         self.spans.stmt(stmt)
     }
+
+    /// The span of the `>`, `>>` or `|` on a print or printf, if it has one.
+    pub fn redirect_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
+        self.spans.redirect(stmt)
+    }
+
+    /// The span of the `<` or `|` on a getline, if it has one.
+    pub fn getline_op_span(&self, expr: &Expr) -> Option<crate::source::Span> {
+        self.spans.getline(expr)
+    }
 }
 
 impl Program {

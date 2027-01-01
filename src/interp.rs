@@ -158,6 +158,25 @@ pub(crate) enum VmPlace {
     Nf,
 }
 
+impl Interp<'_> {
+    /// Point redirect, getline, pipe and open errors at the operator.
+    /// A failed write to a file stays on the print or printf, as batch 3 says.
+    fn locate_redirect_error(&mut self, error: Unwind) -> Unwind {
+        let Unwind::Err(Error::Runtime(msg)) = &error else {
+            return error;
+        };
+        let at_operator = msg == "this output redirection has an empty file name"
+            || msg == "this getline has an empty file name"
+            || (msg.starts_with("can't open ") && msg.contains(" for writing:"))
+            || msg.starts_with("can't start the command ")
+            || msg.starts_with("can't read input file ");
+        if at_operator && self.error_span.is_none() {
+            self.error_span = self.op_span.or(self.io_span);
+        }
+        error
+    }
+}
+
 /// Turn a reader failure into the approved input message.
 fn rewrite_read_error(error: Error, name: Option<&[u8]>) -> Unwind {
     let Error::Runtime(msg) = error else {
@@ -370,6 +389,8 @@ pub struct Interp<'p> {
     pub(crate) io_span: Option<crate::source::Span>,
     /// Span of the sprintf call now being evaluated.
     call_span: Option<crate::source::Span>,
+    /// Span of the `>`, `>>`, `<` or `|` for the I/O operation now running.
+    pub(crate) op_span: Option<crate::source::Span>,
     /// Input file, record and phase, kept apart from NR/FNR/FILENAME so
     /// a program cannot spoof the location a later error message names.
     input_file: Option<Vec<u8>>,
@@ -509,6 +530,7 @@ impl<'p> Interp<'p> {
             printf_warned: std::collections::HashSet::new(),
             io_span: None,
             call_span: None,
+            op_span: None,
             input_file: None,
             input_record: 0,
             phase: crate::source::Phase::Begin,
@@ -1998,6 +2020,7 @@ impl<'p> Interp<'p> {
         self.check_stack()?;
         if matches!(s, Stmt::Print { .. } | Stmt::Printf { .. }) {
             self.io_span = self.prog.stmt_span(s);
+            self.op_span = self.prog.redirect_span(s);
         }
         let result = self.exec_inner(s);
         if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
@@ -2157,7 +2180,9 @@ impl<'p> Interp<'p> {
             Some((kind, dest)) => {
                 let v = self.eval(dest)?;
                 let name = self.to_str(&v);
-                self.io.write_to(*kind, &name, data)?;
+                self.io
+                    .write_to(*kind, &name, data)
+                    .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?;
             }
         }
         Ok(())
@@ -2274,8 +2299,13 @@ impl<'p> Interp<'p> {
         let missing = needed - given;
         let one = if missing == 1 { "one" } else { "ones" };
         let is = if missing == 1 { "is" } else { "are" };
+        let ending = if sprintf {
+            "treated as empty"
+        } else {
+            "printed as empty"
+        };
         let message = format!(
-            "this {word} format asks for {needed} {values} but is given only {given}; the missing {one} {is} printed as empty"
+            "this {word} format asks for {needed} {values} but is given only {given}; the missing {one} {is} {ending}"
         );
         let diag = crate::diagnostic::describe(
             &Error::syntax(&message, span.map(|s| s.line).unwrap_or(0)),
@@ -2517,7 +2547,15 @@ impl<'p> Interp<'p> {
                 kind,
                 target,
                 source,
-            } => self.getline(*kind, target.as_deref(), source.as_deref())?,
+            } => {
+                let saved = self.op_span;
+                self.op_span = self.prog.getline_op_span(e);
+                let result = self
+                    .getline(*kind, target.as_deref(), source.as_deref())
+                    .map_err(|e| self.locate_redirect_error(e));
+                self.op_span = saved;
+                result?
+            }
         })
     }
 
@@ -3652,7 +3690,10 @@ impl<'p> Interp<'p> {
     ) -> R<()> {
         match kind {
             None => self.io.write_stdout(data)?,
-            Some(kind) => self.io.write_to(kind, dest, data)?,
+            Some(kind) => self
+                .io
+                .write_to(kind, dest, data)
+                .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?,
         }
         Ok(())
     }
