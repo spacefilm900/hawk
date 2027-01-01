@@ -191,7 +191,9 @@ workflow artifacts, and publishes nothing.
 | `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
 | `tests/shortest.rs` | POSIX shortest matching |
 | `tests/vm_engine.rs` | the bytecode engine matches the tree walker |
+| `tests/examples.rs` | runs each documented example on both engines and checks the saved output |
 | `tests/data/` | test data: the printf table |
+| `examples/` | eleven short AWK programs, with sample input and saved output |
 | `man/hawkr.1` | the manual page |
 | `DESIGN.md` | architecture and Rust notes |
 | `HANDOVER.md` | guide for a new maintainer |

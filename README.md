@@ -86,6 +86,8 @@ printf '3\n4\n' | hawkr -f sum.awk            # prints: 7
 hawkr --help
 ```
 
+For longer programs, with comments, sample input and the output they print, see [examples/](examples/README.md).
+
 `hawkr --help` lists every option.
 
 ### When something goes wrong
