@@ -8,10 +8,7 @@ how to build and verify the tree, how releases and branches work, and
 the rules every change must follow. Nothing outside this repository is
 needed to carry on the work.
 
-Start here, then read [README.md](README.md) for usage and the test map,
-[PLAN.md](PLAN.md) for how the port was staged, and [DESIGN.md](DESIGN.md)
-for architecture and semantic decisions. If this guide and DESIGN.md
-disagree with anyone's recollection, the files in the repository win.
+Start here. Then read [README.md](README.md) for how to use hawkr, [docs/TESTING.md](docs/TESTING.md) for how it's tested, and [DESIGN.md](DESIGN.md) for how it's built and why each behaviour was chosen. [PLAN.md](PLAN.md) has the current plan. If this guide or DESIGN.md disagrees with anyone's memory of events, the files in the repository win.
 
 hawkr was developed by Keith Haviland (the owner) working with AI
 assistants: the code was written by Grok Bot and reviewed by CodeRabbit,
@@ -19,13 +16,11 @@ with the decisions recorded in DESIGN.md.
 
 ## Project overview and scope
 
-hawkr (Haviland Awk) is a POSIX AWK interpreter written in Rust. It is a
-port of [pyawk](https://github.com/spacefilm900/pyawk) and uses the same
-test corpus and the same semantic decisions.
+hawkr (Haviland Awk) is a POSIX AWK interpreter written in Rust. It began as a port of pyawk, the Python original, and is now the main Haviland AWK project, developed independently of pyawk.
 
 It uses only Rust's standard library: `[dependencies]` and
 `[dev-dependencies]` in `Cargo.toml` are empty, and unit tests use
-Rust's built-in test framework. Do not add third-party crates. The
+Rust's built-in test framework. Do not add outside Rust libraries (Rust calls them crates). The
 helpers in `tools/` are small Python scripts for testing only; they do
 not ship with hawkr.
 
@@ -33,16 +28,14 @@ Programs and data are handled as bytes, so input that is not valid UTF-8
 passes through unchanged. In a UTF-8 locale, string functions, `printf`
 and regexes count characters, as in pyawk. By default hawkr compiles the
 syntax tree to bytecode and runs that; the tree walker in `interp.rs` is
-the fallback, and `HAWKR_VM=0` selects it on purpose. pyawk compiles the
-tree to closures.
+the fallback, and `HAWKR_VM=0` selects it on purpose. pyawk turns the tree into a chain of small Python functions instead.
 
 The target is POSIX.1-2024 AWK (IEEE Std 1003.1-2024), including
-`nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`), matching
-pyawk's scope. Gawk-only extensions such as `gensub()`,
+`nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`). Gawk-only extensions such as `gensub()`,
 `BEGINFILE`/`ENDFILE`, `IGNORECASE` and the time functions are out of
 scope unless the owner asks for them as opt-in additions.
 
-The current version on the `enhancements` branch is 1.4.0.
+The latest release is 1.4.0. The `enhancements` branch has later changes that aren't released yet. CHANGELOG.md lists them under Unreleased.
 
 On 31 December 2026 the owner approved renaming the project from hawk
 to hawkr, because other AWK tools are called hawk. Living documentation,
@@ -50,23 +43,46 @@ the Cargo package, the binary and the `HAWKR_*` environment variables
 use the new name. The old `HAWK_*` names remain aliases; if both are
 set, the new name wins. Earlier releases keep the name hawk.
 
+## Error messages and warnings
+
+hawkr reports every error in the same layout. The man page's DIAGNOSTICS section describes it for users. The message gives the line and column, says how far through the input hawkr had got, and shows the program line with a `^` under the problem. Some messages add a `hint:` line.
+
+Three parts of the code are involved. `src/error.rs` holds the error type that every part of hawkr uses to report a problem. `src/source.rs` keeps track of where each part of the program came from. `src/diagnostic.rs` turns an error into the printed message. `tests/messages.rs` checks the full printed text of the main messages, and `tests/diagnostic.rs` checks that each error records the right file, line and column. A change to a message's wording shows up as a failing test there. Like all text users see, a new or changed message needs the owner's approval.
+
 ## Repository map
 
 | Path | What |
 |---|---|
 | `src/main.rs` | The executable: hands the command line to the library |
 | `src/lib.rs` | The library root; declares the modules |
+| `src/cli.rs` | the command line and options |
+| `src/error.rs` | the error type that every part of hawkr uses to report a problem |
+| `src/source.rs` | keeps track of where each part of the program came from |
+| `src/diagnostic.rs` | turns an error into the printed message |
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, recursive-descent parser, syntax tree |
 | `src/interp.rs` | Tree-walking interpreter, still available with `HAWKR_VM=0` (`HAWK_VM` is an alias) |
 | `src/vm.rs`, `src/vm/` | Default bytecode engine |
 | `src/value.rs`, `src/array.rs`, `src/format.rs` | Values, arrays, printf |
+| `src/input.rs` | cutting input into records |
+| `src/io.rs` | files, pipes and commands that a program reads or writes by name |
+| `src/charset.rs` | whether hawkr counts bytes or characters, depending on the locale |
+| `src/subst.rs` | the replacement rules for `sub()`, `gsub()` and `split()` |
+| `src/rand.rs` | `rand()` and `srand()`, giving the same numbers as pyawk |
 | `src/regex/` | POSIX ERE engine: parser, NFA, lazy DFA, longest search, and a shortest-match walk for `*?`, `+?`, `??`, `{m,n}?` |
 | `src/unicode_tables.rs` | Generated Unicode class and case tables (from gawk under C.UTF-8) |
-| `tests/run.rs`, `tests/io.rs`, `tests/utf8.rs`, `tests/help.rs` | End-to-end tests of the `hawkr` binary |
+| `tests/run.rs` | end-to-end tests of the `hawkr` binary |
+| `tests/io.rs` | end-to-end I/O tests |
+| `tests/utf8.rs` | end-to-end UTF-8 tests |
+| `tests/help.rs` | `--help` and `-h` |
+| `tests/messages.rs` | the full printed text of the main error messages |
+| `tests/diagnostic.rs` | the file, line and column each error records |
+| `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
+| `tests/shortest.rs` | POSIX shortest matching |
+| `tests/vm_engine.rs` | the bytecode engine matches the tree walker |
 | `tests/corpus/golden/` | Golden corpus copied from pyawk (154 cases; see below) |
 | `tests/corpus/gawk/`, `tests/corpus/onetrue/` | Imported suites, with licence notices in those folders |
-| `tests/corpus/regex_differential.json` | Recorded C-locale regex majority answers (a hard gate) |
-| `tests/corpus/regex_differential_utf8.json` | Recorded UTF-8 regex answers (a hard gate) |
+| `tests/corpus/regex_differential.json` | Regex results for plain text, each the answer most reference awks give. A gate: see docs/TESTING.md. |
+| `tests/corpus/regex_differential_utf8.json` | Regex results for UTF-8 text, each the answer most reference awks give. A gate: see docs/TESTING.md. |
 | `tests/corpus/PASSING`, `REGEX_PASSING` | Cases that passed last time; a run fails only on a regression |
 | `tools/regress.sh` | Full local regression; stops on the first failure |
 | `tools/check.sh` | The same suites, with a pass/fail summary for every suite |
@@ -79,8 +95,8 @@ set, the new name wins. Earlier releases keep the name hawk.
 | `.github/workflows/release.yml` | Builds download archives on a `v*` tag; `workflow_dispatch` is a dry run |
 | `man/hawkr.1` | Manual page |
 | `CHANGELOG.md` | Notable changes by version (Keep a Changelog) |
-| `docs/` | Copies of pyawk's DESIGN notes at v1.0 and v1.1, plus `docs/TESTING.md` |
-| `DESIGN.md`, `PLAN.md` | Architecture, and the staged port plan |
+| `docs/` | Copies of pyawk's DESIGN notes at v1.0 and v1.1, plus `docs/TESTING.md` and `docs/HISTORY.md` |
+| `DESIGN.md`, `PLAN.md` | How hawkr is built and why; the current plan |
 | `LICENSE` | MIT licence, copyright Keith Haviland |
 
 ## Setup and build
@@ -105,18 +121,20 @@ for regenerating tables.
 
 ```sh
 make check                     # the single command: every suite, then a summary
-python3 tools/speed.py --runs 9   # timings against gawk 5.3.2 and hawk 08ccc6e
+python3 tools/speed.py --runs 9   # times hawkr against gawk 5.3.2
 python3 tools/slowdown.py --base-rev origin/enhancements   # fail if this tree is slower
 python3 tools/vm_fuzz.py --count 5000 --require-vm --require-features  # walker and VM on random programs
 make challenge                 # Independent POSIX AWK Challenge v0.6
 tools/check.sh                 # the same, invoked directly
 tools/regress.sh               # the same suites; stops on the first failure
-cargo test                     # Rust unit and integration tests only
+cargo test                     # Rust's own unit and end-to-end tests
 python3 tools/test_tools.py    # unit tests of the Python harness
 python3 tools/run_corpus.py [-v] [--diff]
 python3 tools/regex_check.py
 python3 tools/ast_check.py     # needs a pyawk checkout at ../pyawk
 ```
+
+`tools/speed.py` expects gawk 5.3.2 at `/tmp/gawk-5.3.2/bin/gawk`. If an older hawkr build from commit `08ccc6e`, the last one before the bytecode engine, is at `/tmp/hawk-stage1/hawk-08ccc6e`, it's timed too, for comparison.
 
 `make check` / `tools/check.sh` must not be given flags that rewrite
 test data (`--update-passing` and the like). After a genuine
@@ -124,33 +142,11 @@ improvement, `--update-passing` on the individual runners records newly
 passing cases; do that only on purpose, in its own commit.
 
 `tools/differential.py` is the slow extra check (CI's `differential`
-job). It needs reference awks and is not part of `make check`. See the
-README.
+job). It needs reference awks and is not part of `make check`. docs/TESTING.md explains it.
 
 ## Expected current results
 
-Measured on 30 December 2026, with `make check` (about 30 seconds on
-this machine, with a warm build cache). Existing tests were not changed;
-new tests were added to `tests/run.rs` for the performance changes.
-
-```
-cargo fmt                    PASS  clean
-cargo clippy                 PASS  no warnings
-cargo test                   PASS  211 passed, 0 failed
-release build                PASS  target/release/hawk
-harness unit tests           PASS  tools/test_tools.py
-golden corpus                PASS  154 passed, 0 failed, 0 skipped
-onetrue suite                PASS  215 passed, 0 failed, 9 skipped
-gawk suite                   PASS  192 passed, 0 failed, 112 skipped
-regex differential (C)       PASS  13503 lines agree, 0 mismatch
-regex differential (UTF-8)   PASS  2152 lines agree, 0 mismatch
-ast check vs pyawk           PASS  682 programs: 654 same tree, 28 rejected by both, 0 mismatches
-```
-
-Those figures were measured under the old name hawk. After the
-31 December 2026 rename, `make check` still reports the same corpus
-and regex counts; `cargo test` is higher because alias tests were added,
-and the release binary is `target/release/hawkr`.
+docs/TESTING.md records the latest results. A run of `make check` should give the same counts or better, without editing any tests. If a count drops, that's a regression.
 
 The golden corpus is pyawk's, minus four cases that are pyawk-specific
 (`errors/missing_brace`, `errors/next_in_begin`,
@@ -161,16 +157,9 @@ regression.
 
 ## Release and git workflow
 
-* **`main` is the published branch.** On 10 November 2026 it was
-  fast-forwarded to `enhancements` (no history rewritten), so it holds
-  v1.2.1 and the later fixes. Releases are marked by tags (`v1.0` to
-  `v1.2.1`). Move `main` only with the owner's approval, and only as a
-  fast-forward from `enhancements`.
-* **Do all work on `enhancements`**, or on a branch made from it. That
-  is the development branch.
-* **Review history.** Pull requests (PRs, proposed changes put up for
-  review) #1 and #2 were review vehicles so that CodeRabbit could comment
-  on the work. They are closed, unmerged, and kept for the record. The
+* **`main` is the published branch.** It holds the latest release, 1.4.0. It changes only through a release pull request the owner approves, and its history is never rewritten. Each release is marked by a tag, a named label for one commit: `v1.0`, `v1.1`, `v1.2`, `v1.2.1`, `v1.3.0` and `v1.4.0`.
+* **Do all work on a branch made from `enhancements`,** and bring it back through a pull request (a proposed change put up for review). CodeRabbit, an automated reviewer on GitHub, comments on every pull request. Each finding it makes is turned into a test before it's fixed. Only the owner approves a merge.
+* **Review history.** Pull requests #1 and #2 were opened only so CodeRabbit could review the early work. They were closed without merging and kept for the record. Every change since then has come in through a reviewed pull request, from #3 onwards. The
   branches they used are kept as the tags `archive/review-base` and
   `archive/cursor-faster-interpreter-993d`; never merge those tags.
 * **Tags and GitHub releases only with the owner's approval.** A tag is
@@ -190,12 +179,9 @@ regression.
   `challenge` job checks out awk-posix-challenge at tag v0.6 and runs
   that project's runner; a portable-case failure fails the job. The
   `differential` job installs reference awks and runs
-  `tools/differential.py`. The workflow uses no third-party crates and
-  no secrets.
-* **Release archives.** `.github/workflows/release.yml` builds macOS and
-  Linux downloads when a `v*` tag is pushed. Do not push a tag yourself.
-  `workflow_dispatch` on that workflow is a dry run: it uploads workflow
-  artifacts and publishes nothing.
+  `tools/differential.py`. The workflow uses no outside Rust libraries and no passwords or keys.
+* **Release archives.** `.github/workflows/release.yml` builds macOS downloads for Apple Silicon and Intel, and Linux downloads for x86-64 and 64-bit Arm, when a `v*` tag is pushed. Do not push a tag yourself.
+  Starting that workflow by hand on GitHub is a dry run. It builds the archives but publishes nothing.
 
 ## Standing rules
 
@@ -263,8 +249,7 @@ the hawkr tree.
   — an independent POSIX AWK challenge (v0.6 is the final tagged
   corpus). Run it with `make challenge`, or
   `python3 tools/runner.py --cmd /path/to/hawkr` in a checkout of that
-  repository. Observational cases (including those that cite Austin Group
-  interpretation #1198) are not POSIX failures. Do not edit the case
+  repository. Observational cases record common practice where the standard is unclear, so failing one isn't a POSIX failure. Some cite Austin Group interpretation #1198, a ruling by the group that maintains POSIX. DESIGN.md explains it. Do not edit the case
   files.
 * **[spacefilm900/awk-volume-tests](https://github.com/spacefilm900/awk-volume-tests)**
   — a large-input check that runs a portable program over the complete
@@ -286,26 +271,15 @@ the hawkr tree.
 
 ## Known open items
 
-* **Scalar cache and `ARGC` (closed).** The one-name scalar cache that
-  could leave `ARGC=2` unseen by the input loop was removed when every
-  global got a slot. `argc_assignment_operand_limits_the_files_that_are_read`
-  checks that `hawkr '{print}' ARGC=2 a b` reads neither file.
-* CodeRabbit also raised an inferred note about the seeded FxHash used
-  for array keys (a possible collision construction). That is described
-  in the PR's architecture review and in DESIGN.md, "Values". It is not
-  a demonstrated correctness bug.
-* CodeRabbit's last review on PR #2 covered commit `d24f8d1`; the
-  later commits (licence notices, CI, this guide and the path clean-up)
-  were not reviewed by it.
-* `PLAN.md` ends at the v1.1 port. The branch has since reached v1.4.0
-  (performance work, CI, `FILENAME`, licence notices). Treat DESIGN.md
-  and this file as more current than the later pages of PLAN.md.
+* **A late write failure can point to the wrong place.** If writing to a file only fails when hawkr finishes and empties its output buffers, the error message can name a line of the program that has nothing to do with that write.
+* **Very long program lines are printed in full in error messages.** A program line 200,000 characters long appears whole above the `^`. Trimming the line around the `^` is under consideration.
+* **One approved message can't be triggered.** No known program produces `unexpected )`, because other messages catch those mistakes first. It's kept in case a later change makes it reachable.
+* **Arrays use a fast hash, not a secure one.** Each array mixes a random number into its hash, so input can't be prepared in advance to make arrays slow. It's still not a cryptographic hash. DESIGN.md, under "Values", explains the trade-off.
 
 ## Suggested first task for a new maintainer
 
 A good first task, if the owner wants to test a handover, is to add
-**`gensub()`** as an *opt-in gawk extension*, first in pyawk if it is
-not already there, then here, following pyawk's behaviour.
+**`gensub()`** as an opt-in gawk extension, following gawk's behaviour.
 
 `gensub()` is gawk's general substitution function. It is self-contained,
 well documented in the gawk manual, and gawk itself is the oracle (the
