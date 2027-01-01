@@ -3903,6 +3903,7 @@ impl<'p> Interp<'p> {
                     Ok(()) => {}
                     Err(Unwind::Next) => return Err(Unwind::Next),
                     Err(Unwind::NextFile) => {
+                        self.error_span = None;
                         self.skip_file();
                         return Ok(());
                     }
