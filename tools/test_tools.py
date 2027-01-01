@@ -392,6 +392,35 @@ class ReleaseArchive(unittest.TestCase):
         self.assertIn(f"{name}/examples/README.md", names)
         self.assertIn(f"{name}/examples/count.awk", names)
 
+    def test_packaged_changelog_history_links_are_not_relative(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-links-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        subprocess.run(
+            ["bash", str(script), str(binary), name, str(work / "dist")],
+            check=True,
+            cwd=repo,
+        )
+        archive = work / "dist" / f"{name}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            changelog = tar.extractfile(f"{name}/CHANGELOG.md").read().decode("utf-8")
+            names = set(tar.getnames())
+
+        self.assertNotIn(f"{name}/docs/HISTORY.md", names)
+        self.assertNotIn("](docs/HISTORY.md)", changelog)
+        self.assertEqual(
+            changelog.count(
+                "](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md)"
+            ),
+            3,
+        )
+
     def test_package_script_rejects_an_empty_name(self):
         repo = Path(__file__).resolve().parent.parent
         script = repo / "tools" / "package.sh"
