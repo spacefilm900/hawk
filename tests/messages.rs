@@ -744,8 +744,9 @@ fn review_followups_keep_the_approved_locations() {
 #[test]
 fn read_error_keeps_invalid_filename_bytes() {
     use std::os::unix::ffi::OsStrExt;
-    let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"hawkr-read-\xff"));
-    let _ = fs::remove_dir(&dir);
+    let mut dir_name = format!("hawkr-read-{}-", std::process::id()).into_bytes();
+    dir_name.push(0xff);
+    let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&dir_name));
     // macOS rejects a file name that is not valid UTF-8.
     if fs::create_dir(&dir).is_err() {
         return;
@@ -855,7 +856,9 @@ fn getline_field_target_error_points_at_the_field() {
 #[test]
 fn print_empty_name_keeps_the_redirect_span_after_destination_evaluation() {
     check(
-        &["function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }"],
+        &[
+            "function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }",
+        ],
         "",
         "hawkr: error at line 1, column 75: this output redirection has an empty file name\n    before reading any input\n    function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }\n                                                                              ^\nhint: check that the variable holding the file name has a value\n",
         2,
