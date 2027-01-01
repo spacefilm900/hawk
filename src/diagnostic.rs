@@ -317,7 +317,17 @@ pub fn render_error(
     let shape = match error {
         Error::Syntax { .. } => Shape::Syntax,
         Error::BrokenPipe => Shape::Plain,
-        Error::Runtime(_) | Error::RuntimeBytes(_) => runtime_shape(&text),
+        Error::Runtime(_) | Error::RuntimeBytes(_) => {
+            let shape = runtime_shape(&text);
+            // A getline read failure uses the same words as a main-input
+            // failure, but it has a program location.  Keep that location.
+            if shape == Shape::Plain && span.is_some() && text.starts_with("can't read input file ")
+            {
+                Shape::Runtime
+            } else {
+                shape
+            }
+        }
     };
     let diag = match shape {
         Shape::Syntax | Shape::Runtime | Shape::Warning => Some(describe(error, span, map, input)),

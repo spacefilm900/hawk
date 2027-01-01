@@ -770,6 +770,59 @@ fn read_error_keeps_invalid_filename_bytes() {
 }
 
 #[test]
+fn getline_read_failure_points_at_the_operator() {
+    if !std::path::Path::new("/proc/self/mem").exists() {
+        return;
+    }
+    check(
+        &["BEGIN { print (getline x < \"/proc/self/mem\") }"],
+        "",
+        "hawkr: error at line 1, column 26: can't read input file /proc/self/mem: Input/output error\n    before reading any input\n    BEGIN { print (getline x < \"/proc/self/mem\") }\n                             ^\n",
+        2,
+    );
+    check(
+        &["{ print }", "/proc/self/mem"],
+        "",
+        "hawkr: can't read input file /proc/self/mem: Input/output error\n",
+        2,
+    );
+}
+
+#[test]
+fn printf_warning_write_failure_stops_the_program() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    for walk in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hawkr"));
+        cmd.env("LC_ALL", "C")
+            .arg("BEGIN { printf \"%s\" }")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create("/dev/full").unwrap()));
+        if walk {
+            cmd.env("HAWKR_VM", "0");
+        }
+        let status = cmd.status().unwrap();
+        assert_eq!(status.code(), Some(2), "walk={walk}");
+    }
+}
+
+#[test]
+fn nested_print_write_failure_stays_on_the_outer_print() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function f() { print \"inner\"; return \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" } BEGIN { print f() > \"/dev/full\" }";
+    check(
+        &[prog],
+        "",
+        "hawkr: error at line 1, column 115: can't write to /dev/full: No space left on device\n    after reading all the input\n    function f() { print \"inner\"; return \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" } BEGIN { print f() > \"/dev/full\" }\n                                                                                                                      ^\n",
+        2,
+    );
+}
+
+#[test]
 fn missing_span_omits_the_column_and_the_caret() {
     let err = hawkr::error::Error::syntax("unexpected ')'", 4);
     let diag = hawkr::diagnostic::describe(

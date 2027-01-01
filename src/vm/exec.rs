@@ -76,6 +76,8 @@ struct PrintState {
     ofs: Rc<[u8]>,
     ors: Rc<[u8]>,
     line: Vec<u8>,
+    io_span: Option<crate::source::Span>,
+    op_span: Option<crate::source::Span>,
 }
 
 struct Vm {
@@ -900,7 +902,7 @@ impl Vm {
                         let needed = crate::format::values_needed(&self.fmt_compiled);
                         let given = parts.len().saturating_sub(1);
                         if needed > given {
-                            interp.warn_too_few(span, needed, given, true);
+                            interp.warn_too_few(span, needed, given, true)?;
                         }
                     }
                     for part in parts.iter().skip(1) {
@@ -1148,6 +1150,8 @@ impl Vm {
             ofs: self.print_ofs.clone(),
             ors: self.print_ors.clone(),
             line: std::mem::take(&mut self.print_line),
+            io_span: interp.io_span,
+            op_span: interp.op_span,
         });
         let scalar_base = self.scalar_locals.len();
         if scalar {
@@ -1209,6 +1213,8 @@ impl Vm {
             self.print_ofs = saved.ofs;
             self.print_ors = saved.ors;
             self.print_line = saved.line;
+            interp.io_span = saved.io_span;
+            interp.op_span = saved.op_span;
         }
         *func_ix = frame.caller_func;
         *pc = frame.caller_pc;
@@ -1390,7 +1396,7 @@ impl Vm {
         let needed = crate::format::values_needed(&self.fmt_compiled);
         let given = parts.len().saturating_sub(1);
         if needed > given {
-            interp.warn_too_few(warn_span, needed, given, false);
+            interp.warn_too_few(warn_span, needed, given, false)?;
         }
         let mut out = std::mem::take(&mut self.print_line);
         out.clear();

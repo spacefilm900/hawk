@@ -819,6 +819,8 @@ impl<'p> Interp<'p> {
                 Ok(got) => got,
                 Err(e) if matches!(&e, Error::Runtime(msg) if msg.starts_with("read error (")) => {
                     let name = self.input_file.clone();
+                    // A main-input failure has no program location.
+                    self.error_span = None;
                     return Err(rewrite_read_error(e, name.as_deref()));
                 }
                 Err(e) => return Err(Unwind::Err(e)),
@@ -894,6 +896,7 @@ impl<'p> Interp<'p> {
                         text.extend_from_slice(&arg);
                         text.extend_from_slice(b": ");
                         text.extend_from_slice(strerror(&e).as_bytes());
+                        self.error_span = None;
                         return Err(Unwind::Err(Error::RuntimeBytes(text)));
                     }
                 }
@@ -2255,7 +2258,7 @@ impl<'p> Interp<'p> {
         if needed > given {
             // Use this call's own span.  A nested sprintf is evaluated as an
             // argument afterwards, so the outer warning is printed first.
-            self.warn_too_few(warn_span, needed, given, sprintf);
+            self.warn_too_few(warn_span, needed, given, sprintf)?;
         }
         let mut i = 1; // args[0] is the format
         let result: R<()> = format_compiled(out, &compiled, &convfmt, utf8, |kind| {
@@ -2301,13 +2304,13 @@ impl<'p> Interp<'p> {
         needed: usize,
         given: usize,
         sprintf: bool,
-    ) {
+    ) -> R<()> {
         let key = match span {
             Some(s) => (s.unit, s.line, s.column, sprintf),
             None => (0, 0, 0, sprintf),
         };
         if !self.printf_warned.insert(key) {
-            return;
+            return Ok(());
         }
         let word = if sprintf { "sprintf" } else { "printf" };
         let values = if needed == 1 { "value" } else { "values" };
@@ -2334,7 +2337,8 @@ impl<'p> Interp<'p> {
             Some(&diag),
             None,
         );
-        let _ = self.io.write_stderr(&bytes);
+        self.io.write_stderr(&bytes)?;
+        Ok(())
     }
 
     // ======================================================= expressions
