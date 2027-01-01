@@ -112,6 +112,23 @@ mod tests {
     }
 
     #[test]
+    fn runtime_bytes_message_returns_the_stored_text() {
+        let err = Error::RuntimeBytes(b"can't write to out: disk full".to_vec());
+        assert_eq!(err.message(), "can't write to out: disk full");
+        assert_eq!(err.message_bytes(), b"can't write to out: disk full");
+
+        let raw = Error::RuntimeBytes(b"can't read input file caf\xff: Is a directory".to_vec());
+        assert_eq!(
+            raw.message(),
+            "can't read input file caf\u{FFFD}: Is a directory"
+        );
+        assert_eq!(
+            raw.message_bytes(),
+            b"can't read input file caf\xff: Is a directory"
+        );
+    }
+
+    #[test]
     fn is_a_standard_error() {
         // `Box<dyn std::error::Error>` is Rust's "any error" type; `?`
         // converts into it only for types that implement the trait.
