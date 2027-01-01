@@ -2577,12 +2577,20 @@ impl<'p> Interp<'p> {
                 target,
                 source,
             } => {
-                let saved = self.op_span;
-                self.op_span = self.prog.getline_op_span(e);
-                let result = self
-                    .getline(*kind, target.as_deref(), source.as_deref())
-                    .map_err(|e| self.locate_redirect_error(e));
-                self.op_span = saved;
+                let saved_op = self.op_span;
+                let saved_io = self.io_span;
+                let getline_op = self.prog.getline_op_span(e);
+                self.op_span = getline_op;
+                let result = self.getline(*kind, target.as_deref(), source.as_deref());
+                // Evaluating the source or the target can run another print
+                // and replace these spans.  A getline I/O error still belongs
+                // to this operator.  A failing operand keeps its own span.
+                if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+                    self.op_span = getline_op;
+                }
+                let result = result.map_err(|e| self.locate_redirect_error(e));
+                self.op_span = saved_op;
+                self.io_span = saved_io;
                 result?
             }
         })
