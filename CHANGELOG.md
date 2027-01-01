@@ -43,7 +43,7 @@ read.
 - The README, manual page, `hawkr --help`, changelog and maintainer guides
   have been revised for readers new to hawkr. `hawkr --help` now has a section
   on errors and warnings. Technical notes moved out of earlier changelog
-  entries are kept in [docs/HISTORY.md](docs/HISTORY.md).
+  entries are kept in [docs/HISTORY.md](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md).
 - [PLAN.md](PLAN.md) adds a future phase in which a model from OpenAI reviews
   hawkr and writes tests designed to find mistakes.
 
@@ -112,7 +112,7 @@ downloads, and fixes a macOS bug with empty lines.
   ran each program.
 - More speed-ups since 1.2.1, mostly for programs that use many
   variables or arrays, or `split`, `sub` and `gsub`. The details are in
-  [docs/HISTORY.md](docs/HISTORY.md).
+  [docs/HISTORY.md](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md).
 - A full help page from `hawkr --help` or `hawkr -h`, printed on
   standard output with exit status 0. A mistake on the command line
   still produces the original one-line usage message.
@@ -172,7 +172,7 @@ the same results as in 1.1.
 
 - Faster reading of input, splitting lines into fields, updating arrays,
   `gsub` and `printf`. The technical details are in
-  [docs/HISTORY.md](docs/HISTORY.md).
+  [docs/HISTORY.md](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md).
 
 ## [1.1.0] - 2026-11-03
 
