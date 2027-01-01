@@ -1,0 +1,5 @@
+P101:Lavender:Herbs:Sunny
+P102:Boston fern:Foliage:Shade
+P103:Rosemary:Herbs:Sunny
+P104:Hosta:Foliage:Shade
+P105:Sunflower:Flowers:Sunny
