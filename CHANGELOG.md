@@ -9,7 +9,7 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
-## [1.5.0] - 2027-01-01
+## [1.5.0] - 2027-01-02
 
 Clearer error messages that show where a problem is, and eleven short AWK
 example programs. The documentation has also been rewritten to be easier to
