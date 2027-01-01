@@ -2210,12 +2210,16 @@ impl<'p> Interp<'p> {
                 // A function used as the destination can print and replace
                 // these spans.  Put the outer print's spans back before the
                 // write.  A failing destination keeps the span it recorded.
+                let nested_io = self.io_span;
                 self.io_span = saved_io;
                 self.op_span = saved_op;
                 let name = self.to_str(&v);
                 self.io
                     .write_to(*kind, &name, data)
                     .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?;
+                // The outer write succeeded.  A print inside the destination
+                // may still fail when its file is closed.
+                self.io_span = nested_io;
             }
         }
         Ok(())
@@ -2585,7 +2589,6 @@ impl<'p> Interp<'p> {
                 source,
             } => {
                 let saved_op = self.op_span;
-                let saved_io = self.io_span;
                 let getline_op = self.prog.getline_op_span(e);
                 self.op_span = getline_op;
                 let result = self.getline(*kind, target.as_deref(), source.as_deref());
@@ -2597,7 +2600,8 @@ impl<'p> Interp<'p> {
                 }
                 let result = result.map_err(|e| self.locate_redirect_error(e));
                 self.op_span = saved_op;
-                self.io_span = saved_io;
+                // Leave io_span as the source or target left it.  A print
+                // there may fail later, when its file is closed.
                 result?
             }
         })
