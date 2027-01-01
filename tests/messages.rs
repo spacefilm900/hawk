@@ -843,6 +843,16 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn getline_field_target_error_points_at_the_field() {
+    check(
+        &["BEGIN { getline $(-1) < \"/dev/null\" }"],
+        "",
+        "hawkr: error at line 1, column 17: there is no field -1; fields are numbered from 1, and $0 is the whole record\n    before reading any input\n    BEGIN { getline $(-1) < \"/dev/null\" }\n                    ^\n",
+        2,
+    );
+}
+
+#[test]
 fn print_empty_name_keeps_the_redirect_span_after_destination_evaluation() {
     check(
         &["function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }"],
