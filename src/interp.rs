@@ -1815,6 +1815,16 @@ impl<'p> Interp<'p> {
     }
 
     fn append_key_piece(&mut self, e: &'p Expr) -> R<()> {
+        let result = self.append_key_piece_inner(e);
+        // The field fast path does not go through eval(), so a bad field
+        // number would otherwise keep the enclosing operator's span.
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn append_key_piece_inner(&mut self, e: &'p Expr) -> R<()> {
         if let Expr::Field(index) = e {
             let i = match index.as_ref() {
                 Expr::Num(n) => self.field_index(*n)?,
