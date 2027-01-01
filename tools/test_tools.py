@@ -382,6 +382,30 @@ class ReleaseArchive(unittest.TestCase):
         self.assertIn(f"{name}/examples/README.md", names)
         self.assertIn(f"{name}/examples/count.awk", names)
 
+    def test_package_script_rejects_an_empty_name(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-empty-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        dist = work / "dist"
+        dist.mkdir()
+        marker = dist / "keep-me.tar.gz"
+        marker.write_bytes(b"existing-archive")
+
+        result = subprocess.run(
+            ["bash", str(script), str(binary), "", str(dist)],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(marker.is_file(), "empty NAME deleted the distribution directory")
+        self.assertEqual(marker.read_bytes(), b"existing-archive")
+
 
 if __name__ == "__main__":
     unittest.main()
