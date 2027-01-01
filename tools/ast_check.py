@@ -108,6 +108,39 @@ def tree_without_warnings(dump: str) -> str:
     return dump[:last_comma] + ")"
 
 
+def warning_count(dump: str) -> int | None:
+    """Number of warnings in a Program dump, or None if it is not a Program."""
+    tree = tree_without_warnings(dump)
+    if tree == dump or dump.startswith("ERROR") or not dump.endswith(")"):
+        return None
+    prefix = tree[:-1] + ", "
+    if not dump.startswith(prefix):
+        return None
+    warnings = dump[len(prefix) : -1]
+    if warnings == "[]":
+        return 0
+    if not (warnings.startswith("[") and warnings.endswith("]")):
+        return None
+    inner = warnings[1:-1]
+    count = 1
+    in_str = False
+    escape = False
+    for ch in inner:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == ",":
+            count += 1
+    return count
+
+
 def classify(name: str, hawkr: str, pyawk: str) -> str:
     """Return same, both-reject, msg-diff, deliberate, pending, or mismatch."""
     listed = name in DELIBERATE
@@ -119,11 +152,16 @@ def classify(name: str, hawkr: str, pyawk: str) -> str:
         return "both-reject" if hawkr.startswith("ERROR") else "same"
     if not hawkr_ok and not pyawk_ok:
         return "msg-diff"
+    hawkr_warnings = warning_count(hawkr)
+    pyawk_warnings = warning_count(pyawk)
     if (
         listed
         and hawkr_ok
         and pyawk_ok
         and tree_without_warnings(hawkr) == tree_without_warnings(pyawk)
+        and hawkr_warnings is not None
+        and hawkr_warnings == pyawk_warnings
+        and hawkr_warnings > 0
         and hawkr != pyawk
     ):
         return "deliberate"
