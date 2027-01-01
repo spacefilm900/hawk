@@ -24,6 +24,7 @@ Where to read more:
 - [docs/TESTING.md](docs/TESTING.md): how hawkr is tested, and the current results.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version.
 - [man/hawkr.1](man/hawkr.1): the full manual page.
+- [examples/](examples/README.md): eleven short AWK programs with explanations and sample input, to run and adapt.
 - For maintainers: [HANDOVER.md](HANDOVER.md) explains how to work on hawkr, and [DESIGN.md](DESIGN.md) explains how it is built and why.
 
 ## Install or build
@@ -84,6 +85,8 @@ printf '{ total += $1 } END { print total }\n' > sum.awk
 printf '3\n4\n' | hawkr -f sum.awk            # prints: 7
 hawkr --help
 ```
+
+For longer programs, with comments, sample input and the output they print, see [examples/](examples/README.md).
 
 `hawkr --help` lists every option.
 

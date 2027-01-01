@@ -35,6 +35,7 @@ the program.
 - A warning when a `printf` or `sprintf` format asks for more values
   than it's given, as in `printf "%s and %s\n", "one"`. The missing
   value is still treated as empty, and the program carries on.
+- Eleven short AWK example programs, with comments, sample input and saved output, in the `examples/` folder.
 
 ### Fixed
 

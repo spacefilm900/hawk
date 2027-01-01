@@ -79,6 +79,8 @@ Three parts of the code are involved. `src/error.rs` holds the error type that e
 | `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
 | `tests/shortest.rs` | POSIX shortest matching |
 | `tests/vm_engine.rs` | the bytecode engine matches the tree walker |
+| `tests/examples.rs` | Runs each documented example on both engines and checks the saved output |
+| `examples/` | Eleven short AWK programs with comments, sample input and saved output |
 | `tests/corpus/golden/` | Golden corpus copied from pyawk (154 cases; see below) |
 | `tests/corpus/gawk/`, `tests/corpus/onetrue/` | Imported suites, with licence notices in those folders |
 | `tests/corpus/regex_differential.json` | Regex results for plain text, each the answer most reference awks give. A gate: see docs/TESTING.md. |

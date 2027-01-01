@@ -13,7 +13,7 @@ Work is done in phases. Each phase goes through reviewed pull requests, and noth
 
 - **Clearer error messages** that show the program line with a `^` under the problem and say how far through the input hawkr had got. Done on the `enhancements` branch, not yet released.
 - **A documentation review,** so that the README, manual page, `--help`, changelog and maintainer guides read clearly for someone new to the project. In progress.
-- **A folder of example programs,** each with comments, sample input and the expected output.
+- **A folder of example programs,** each with comments, sample input and the expected output. Done on the `enhancements` branch, not yet released.
 
 Phase 3 is planned to be released as hawkr 1.5.0.
 
