@@ -9,33 +9,43 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
-Much clearer error messages. When something is wrong, hawkr now says
-where, shows the line with a `^` under the spot, and sometimes suggests
-a fix. It also warns about a likely `printf` mistake that doesn't stop
-the program.
+## [1.5.0] - 2027-01-01
+
+Clearer error messages that show where a problem is, and eleven short AWK
+example programs. The documentation has also been rewritten to be easier to
+read.
+
+### Added
+
+- Eleven short AWK example programs, with comments, sample input and saved
+  output, in the `examples/` folder. New automatic tests run each example on
+  both of hawkr's engines and check the saved output.
+- The `examples/` folder is now included in every download.
+- A warning when a `printf` or `sprintf` format asks for more values
+  than it's given, as in `printf "%s and %s\n", "one"`. The missing
+  value is still treated as empty, and the program carries on.
 
 ### Changed
 
 - Every error message has been rewritten in plain words. For example,
-  `unterminated string` is now `this string has no closing "`. Each
-  message gives the line and column, then shows that line of the program
-  with a `^` under the problem, and sometimes ends with a `hint:` line.
-  If the program came from a file given with `-f`, the message names the
-  file. For an error while the program is running, a second line says
-  how far through the input hawkr had got, such as `while reading record
-  2 of input.txt`. The exit status is still 2.
+  `unterminated string` is now `this string has no closing "`. When hawkr can
+  point to the problem in the program, the message gives the line and column,
+  then shows that line with a `^` under the problem, and sometimes ends with a
+  `hint:` line. If the program came from a file given with `-f`, the message
+  names the file. For an error while the program is running, a second line
+  says how far through the input hawkr had got, such as `while reading record
+  2 of input.txt`. Errors still give exit status 2.
 - Letters outside plain English, such as `é`, now appear as themselves
   in messages, rather than as codes like `'\xc3'`.
 - If hawkr hits a problem in its own code, the message now says it's a
   bug in hawkr and asks you to report it on the [hawkr issues
   page](https://github.com/spacefilm900/hawkr/issues).
-
-### Added
-
-- A warning when a `printf` or `sprintf` format asks for more values
-  than it's given, as in `printf "%s and %s\n", "one"`. The missing
-  value is still treated as empty, and the program carries on.
-- Eleven short AWK example programs, with comments, sample input and saved output, in the `examples/` folder.
+- The README, manual page, `hawkr --help`, changelog and maintainer guides
+  have been revised for readers new to hawkr. `hawkr --help` now has a section
+  on errors and warnings. Technical notes moved out of earlier changelog
+  entries are kept in [docs/HISTORY.md](docs/HISTORY.md).
+- [PLAN.md](PLAN.md) adds a future phase in which a model from OpenAI reviews
+  hawkr and writes tests designed to find mistakes.
 
 ### Fixed
 
@@ -45,6 +55,13 @@ the program.
 - The automatic comparison with other awks now limits how much memory
   each one can use. Without the limit, mawk could use so much memory on
   one test that the whole check stalled.
+
+### Known issues
+
+- If writing to a file only fails when hawkr finishes and writes its remaining
+  output, the error message can name a line of the program that has nothing
+  to do with that write.
+- Very long program lines are printed in full in error messages.
 
 ## [1.4.0] - 2026-12-31
 
@@ -212,7 +229,8 @@ with no third-party libraries.
   longest, as POSIX requires.
 - `printf` output checked against the C library's `printf`.
 
-[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/spacefilm900/hawkr/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/spacefilm900/hawkr/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/spacefilm900/hawkr/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/spacefilm900/hawkr/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/spacefilm900/hawkr/compare/v1.2...v1.2.1
