@@ -117,7 +117,7 @@ skips it). One program is listed as a deliberate difference; see Latest results.
 
 `tools/differential.py` is the slow check, and it needs reference awks: mawk,
 onetrue-awk (`original-awk`), `gawk --posix` and BusyBox, skipping any that
-are missing. Each awk is limited to 1 GiB of memory, because mawk can use far more than that on one regex test and stall the check.
+are missing. Each awk is limited to 1 GiB of memory where the system supports it, because mawk can use far more than that on one regex test and stall the check. macOS doesn't support this limit, so there the awks run without it.
 
 * **Gate:** 18 stress programs on large generated inputs must match the
   majority of the references.
