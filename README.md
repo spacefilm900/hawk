@@ -45,7 +45,7 @@ Each archive holds the `hawkr` program, the manual page, `README.md`, `LICENSE`,
 To check the download and unpack it, run these commands, changing the first line to the name of the file you downloaded. On Linux, use the `sha256sum` line, and on macOS use the `shasum` line.
 
 ```sh
-archive=hawkr-1.4.0-aarch64-apple-darwin.tar.gz   # the file you downloaded
+archive=hawkr-1.5.0-aarch64-apple-darwin.tar.gz   # the file you downloaded
 grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one # copy that file's line from SHA256SUMS
 test -s SHA256SUMS.one || echo "$archive is not listed in SHA256SUMS"
 sha256sum -c SHA256SUMS.one                       # Linux: prints the file name and OK
@@ -56,7 +56,7 @@ If the check says `OK`, unpack and run it. If it says `FAILED`, or the file isn'
 
 ```sh
 tar xf "$archive"                                 # unpack it into a folder
-./"${archive%.tar.gz}"/hawkr --version            # prints: hawkr 1.4.0
+./"${archive%.tar.gz}"/hawkr --version            # prints: hawkr 1.5.0
 ```
 
 On macOS, a program downloaded with a web browser is marked as quarantined. Gatekeeper, the part of macOS that checks downloads, may refuse to open it and say that Apple can't check it for malicious software. That's because hawkr isn't signed with an Apple developer certificate, not because the file is damaged. To run it anyway, Control-click the `hawkr` program in Finder, choose Open, and confirm. Or in Terminal, run `xattr -d com.apple.quarantine path/to/hawkr`. Building from source avoids this check.
@@ -67,7 +67,7 @@ On macOS, a program downloaded with a web browser is marked as quarantined. Gate
 git clone https://github.com/spacefilm900/hawkr.git   # download the source into a folder called hawkr
 cd hawkr
 cargo build --release                                 # build it; takes under a minute
-target/release/hawkr --version                        # prints: hawkr 1.4.0
+target/release/hawkr --version                        # prints: hawkr 1.5.0
 cargo install --path .                                # optional: lets you type just "hawkr"
 ```
 
@@ -129,7 +129,7 @@ Where the standard leaves a choice open or is unclear, hawkr follows what most o
 
 ## Status and speed
 
-hawkr 1.4.0 supports the whole of POSIX awk. Every change is checked automatically on Linux and macOS, including against an independent set of tests written separately from hawkr. [docs/TESTING.md](docs/TESTING.md) describes the tests and gives the current results.
+hawkr 1.5.0 supports the whole of POSIX awk. Every change is checked automatically on Linux and macOS, including against an independent set of tests written separately from hawkr. [docs/TESTING.md](docs/TESTING.md) describes the tests and gives the current results.
 
 This table shows how many seconds hawkr, mawk and gawk take to run five common kinds of program over a 500,000-line file, on a Linux x86-64 machine (best of 3 runs, measured with `tools/bench.py`). Smaller is faster. Times will differ on other machines, so what matters is how the columns compare. gawk is version 5.3.2 with its normal settings, not `--posix`.
 
