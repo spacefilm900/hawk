@@ -1,0 +1,11 @@
+Visits by hour
+09:00    3
+10:00    4
+11:00    1
+
+Visits by status code
+200      5
+404      2
+500      1
+
+Total visits: 8
