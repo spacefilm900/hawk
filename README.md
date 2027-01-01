@@ -49,11 +49,14 @@ grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one # copy that file's line from S
 test -s SHA256SUMS.one || echo "$archive is not listed in SHA256SUMS"
 sha256sum -c SHA256SUMS.one                       # Linux: prints the file name and OK
 shasum -a 256 -c SHA256SUMS.one                   # macOS: prints the file name and OK
+```
+
+If the check says `OK`, unpack and run it. If it says `FAILED`, or the file isn't listed, the download is damaged or incomplete, so download it again.
+
+```sh
 tar xf "$archive"                                 # unpack it into a folder
 ./"${archive%.tar.gz}"/hawkr --version            # prints: hawkr 1.4.0
 ```
-
-If the check says `FAILED`, the download is damaged or incomplete, so download it again.
 
 On macOS, a program downloaded with a web browser is marked as quarantined. Gatekeeper, the part of macOS that checks downloads, may refuse to open it and say that Apple can't check it for malicious software. That's because hawkr isn't signed with an Apple developer certificate, not because the file is damaged. To run it anyway, Control-click the `hawkr` program in Finder, choose Open, and confirm. Or in Terminal, run `xattr -d com.apple.quarantine path/to/hawkr`. Building from source avoids this check.
 
