@@ -317,6 +317,23 @@ class VmFuzzCoverage(unittest.TestCase):
         self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
 
 
+class TestingDocLimits(unittest.TestCase):
+    """docs/TESTING.md must match the limits the tools actually apply."""
+
+    def test_memory_limit_sentence_says_when_the_limit_applies(self):
+        repo = Path(__file__).resolve().parent.parent
+        differential = (repo / "tools" / "differential.py").read_text(encoding="utf-8")
+        self.assertIn("ulimit -v", differential)
+        self.assertIn("2>/dev/null", differential)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "Each awk is limited to 1 GiB of memory where the system supports it, "
+            "because mawk can use far more than that on one regex test and stall the check. "
+            "macOS doesn't support this limit, so there the awks run without it.",
+            docs,
+        )
+
+
 class ReleaseArchive(unittest.TestCase):
     """The release packaging step must put examples/ in every archive."""
 
