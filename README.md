@@ -40,7 +40,7 @@ Where to read more:
 
 "musl" in the Linux file names means hawkr is built as a single self-contained program, so it runs on any Linux without anything else installed.
 
-Each archive holds the `hawkr` program, the manual page, `README.md`, `LICENSE`, `MINRX-LICENSE` and `CHANGELOG.md`. Download your archive and the `SHA256SUMS` file from the same release. `SHA256SUMS` lists a checksum for each archive, a fingerprint that changes if even one byte of the file is different, so you can check your download arrived intact.
+Each archive holds the `hawkr` program, the manual page, `README.md`, `LICENSE`, `MINRX-LICENSE`, `CHANGELOG.md` and the `examples/` folder. Download your archive and the `SHA256SUMS` file from the same release. `SHA256SUMS` lists a checksum for each archive, a fingerprint that changes if even one byte of the file is different, so you can check your download arrived intact.
 
 To check the download and unpack it, run these commands, changing the first line to the name of the file you downloaded. On Linux, use the `sha256sum` line, and on macOS use the `shasum` line.
 
