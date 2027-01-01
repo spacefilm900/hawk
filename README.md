@@ -15,110 +15,117 @@ The project was called hawk until 31 December 2026; earlier releases carry that 
 [![Latest release](https://img.shields.io/github/v/release/spacefilm900/hawkr)](https://github.com/spacefilm900/hawkr/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-hawkr reads an AWK program and runs it on text, the same job as the
-`awk` utility on a Unix system. You can try a one-line program from the
-shell, or keep a longer program in a file. It aims at POSIX.1-2024 AWK,
-uses only Rust's standard library, and is meant to be easy to build from
-source or to run from a release download.
+hawkr reads an AWK program and runs it on text, performing the same job as the `awk` command on Unix systems such as Linux and macOS. AWK is a small language for working through text a line at a time, for example picking out columns, adding up numbers, or printing the lines that match a pattern. You can type a short program straight into the shell, or keep a longer one in a file.
 
-A new maintainer should start with [HANDOVER.md](HANDOVER.md). Design
-notes are in [DESIGN.md](DESIGN.md). Changes by version are in
-[CHANGELOG.md](CHANGELOG.md). Tests and the source layout are in
-[docs/TESTING.md](docs/TESTING.md). The manual page is
-[man/hawkr.1](man/hawkr.1).
+hawkr follows POSIX, the standard that says how `awk` should behave on every Unix system, in its 2024 edition. It is written in Rust using only Rust's standard library, so building it downloads nothing else. You can build it from source or use a ready-made download.
+
+Where to read more:
+
+- [docs/TESTING.md](docs/TESTING.md): how hawkr is tested, and the current results.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version.
+- [man/hawkr.1](man/hawkr.1): the full manual page.
+- For maintainers: [HANDOVER.md](HANDOVER.md) explains how to work on hawkr, and [DESIGN.md](DESIGN.md) explains how it is built and why.
 
 ## Install or build
 
-**From source.** You need Rust 1.88 or newer ([rustup](https://rustup.rs)
-installs the current version; some Linux distributions package an older
-one that cannot build hawkr). From a copy of this repository:
-
-```sh
-cargo build --release
-target/release/hawkr --version       # prints: hawkr 1.4.0
-cargo install --path .              # optional: puts hawkr in ~/.cargo/bin
-```
-
-With rustup, `rust-toolchain.toml` picks the current stable and adds
-`rustfmt` and `clippy`.
-
-**From a release download.** When a GitHub release includes archives,
-pick the file for your machine:
+**From a download.** Each release on the [releases page](https://github.com/spacefilm900/hawkr/releases) has a ready-made `hawkr` for macOS on Apple Silicon (M1 and later) or Intel, and for Linux on x86-64 (most PCs and servers) or 64-bit Arm (such as a Raspberry Pi 4 or 5 running a 64-bit system). There's no Windows download. Pick the file for your machine:
 
 | machine | archive |
 |---|---|
-| macOS, Apple Silicon | `hawkr-*-aarch64-apple-darwin.tar.gz` |
+| macOS, Apple Silicon (M1 and later) | `hawkr-*-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel | `hawkr-*-x86_64-apple-darwin.tar.gz` |
-| Linux, x86_64 | `hawkr-*-x86_64-unknown-linux-musl.tar.gz` |
-| Linux, aarch64 | `hawkr-*-aarch64-unknown-linux-musl.tar.gz` |
+| Linux, x86-64 | `hawkr-*-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, 64-bit Arm | `hawkr-*-aarch64-unknown-linux-musl.tar.gz` |
 
-Each archive holds the `hawkr` binary, the manual page, `README.md`,
-`LICENSE`, `MINRX-LICENSE` and `CHANGELOG.md`. Download the archive for
-your machine and `SHA256SUMS` from the same release. Check only that
-archive, and fail if its name is missing from the checksum file:
+"musl" in the Linux file names means hawkr is built as a single self-contained program, so it runs on any Linux without anything else installed.
+
+Each archive holds the `hawkr` program, the manual page, `README.md`, `LICENSE`, `MINRX-LICENSE` and `CHANGELOG.md`. Download your archive and the `SHA256SUMS` file from the same release. `SHA256SUMS` lists a checksum for each archive, a fingerprint that changes if even one byte of the file is different, so you can check your download arrived intact.
+
+To check the download and unpack it, run these commands, changing the first line to the name of the file you downloaded. On Linux, use the `sha256sum` line, and on macOS use the `shasum` line.
 
 ```sh
-archive=hawkr-1.4.0-aarch64-apple-darwin.tar.gz   # replace with the file you downloaded
-grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one
-test -s SHA256SUMS.one
-# Linux:
-sha256sum -c SHA256SUMS.one
-# macOS:
-shasum -a 256 -c SHA256SUMS.one
-tar xf "$archive"
-dir=${archive%.tar.gz}
-./"$dir"/hawkr --version
+archive=hawkr-1.4.0-aarch64-apple-darwin.tar.gz   # the file you downloaded
+grep "  ${archive}\$" SHA256SUMS > SHA256SUMS.one # copy that file's line from SHA256SUMS
+test -s SHA256SUMS.one || echo "$archive is not listed in SHA256SUMS"
+sha256sum -c SHA256SUMS.one                       # Linux: prints the file name and OK
+shasum -a 256 -c SHA256SUMS.one                   # macOS: prints the file name and OK
+tar xf "$archive"                                 # unpack it into a folder
+./"${archive%.tar.gz}"/hawkr --version            # prints: hawkr 1.4.0
 ```
 
-On macOS, a binary downloaded with a web browser is marked as
-quarantined. Gatekeeper may refuse to open it and say that Apple cannot
-check it for malicious software. That is macOS treating an unsigned
-download with caution, not a report that the file is damaged. To run it
-anyway: in Finder, Control-click the `hawkr` binary, choose Open, and
-confirm; or in Terminal, `xattr -d com.apple.quarantine path/to/hawkr`.
-You can also build from source, which does not go through that download
-check.
+If the check says `FAILED`, the download is damaged or incomplete, so download it again.
 
-Until the owner publishes a release with these archives, build from
-source.
+On macOS, a program downloaded with a web browser is marked as quarantined. Gatekeeper, the part of macOS that checks downloads, may refuse to open it and say that Apple can't check it for malicious software. That's because hawkr isn't signed with an Apple developer certificate, not because the file is damaged. To run it anyway, Control-click the `hawkr` program in Finder, choose Open, and confirm. Or in Terminal, run `xattr -d com.apple.quarantine path/to/hawkr`. Building from source avoids this check.
+
+**From source.** You need Rust 1.88 or newer. [rustup](https://rustup.rs), Rust's official installer, gets the current version. Some Linux distributions include an older Rust that can't build hawkr. Then download hawkr's source code with `git` and build it:
+
+```sh
+git clone https://github.com/spacefilm900/hawkr.git   # download the source into a folder called hawkr
+cd hawkr
+cargo build --release                                 # build it; takes under a minute
+target/release/hawkr --version                        # prints: hawkr 1.4.0
+cargo install --path .                                # optional: lets you type just "hawkr"
+```
+
+If you use rustup, the `rust-toolchain.toml` file makes it use the current stable Rust, with `rustfmt` and `clippy`, the tools that tidy the code's layout and check it for common mistakes. You only need those if you're changing hawkr.
 
 ## Try it
 
-Put the program in single quotes, then the input files (or pipe the
-input in). To keep a longer program in a file, use `-f`:
+Put the program in single quotes, followed by the names of the files to read, or send the input in through a pipe (`|`). For a longer program, save it in a file and use `-f`.
+
+These examples assume `hawkr` is installed where your shell can find it. If you built it from source without installing it, type `target/release/hawkr` instead.
 
 ```sh
-echo 'one two three' | target/release/hawkr '{ print $2 }'   # prints: two
+echo 'one two three' | hawkr '{ print $2 }'   # prints: two
 printf '{ total += $1 } END { print total }\n' > sum.awk
-printf '3\n4\n' | target/release/hawkr -f sum.awk            # prints: 7
-target/release/hawkr --help
+printf '3\n4\n' | hawkr -f sum.awk            # prints: 7
+hawkr --help
 ```
 
-The exit status is the value of `exit expr` (0 by default). It is 2 for
-syntax and runtime errors. `target/release/hawkr --help` lists the options, the
-`HAWKR_VM` and `HAWKR_VM_STATS` environment variables, and the exit
-statuses.
+`hawkr --help` lists every option.
 
-hawkr is based on POSIX.1-2024 (IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8), including `nextfile` and shortest matching (`*?`, `+?`, `??`, `{m,n}?`). The few places where it deliberately differs are recorded in DESIGN.md.
+### When something goes wrong
 
-**Deliberate choices.** hawkr makes the same choices as pyawk: POSIX first,
-then the majority of onetrue-awk, `gawk --posix` and mawk. They are written
-down in [DESIGN.md](DESIGN.md) ("Where hawkr deliberately differs from pyawk
-v1.0" and "Decisions approved by the owner") and in pyawk's design notes
-under `docs/`.
+If your program has a mistake, hawkr says what's wrong, shows the line with a `^` under the spot, and sometimes adds a hint:
 
-**Not supported.** gawk-only extensions such as `gensub()`, `BEGINFILE`
-and the `-e` option, and the old `func` spelling (write `function`).
-Nothing is deferred at present.
+```text
+$ hawkr 'BEGIN { print "abc }'
+hawkr: syntax error at line 1, column 15: this string has no closing "
+    BEGIN { print "abc }
+                  ^
+hint: a string must end on the line where it starts; use \n for a line break
+```
 
-**Status:** version 1.4.0, complete for its POSIX scope.
-`make check` passes every suite. [HANDOVER.md](HANDOVER.md) lists the exact
-figures. Independent challenge results are in [docs/TESTING.md](docs/TESTING.md).
+A syntax error means hawkr couldn't understand the program, so none of it runs. Other errors happen while the program is running, such as dividing by zero. For those, the second line says how far through the input hawkr had got, for example `while reading record 2 of input.txt`. A record is usually one line of input.
 
-Times from `tools/bench.py` (500,000 lines, best of 3, `LC_ALL=C`, seconds),
-with the bytecode engine as the default. The environment is Linux x86_64.
-Times will differ elsewhere; the comparison between columns is the point.
-gawk is 5.3.2 with its default matcher, not `--posix`.
+hawkr also warns about things that are probably mistakes but don't stop the program, such as a `printf` given fewer values than its format asks for. A warning starts with `hawkr: warning`, and the program carries on.
+
+### Exit status
+
+When hawkr finishes, it gives the shell a number called the exit status, which scripts can test:
+
+- **0**: it finished normally. A program can choose its own number with `exit`, for example `exit 3`.
+- **2**: an error stopped it, whether a mistake on the command line, in the program, or while it was running.
+- **141**: the program reading hawkr's output stopped early, as in `hawkr '{ print }' big.txt | head -1`. Other Unix programs do the same, and it isn't an error.
+
+`hawkr --help` gives the full details, including two settings, `HAWKR_VM` and `HAWKR_VM_STATS`, that are only needed for testing hawkr itself.
+
+## How closely hawkr follows the standard
+
+hawkr follows POSIX.1-2024, the 2024 edition of the standard (in full, IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8). That edition added two features that older awks may not have, and hawkr has both:
+
+- `nextfile`, which skips the rest of the current input file and moves on to the next one.
+- Shortest matching, where `*?`, `+?`, `??` and `{m,n}?` match as little text as possible rather than as much as possible. For example, in `<b>one</b>` the pattern `<.*?>` matches just `<b>`, while `<.*>` matches the whole text.
+
+Where the standard leaves a choice open or is unclear, hawkr follows what most of three widely used awks do. They are onetrue awk (the original awk from Bell Labs, still maintained by one of its authors, Brian Kernighan), GNU awk (gawk) run with `--posix`, and mawk. The few places where hawkr deliberately does something different are listed in [DESIGN.md](DESIGN.md).
+
+**Not included:** features that only gawk has, such as the `gensub()` function, `BEGINFILE` and the `-e` option, and the old spelling `func` for `function`.
+
+## Status and speed
+
+hawkr 1.4.0 supports the whole of POSIX awk. Every change is checked automatically on Linux and macOS, including against an independent set of tests written separately from hawkr. [docs/TESTING.md](docs/TESTING.md) describes the tests and gives the current results.
+
+This table shows how many seconds hawkr, mawk and gawk take to run five common kinds of program over a 500,000-line file, on a Linux x86-64 machine (best of 3 runs, measured with `tools/bench.py`). Smaller is faster. Times will differ on other machines, so what matters is how the columns compare. gawk is version 5.3.2 with its normal settings, not `--posix`.
 
 | program | hawkr | mawk | gawk 5.3.2 |
 |---|---:|---:|---:|
@@ -128,27 +135,19 @@ gawk is 5.3.2 with its default matcher, not `--posix`.
 | regex FS + arrays | 0.09 | 0.09 | 0.14 |
 | printf | 0.26 | 0.28 | 0.43 |
 
-UTF-8 mode (`--locale C.UTF-8`) on the same ASCII input: hawkr field sum
-0.06, regex filter 0.06, gsub 0.08, regex FS 0.09, printf 0.26. The
-Shakespeare figures are a separate measurement from `tools/speed.py`
-(median of 9, `LC_ALL=C`): hawkr 0.66 s on the body, gawk 5.3.2 with its
-default matcher 0.77 s. DESIGN.md, "Performance", records the
-earlier tree-walker figures. The tree walker remains available with
-`HAWKR_VM=0`.
+hawkr is just as fast when it reads text as UTF-8, the usual encoding for text with accented letters and other non-English characters (`--locale C.UTF-8`). The same five programs take 0.06, 0.06, 0.08, 0.09 and 0.26 seconds.
+
+On a bigger job, a program that reads the complete works of Shakespeare (196,022 lines) and counts its words took hawkr 0.66 seconds and gawk 0.77 seconds (middle of 9 runs, measured with `tools/speed.py`).
 
 ## Tests
 
-`make check` runs the local suites. Details, current counts and the
-repository layout are in [docs/TESTING.md](docs/TESTING.md).
-`make challenge` runs the Independent POSIX AWK Challenge at tag v0.6.
+`make check` runs all of hawkr's own tests on your machine. `make challenge` runs the Independent POSIX AWK Challenge, a separate set of tests that a different AI model wrote from the POSIX standard, so it can catch mistakes that hawkr's own tests might share. It uses version 0.6 of the challenge. [docs/TESTING.md](docs/TESTING.md) explains each set of tests, gives the current counts and describes how the source code is laid out.
 
 ## Licence
 
 MIT, copyright (c) 2026 Keith Haviland; see [LICENSE](LICENSE).
 
-The interpreter code is MIT. The shortest-match code adapts MinRX
-under BSD-2-Clause; see [MINRX-LICENSE](MINRX-LICENSE). The imported
-test suites under `tests/corpus/` have their own licences:
+The interpreter code is MIT. The code for shortest matching is adapted from MinRX, a regular-expression library by Michael J. Haertel, under the BSD-2-Clause licence; see [MINRX-LICENSE](MINRX-LICENSE). The imported test suites under `tests/corpus/` have their own licences:
 
 - `tests/corpus/gawk/` — GNU Awk (gawk) 5.4.1 tests, GPL v3 or later;
   see [tests/corpus/gawk/NOTICE.md](tests/corpus/gawk/NOTICE.md) and
@@ -157,3 +156,4 @@ test suites under `tests/corpus/` have their own licences:
   notice; see [tests/corpus/onetrue/NOTICE.md](tests/corpus/onetrue/NOTICE.md).
 
 Those files are test data only and are not part of the interpreter.
+
