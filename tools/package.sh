@@ -21,6 +21,11 @@ binary=$1
 name=$2
 dist=${3:-dist}
 
+if [[ -z "$name" ]]; then
+  echo "tools/package.sh: NAME must not be empty" >&2
+  exit 2
+fi
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
