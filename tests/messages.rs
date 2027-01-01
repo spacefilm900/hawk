@@ -16,11 +16,10 @@ fn hawkr(args: &[&str], input: &str, walk: bool) -> (String, i32) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if walk {
-        cmd.env("HAWKR_VM", "0");
-    } else {
-        cmd.env_remove("HAWKR_VM");
-    }
+    // Choose the engine explicitly every time: "0" picks the tree walker and
+    // anything else picks the bytecode VM. Setting it (rather than removing it)
+    // also overrides a HAWKR_VM or HAWK_VM value inherited from the shell.
+    cmd.env("HAWKR_VM", if walk { "0" } else { "1" });
     let mut child = cmd.spawn().expect("hawkr runs");
     child
         .stdin
@@ -800,9 +799,9 @@ fn printf_warning_write_failure_stops_the_program() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(std::fs::File::create("/dev/full").unwrap()));
-        if walk {
-            cmd.env("HAWKR_VM", "0");
-        }
+        // Set the engine explicitly, as the `hawkr` helper above does, so an
+        // inherited HAWKR_VM=0 can't make both runs use the tree walker.
+        cmd.env("HAWKR_VM", if walk { "0" } else { "1" });
         let status = cmd.status().unwrap();
         assert_eq!(status.code(), Some(2), "walk={walk}");
     }
