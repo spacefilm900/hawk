@@ -746,13 +746,14 @@ impl<'a> Compiler<'a> {
                 target,
                 source,
             } => {
-                let saved = self.span;
-                if let Some(span) = self.prog.getline_op_span(e) {
-                    self.span = Some(span);
-                }
-                let result = self.getline(*kind, target.as_deref(), source.as_deref());
-                self.span = saved;
-                result?;
+                // Target validation keeps the target's span.  The operator
+                // span is applied only to the getline instruction itself.
+                self.getline(
+                    *kind,
+                    target.as_deref(),
+                    source.as_deref(),
+                    self.prog.getline_op_span(e),
+                )?;
             }
             Expr::Group(_) => return Err(Fallback::Other),
         }
@@ -1511,6 +1512,7 @@ impl<'a> Compiler<'a> {
         kind: GetlineKind,
         target: Option<&Expr>,
         source: Option<&Expr>,
+        op_span: Option<crate::source::Span>,
     ) -> Result<(), Fallback> {
         // File and command forms evaluate the source first, then the target.
         if !matches!(kind, GetlineKind::Simple)
@@ -1531,9 +1533,14 @@ impl<'a> Compiler<'a> {
                     GetlineTarget::Global(self.global(name))
                 }
             }
-            Some(Expr::Field(index)) => {
+            Some(field @ Expr::Field(index)) => {
                 self.expr(index)?;
+                let saved = self.span;
+                if let Some(span) = self.prog.expr_span(field) {
+                    self.span = Some(span);
+                }
                 self.emit(Op::CheckField);
+                self.span = saved;
                 GetlineTarget::Field
             }
             Some(Expr::Index(name, subs)) => {
@@ -1552,7 +1559,12 @@ impl<'a> Compiler<'a> {
             GetlineKind::File => 1,
             GetlineKind::Cmd => 2,
         };
+        let saved = self.span;
+        if let Some(span) = op_span {
+            self.span = Some(span);
+        }
         self.emit(Op::Getline { kind, target });
+        self.span = saved;
         Ok(())
     }
 
