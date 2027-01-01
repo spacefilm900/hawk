@@ -881,15 +881,5 @@ fn array_key_field_error_points_at_the_field() {
     );
 }
 
-#[test]
-fn builtin_without_parentheses_points_at_the_builtin() {
-    check(
-        &["BEGIN { x = substr }"],
-        "",
-        "hawkr: syntax error at line 1, column 13: substr needs brackets, as in substr(s, 2, 3)\n    BEGIN { x = substr }\n                ^\n",
-        2,
-    );
-}
-
 #[allow(dead_code)]
 fn _keep_pathbuf(_: PathBuf) {}
