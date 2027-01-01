@@ -843,6 +843,25 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn vm_nextfile_does_not_keep_its_span_for_a_later_error() {
+    let dir = std::env::temp_dir().join(format!("hawkr-nextfile-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let first = dir.join("first");
+    let second = dir.join("second");
+    fs::write(&first, "one\n").unwrap();
+    fs::write(&second, "two\n").unwrap();
+    let first = first.to_str().unwrap();
+    let second = second.to_str().unwrap();
+    let prog = "NR==1 { nextfile } { x = 1 / 0 }";
+    let want = format!(
+        "hawkr: error at line 1, column 28: division by zero\n    while reading record 1 of {second}\n    NR==1 {{ nextfile }} {{ x = 1 / 0 }}\n                               ^\n"
+    );
+    check(&[prog, first, second], "", &want, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn array_key_field_error_points_at_the_field() {
     check(
         &["BEGIN { a[$(-1)]++ }"],
