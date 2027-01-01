@@ -24,6 +24,7 @@ dist=${3:-dist}
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+rm -rf "${dist}/${name}"
 mkdir -p "${dist}/${name}"
 cp "$binary" "${dist}/${name}/hawkr"
 cp man/hawkr.1 README.md LICENSE MINRX-LICENSE CHANGELOG.md "${dist}/${name}/"
