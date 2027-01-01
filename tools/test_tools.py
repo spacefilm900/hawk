@@ -6,7 +6,9 @@ Run with `python3 tools/test_tools.py`.
 
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -303,6 +305,54 @@ class VmFuzzCoverage(unittest.TestCase):
                 self.assertTrue("filea" in argv or "fileb" in argv)
         self.assertTrue(saw_assign, "seed 1 never produced argv-assign")
         self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
+
+
+class ReleaseArchive(unittest.TestCase):
+    """The release packaging step must put examples/ in every archive."""
+
+    def test_package_script_includes_examples_folder(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        self.assertTrue(script.is_file(), "tools/package.sh is missing")
+
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        subprocess.run(
+            ["bash", str(script), str(binary), name, str(work / "dist")],
+            check=True,
+            cwd=repo,
+        )
+        archive = work / "dist" / f"{name}.tar.gz"
+        self.assertTrue(archive.is_file(), f"missing archive {archive}")
+
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+
+        expected = {
+            f"{name}/hawkr",
+            f"{name}/hawkr.1",
+            f"{name}/README.md",
+            f"{name}/LICENSE",
+            f"{name}/MINRX-LICENSE",
+            f"{name}/CHANGELOG.md",
+            f"{name}/examples/README.md",
+            f"{name}/examples/count.awk",
+            f"{name}/examples/data/garden.txt",
+            f"{name}/examples/expected/count.out",
+        }
+        missing = sorted(expected - names)
+        self.assertEqual(missing, [], f"archive is missing {missing}")
+
+        # Every file under examples/ in the repository must be in the archive.
+        for path in sorted((repo / "examples").rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(repo).as_posix()
+                self.assertIn(f"{name}/{rel}", names, f"archive is missing {rel}")
 
 
 if __name__ == "__main__":
