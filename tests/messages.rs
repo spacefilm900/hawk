@@ -843,6 +843,16 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn array_key_field_error_points_at_the_field() {
+    check(
+        &["BEGIN { a[$(-1)]++ }"],
+        "",
+        "hawkr: error at line 1, column 11: there is no field -1; fields are numbered from 1, and $0 is the whole record\n    before reading any input\n    BEGIN { a[$(-1)]++ }\n              ^\n",
+        2,
+    );
+}
+
+#[test]
 fn builtin_without_parentheses_points_at_the_builtin() {
     check(
         &["BEGIN { x = substr }"],
