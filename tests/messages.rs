@@ -713,6 +713,60 @@ fn unexpected_invalid_byte_is_shown_unchanged() {
 }
 
 #[test]
+fn review_followups_keep_the_approved_locations() {
+    check(
+        &["BEGIN { print match(\"a\", \"[z--]\") }"],
+        "",
+        "hawkr: error at line 1, column 15: /[z--]/ isn't a valid regular expression: the range z-- runs backwards\n    before reading any input\n    BEGIN { print match(\"a\", \"[z--]\") }\n                  ^\nhint: write --z\n",
+        2,
+    );
+    check(
+        &["function f() { print \"inner\"; return \"outer\" } BEGIN { print f() > \"\" }"],
+        "",
+        "hawkr: error at line 1, column 66: this output redirection has an empty file name\n    before reading any input\n    function f() { print \"inner\"; return \"outer\" } BEGIN { print f() > \"\" }\n                                                                     ^\nhint: check that the variable holding the file name has a value\n",
+        2,
+    );
+    if std::path::Path::new("/dev/full").exists() {
+        check(
+            &["BEGIN { print getline > \"/dev/full\" }"],
+            "",
+            "hawkr: error at line 1, column 9: can't write to /dev/full: No space left on device\n    after reading all the input\n    BEGIN { print getline > \"/dev/full\" }\n            ^\n",
+            2,
+        );
+    }
+    check(
+        &["function fmt() { printf \"\"; return \"%s\" } BEGIN { printf fmt() }"],
+        "",
+        "hawkr: warning at line 1, column 51: this printf format asks for 1 value but is given only 0; the missing one is printed as empty\n    function fmt() { printf \"\"; return \"%s\" } BEGIN { printf fmt() }\n                                                      ^\n",
+        0,
+    );
+}
+
+#[test]
+fn read_error_keeps_invalid_filename_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"hawkr-read-\xff"));
+    let _ = fs::remove_dir(&dir);
+    fs::create_dir(&dir).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_hawkr"))
+        .env("LC_ALL", "C")
+        .arg("{ print }")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = fs::remove_dir(&dir);
+    assert_eq!(out.status.code(), Some(2));
+    let mut want = b"hawkr: can't read input file ".to_vec();
+    want.extend_from_slice(dir.as_os_str().as_bytes());
+    want.extend_from_slice(b": Is a directory\n");
+    assert_eq!(out.stderr, want);
+}
+
+#[test]
 fn missing_span_omits_the_column_and_the_caret() {
     let err = hawkr::error::Error::syntax("unexpected ')'", 4);
     let diag = hawkr::diagnostic::describe(

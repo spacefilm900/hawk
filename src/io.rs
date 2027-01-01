@@ -113,11 +113,13 @@ pub fn write_error(e: io::Error, name: &[u8]) -> Error {
     if e.kind() == io::ErrorKind::BrokenPipe {
         Error::BrokenPipe
     } else {
-        Error::Runtime(format!(
-            "can't write to {}: {}",
-            String::from_utf8_lossy(name),
-            strerror(&e)
-        ))
+        {
+            let mut text = b"can't write to ".to_vec();
+            text.extend_from_slice(name);
+            text.extend_from_slice(b": ");
+            text.extend_from_slice(strerror(&e).as_bytes());
+            Error::RuntimeBytes(text)
+        }
     }
 }
 
@@ -215,20 +217,18 @@ impl Io {
     /// the caller before this.
     fn open_output(&mut self, kind: Redirect, name: &[u8]) -> Result<Output, Error> {
         let fail = |e: io::Error| {
-            let text = if matches!(kind, Redirect::Pipe) {
-                format!(
-                    "can't start the command '{}': {}",
-                    String::from_utf8_lossy(name),
-                    strerror(&e)
-                )
+            let mut text = Vec::new();
+            if matches!(kind, Redirect::Pipe) {
+                text.extend_from_slice(b"can't start the command '");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b"': ");
             } else {
-                format!(
-                    "can't open {} for writing: {}",
-                    String::from_utf8_lossy(name),
-                    strerror(&e)
-                )
-            };
-            Error::Runtime(text)
+                text.extend_from_slice(b"can't open ");
+                text.extend_from_slice(name);
+                text.extend_from_slice(b" for writing: ");
+            }
+            text.extend_from_slice(strerror(&e).as_bytes());
+            Error::RuntimeBytes(text)
         };
         let path = OsStr::from_bytes(name);
         match kind {
@@ -289,11 +289,11 @@ impl Io {
             check_name(cmd, "getline")?;
             self.flush_all()?;
             let mut child = shell(cmd).stdout(Stdio::piped()).spawn().map_err(|e| {
-                Error::Runtime(format!(
-                    "can't start the command '{}': {}",
-                    String::from_utf8_lossy(cmd),
-                    strerror(&e)
-                ))
+                let mut text = b"can't start the command '".to_vec();
+                text.extend_from_slice(cmd);
+                text.extend_from_slice(b"': ");
+                text.extend_from_slice(strerror(&e).as_bytes());
+                Error::RuntimeBytes(text)
             })?;
             let pipe = child.stdout.take().unwrap();
             let input = Input {

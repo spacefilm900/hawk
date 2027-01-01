@@ -162,14 +162,16 @@ impl Interp<'_> {
     /// Point redirect, getline, pipe and open errors at the operator.
     /// A failed write to a file stays on the print or printf, as batch 3 says.
     fn locate_redirect_error(&mut self, error: Unwind) -> Unwind {
-        let Unwind::Err(Error::Runtime(msg)) = &error else {
-            return error;
+        let msg = match &error {
+            Unwind::Err(Error::Runtime(msg)) => msg.as_bytes(),
+            Unwind::Err(Error::RuntimeBytes(msg)) => msg.as_slice(),
+            _ => return error,
         };
-        let at_operator = msg == "this output redirection has an empty file name"
-            || msg == "this getline has an empty file name"
-            || (msg.starts_with("can't open ") && msg.contains(" for writing:"))
-            || msg.starts_with("can't start the command ")
-            || msg.starts_with("can't read input file ");
+        let at_operator = msg == b"this output redirection has an empty file name"
+            || msg == b"this getline has an empty file name"
+            || (msg.starts_with(b"can't open ") && msg.windows(13).any(|w| w == b" for writing:"))
+            || msg.starts_with(b"can't start the command ")
+            || msg.starts_with(b"can't read input file ");
         if at_operator && self.error_span.is_none() {
             self.error_span = self.op_span.or(self.io_span);
         }
@@ -188,14 +190,18 @@ fn rewrite_read_error(error: Error, name: Option<&[u8]>) -> Unwind {
     else {
         return Unwind::Err(Error::Runtime(msg));
     };
-    let text = match name {
-        Some(name) => format!(
-            "can't read input file {}: {reason}",
-            String::from_utf8_lossy(name)
-        ),
-        None => format!("can't read standard input: {reason}"),
-    };
-    Unwind::Err(Error::Runtime(text))
+    match name {
+        Some(name) => {
+            let mut text = b"can't read input file ".to_vec();
+            text.extend_from_slice(name);
+            text.extend_from_slice(b": ");
+            text.extend_from_slice(reason.as_bytes());
+            Unwind::Err(Error::RuntimeBytes(text))
+        }
+        None => Unwind::Err(Error::Runtime(format!(
+            "can't read standard input: {reason}"
+        ))),
+    }
 }
 
 /// A runtime error as an `Unwind`.
@@ -884,11 +890,11 @@ impl<'p> Interp<'p> {
                 match opened {
                     Ok(f) => self.main = Main::File(RecordReader::new(Box::new(f))),
                     Err(e) => {
-                        return rt(format!(
-                            "can't read input file {}: {}",
-                            bytes_to_string(&arg),
-                            strerror(&e)
-                        ));
+                        let mut text = b"can't read input file ".to_vec();
+                        text.extend_from_slice(&arg);
+                        text.extend_from_slice(b": ");
+                        text.extend_from_slice(strerror(&e).as_bytes());
+                        return Err(Unwind::Err(Error::RuntimeBytes(text)));
                     }
                 }
             }
@@ -2055,6 +2061,11 @@ impl<'p> Interp<'p> {
                     }
                 }
                 line.extend_from_slice(&ors);
+                // A function called while the arguments ran may have
+                // printed too.  Put this statement's spans back before
+                // the redirection is written.
+                self.io_span = self.prog.stmt_span(s);
+                self.op_span = self.prog.redirect_span(s);
                 self.output(redirect, &line)?;
             }
             Stmt::Printf { args, redirect } => {
@@ -2069,6 +2080,8 @@ impl<'p> Interp<'p> {
                 let mut buf = std::mem::take(&mut self.spare);
                 buf.clear();
                 let wrote = self.printf_into(&mut buf, args);
+                self.io_span = self.prog.stmt_span(s);
+                self.op_span = self.prog.redirect_span(s);
                 let result = wrote.and_then(|()| self.output(redirect, &buf));
                 self.spare = buf;
                 result?;
@@ -2212,6 +2225,13 @@ impl<'p> Interp<'p> {
     fn printf_into_kind(&mut self, out: &mut Vec<u8>, args: &'p [Expr], sprintf: bool) -> R<()> {
         let convfmt = self.convfmt();
         let utf8 = self.utf8;
+        // Evaluating the format may run another printf.  Keep this call's
+        // location for the warning.
+        let warn_span = if sprintf {
+            self.call_span
+        } else {
+            self.io_span
+        };
         // Move the compiled pieces out of `self` so arguments can be
         // evaluated (an argument may printf, and would use the same
         // slot).  The move does not copy the text; putting the pieces
@@ -2235,12 +2255,7 @@ impl<'p> Interp<'p> {
         if needed > given {
             // Use this call's own span.  A nested sprintf is evaluated as an
             // argument afterwards, so the outer warning is printed first.
-            let span = if sprintf {
-                self.call_span
-            } else {
-                self.io_span
-            };
-            self.warn_too_few(span, needed, given, sprintf);
+            self.warn_too_few(warn_span, needed, given, sprintf);
         }
         let mut i = 1; // args[0] is the format
         let result: R<()> = format_compiled(out, &compiled, &convfmt, utf8, |kind| {

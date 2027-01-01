@@ -46,7 +46,7 @@ pub fn describe(
 ) -> Diagnostic {
     let kind = match error {
         Error::Syntax { .. } => Kind::Syntax,
-        Error::Runtime(_) | Error::BrokenPipe => Kind::Runtime,
+        Error::Runtime(_) | Error::RuntimeBytes(_) | Error::BrokenPipe => Kind::Runtime,
     };
     if let Some(span) = span {
         let pos = map.resolve(span);
@@ -178,7 +178,7 @@ fn reverse_range(range: &str) -> String {
         return format!("{hi}--");
     }
     if let Some(lo) = range.strip_suffix("--") {
-        return format!("-{lo}");
+        return format!("--{lo}");
     }
     if let Some((lo, hi)) = range.split_once('-') {
         return format!("{hi}-{lo}");
@@ -312,18 +312,19 @@ pub fn render_error(
     map: &SourceMap,
     input: Option<InputLocation>,
 ) -> Vec<u8> {
-    let msg = error.message();
+    let msg = error.message_bytes();
+    let text = String::from_utf8_lossy(msg);
     let shape = match error {
         Error::Syntax { .. } => Shape::Syntax,
         Error::BrokenPipe => Shape::Plain,
-        Error::Runtime(text) => runtime_shape(text),
+        Error::Runtime(_) | Error::RuntimeBytes(_) => runtime_shape(&text),
     };
     let diag = match shape {
         Shape::Syntax | Shape::Runtime | Shape::Warning => Some(describe(error, span, map, input)),
         Shape::Plain | Shape::Internal => None,
     };
-    let hint = hint_for(msg);
-    render(shape, msg, diag.as_ref(), hint.as_deref())
+    let hint = hint_for(&text);
+    render_bytes(shape, msg, diag.as_ref(), hint.as_deref())
 }
 
 /// Render a located syntax error, preferring raw message bytes when present.

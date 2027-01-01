@@ -18,6 +18,9 @@ pub enum Error {
     /// A fatal problem while the program runs.  The text is the sentence
     /// after `error at line L, column C:`, or a one-line I/O message.
     Runtime(String),
+    /// A runtime message that keeps bytes which are not valid UTF-8, such
+    /// as a file name containing `0xff`.
+    RuntimeBytes(Vec<u8>),
     /// The reader of our output went away (e.g. `hawkr ... | head`, or
     /// `print | "head -1"`): the run ends quietly by the SIGPIPE signal,
     /// as a C awk's does (see `cli::die_of_sigpipe`).
@@ -47,7 +50,17 @@ impl Error {
     pub fn message(&self) -> &str {
         match self {
             Error::Syntax { msg, .. } | Error::Runtime(msg) => msg,
+            Error::RuntimeBytes(_) => "can't read input file",
             Error::BrokenPipe => "broken pipe",
+        }
+    }
+
+    /// The message bytes written to stderr.  Invalid bytes stay unchanged.
+    pub fn message_bytes(&self) -> &[u8] {
+        match self {
+            Error::Syntax { msg, .. } | Error::Runtime(msg) => msg.as_bytes(),
+            Error::RuntimeBytes(msg) => msg,
+            Error::BrokenPipe => b"broken pipe",
         }
     }
 }
@@ -63,6 +76,7 @@ impl fmt::Display for Error {
             }
             Error::Syntax { msg, line: None } => write!(f, "syntax error: {msg}"),
             Error::Runtime(msg) => write!(f, "{msg}"),
+            Error::RuntimeBytes(msg) => write!(f, "{}", String::from_utf8_lossy(msg)),
             Error::BrokenPipe => write!(f, "broken pipe"),
         }
     }
