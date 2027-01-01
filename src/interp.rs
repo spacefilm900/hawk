@@ -2204,7 +2204,14 @@ impl<'p> Interp<'p> {
         match redirect {
             None => self.io.write_stdout(data)?,
             Some((kind, dest)) => {
+                let saved_io = self.io_span;
+                let saved_op = self.op_span;
                 let v = self.eval(dest)?;
+                // A function used as the destination can print and replace
+                // these spans.  Put the outer print's spans back before the
+                // write.  A failing destination keeps the span it recorded.
+                self.io_span = saved_io;
+                self.op_span = saved_op;
                 let name = self.to_str(&v);
                 self.io
                     .write_to(*kind, &name, data)
