@@ -25,7 +25,11 @@ These are off by default, so POSIX programs behave exactly as they do now.
 - **`--gawk`,** adding some of gawk's own features: first the date and time functions, then `gensub()`, `BEGINFILE` and `ENDFILE`.
 - **Basic JSON support.** It's confirmed, but the design isn't settled yet.
 
-## Later: Phase 5, to decide
+## Then: Phase 5, independent adversarial testing
+
+A model from OpenAI reviews the repository, the documentation and the source code, and writes new tests designed to find mistakes. It works only through memos and files exchanged with the maintainer, with no access to the repository. Its tests are added to the Independent POSIX AWK Challenge as a new version, and each finding is either fixed in hawkr, with a test, or recorded with the reason.
+
+## Later: Phase 6, to decide
 
 - A safe mode that blocks shell commands, pipes and access to files.
 - A version that runs in a web browser, so people can try hawkr without installing it. It depends on the safe mode.
