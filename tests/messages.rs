@@ -843,6 +843,16 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn print_empty_name_keeps_the_redirect_span_after_destination_evaluation() {
+    check(
+        &["function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }"],
+        "",
+        "hawkr: error at line 1, column 75: this output redirection has an empty file name\n    before reading any input\n    function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }\n                                                                              ^\nhint: check that the variable holding the file name has a value\n",
+        2,
+    );
+}
+
+#[test]
 fn getline_empty_name_keeps_the_getline_span_after_source_evaluation() {
     check(
         &["function source() { print \"inner\"; return \"\" } BEGIN { getline x < source() }"],
