@@ -69,6 +69,27 @@ DEFAULT_REFS = [
 ]
 
 
+# Each awk this script runs, hawkr and the references alike, is limited to this
+# much memory. mawk 1.3.4 keeps growing without end on some interval patterns in
+# the regex corpus, such as /(a|b){2,3}/, and several copies running in parallel
+# can exhaust the CI machine, so the whole job stalls until it is killed. With the
+# limit, such a run fails on its own and is simply counted as a disagreement for
+# that one test. hawkr and the other references use under 20 MB on the same tests.
+MEMORY_LIMIT_KB = 1024 * 1024  # 1 GiB
+
+
+def with_memory_limit(argv: list[str]) -> list[str]:
+    """Return a command that runs ``argv`` under MEMORY_LIMIT_KB of memory.
+
+    It goes through ``sh`` and its ``ulimit -v`` rather than Python's
+    ``preexec_fn``, which is unsafe in a program that uses threads (this one runs
+    tests in a thread pool). ``exec "$@"`` then replaces the shell with the awk,
+    passing every argument through untouched. If a system's ``sh`` can't set the
+    limit, the ``2>/dev/null`` keeps that quiet and the awk runs without one.
+    """
+    return ["sh", "-c", f'ulimit -v {MEMORY_LIMIT_KB} 2>/dev/null; exec "$@"', "sh", *argv]
+
+
 def find_refs(spec: list[str]) -> dict[str, list[str]]:
     refs: dict[str, list[str]] = {}
     if spec:
@@ -358,6 +379,10 @@ def main() -> int:
     print("references: " + "; ".join(f"{n} = {' '.join(a)}" for n, a in refs.items()))
     report = ["# hawkr differential and stress check\n",
               "References: " + ", ".join(f"`{n}` (`{' '.join(a)}`)" for n, a in refs.items()) + "\n"]
+    # Apply the memory limit only now, so the names printed above stay readable.
+    # (A dict comprehension builds a new dict with every command wrapped.)
+    hawkr = with_memory_limit(hawkr)
+    refs = {name: with_memory_limit(argv) for name, argv in refs.items()}
     sections = opts.only or ["stress", "regex", "golden"]
     failures = 0
     if "stress" in sections:
