@@ -237,6 +237,17 @@ class AstCheckDeliberate(unittest.TestCase):
         )
         self.assertEqual(kind, "mismatch")
 
+    def test_listed_program_with_a_missing_or_extra_warning_is_a_mismatch(self):
+        # The exemption is for different warning text, not for a warning
+        # that one parser emits and the other does not.
+        none = "Program([], [], [], [], [])"
+        one = 'Program([], [], [], [], ["warning"])'
+        two = 'Program([], [], [], [], ["warning", "another"])'
+        name = "golden/functions/extra_args.awk"
+        self.assertEqual(self.ast_check.classify(name, none, one), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, none), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, two), "mismatch")
+
     def test_hawkr_accepts_pyawk_rejects_still_counts_when_listed(self):
         # Keep the original DELIBERATE meaning: hawkr accepts, pyawk rejects.
         self.ast_check.DELIBERATE["golden/example.awk"] = "hawkr accepts this"
