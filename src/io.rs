@@ -445,10 +445,15 @@ impl Io {
         }
         // Our last output could not be written (a full disk, say):
         // onetrue-awk, gawk and pyawk report it and exit with status 2.
-        self.stdout.flush().map_err(|e| match e.kind() {
-            io::ErrorKind::BrokenPipe => Error::BrokenPipe,
-            _ => Error::Runtime(format!("can't write to standard output: {}", strerror(&e))),
-        })?;
+        // That error replaces any earlier file-close failure, so the saved
+        // file name must not be used for the stdout message.
+        if let Err(e) = self.stdout.flush() {
+            self.close_fail_name = None;
+            return Err(match e.kind() {
+                io::ErrorKind::BrokenPipe => Error::BrokenPipe,
+                _ => Error::Runtime(format!("can't write to standard output: {}", strerror(&e))),
+            });
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),

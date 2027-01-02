@@ -896,6 +896,35 @@ fn deferred_write_error_names_the_outer_print_after_a_stdout_destination() {
 }
 
 #[test]
+fn stdout_flush_failure_keeps_the_plain_stdout_message_after_a_file_write() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "BEGIN { print \"file\" > \"/dev/full\"; print \"stdout\" }";
+    for walk in [false, true] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hawkr"))
+            .env("LC_ALL", "C")
+            .env("HAWKR_VM", if walk { "0" } else { "1" })
+            .arg(prog)
+            .stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "walk={walk}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "hawkr: can't write to standard output: No space left on device\n",
+            "walk={walk}"
+        );
+    }
+}
+
+#[test]
 fn deferred_write_error_names_the_inner_print_after_a_later_null_write() {
     if !std::path::Path::new("/dev/full").exists() {
         return;
