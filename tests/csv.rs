@@ -1207,7 +1207,9 @@ fn j3_printf_does_not_quote_fields() {
 
 #[test]
 fn j4_print_to_pipe_after_crlf() {
-    stdout_ok(&["--csv", "{ print | \"cat -A\" }"], b"a,b\r\n", "a,b$\n");
+    // `cat -A` is GNU-only; macOS `cat` has `-e`, which also marks the
+    // end of the line with `$` and would show a leftover CR as `^M`.
+    stdout_ok(&["--csv", "{ print | \"cat -e\" }"], b"a,b\r\n", "a,b$\n");
 }
 
 #[test]
