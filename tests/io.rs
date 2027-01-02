@@ -150,11 +150,7 @@ fn null_file_or_command_name_is_an_error() {
     ] {
         let r = run(prog, "");
         assert_eq!(r.status.code(), Some(2), "{prog}");
-        assert!(
-            r.err.starts_with("hawkr: null file name in "),
-            "{prog}: {}",
-            r.err
-        );
+        assert!(r.err.contains("empty file name"), "{prog}: {}", r.err);
     }
 }
 
@@ -172,7 +168,7 @@ fn fflush_on_a_full_stdout_gives_minus_one_then_a_write_error() {
     assert_eq!(lines.next(), Some("-1 -1"));
     assert_eq!(
         lines.next(),
-        Some("hawkr: write error on standard output (No space left on device)")
+        Some("hawkr: can't write to standard output: No space left on device")
     );
     assert_eq!(r.status.code(), Some(2));
 }
@@ -189,10 +185,7 @@ fn fflush_of_a_full_file_stops_the_program() {
             "",
         );
         assert_eq!((r.out.as_str(), r.status.code()), ("", Some(2)), "{call}");
-        assert!(
-            r.err.starts_with("hawkr: write error on /dev/full"),
-            "{call}"
-        );
+        assert!(r.err.contains("can't write to /dev/full"), "{call}");
     }
 }
 
@@ -268,11 +261,7 @@ fn close_on_a_full_disk_stops_the_program() {
         "",
     );
     assert_eq!(r.out, "");
-    assert!(
-        r.err.starts_with("hawkr: write error on /dev/full"),
-        "{}",
-        r.err
-    );
+    assert!(r.err.contains("can't write to /dev/full"), "{}", r.err);
     assert_eq!(r.status.code(), Some(2));
 }
 
@@ -282,12 +271,8 @@ fn close_dev_stdout_on_a_full_disk_stops_the_program() {
     let prog = "BEGIN { printf \"x\" > \"/dev/stdout\"; close(\"/dev/stdout\"); \
                 print \"after\" > \"/dev/stderr\"; exit 3 }";
     let r = run_with(prog, "", Some(f), None);
-    assert_eq!(r.err.lines().count(), 1, "{}", r.err);
-    assert!(
-        r.err.starts_with("hawkr: write error on /dev/stdout"),
-        "{}",
-        r.err
-    );
+    assert_eq!(r.err.lines().count(), 4, "{}", r.err);
+    assert!(r.err.contains("can't write to /dev/stdout"), "{}", r.err);
     assert_eq!(r.status.code(), Some(2));
 }
 
@@ -298,7 +283,7 @@ fn a_file_that_cannot_be_written_at_exit_is_a_write_error() {
     }
     let r = run("BEGIN { printf \"x\" > \"/dev/full\"; print \"done\" }", "");
     assert_eq!(r.out, "done\n");
-    assert!(r.err.contains("write error on /dev/full"), "{}", r.err);
+    assert!(r.err.contains("can't write to /dev/full"), "{}", r.err);
     assert_eq!(r.status.code(), Some(2));
 }
 

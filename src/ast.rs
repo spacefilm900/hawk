@@ -273,15 +273,81 @@ pub struct Function {
     pub body: Vec<Stmt>,
 }
 
+/// A warning found while reading the program.  It does not stop the run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Warning {
+    /// The sentence after `warning at line L, column C:`.
+    pub message: String,
+    /// Where the warning points.
+    pub span: crate::source::Span,
+}
+
 /// The whole program.  `functions` keeps definition order (pyawk's dict
 /// does too); `warnings` are printed on stderr before the program runs.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Program {
     pub begin: Vec<Vec<Stmt>>,
     pub rules: Vec<Rule>,
     pub end: Vec<Vec<Stmt>>,
     pub functions: Vec<Function>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
+    /// The program units and how joined lines map back to a `-f` file.
+    /// Existing tests that build a `Program` by hand leave this empty.
+    pub source: crate::source::SourceMap,
+    /// Source spans of expressions and statements, filled in by the parser.
+    pub spans: crate::source::SpanIndex,
+    /// Top-level items in the order the parser read them.  Span indexing
+    /// follows this order, which can differ from BEGIN, then rules, then
+    /// END, then functions.
+    pub item_order: Vec<TopItem>,
+}
+
+/// One top-level item, used to index spans in parse order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopItem {
+    Begin(usize),
+    Rule(usize),
+    End(usize),
+    Function(usize),
+}
+
+impl Clone for Program {
+    fn clone(&self) -> Self {
+        let mut cloned = Program {
+            begin: self.begin.clone(),
+            rules: self.rules.clone(),
+            end: self.end.clone(),
+            functions: self.functions.clone(),
+            warnings: self.warnings.clone(),
+            source: self.source.clone(),
+            spans: crate::source::SpanIndex::default(),
+            item_order: self.item_order.clone(),
+        };
+        cloned.spans = crate::source::reindex_clone(self, &cloned);
+        cloned
+    }
+}
+
+impl Program {
+    /// The span of an expression that belongs to this program, if recorded.
+    pub fn expr_span(&self, expr: &Expr) -> Option<crate::source::Span> {
+        self.spans.expr(expr)
+    }
+
+    /// The span of a statement that belongs to this program, if recorded.
+    pub fn stmt_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
+        self.spans.stmt(stmt)
+    }
+
+    /// The span of the `>`, `>>` or `|` on a print or printf, if it has one.
+    pub fn redirect_span(&self, stmt: &Stmt) -> Option<crate::source::Span> {
+        self.spans.redirect(stmt)
+    }
+
+    /// The span of the `<` or `|` on a getline, if it has one.
+    pub fn getline_op_span(&self, expr: &Expr) -> Option<crate::source::Span> {
+        self.spans.getline(expr)
+    }
 }
 
 impl Program {
@@ -396,7 +462,7 @@ impl Dumper {
                 })
             });
             d.w(", ");
-            d.list(&p.warnings, |d, s| d.quoted(s.as_bytes()));
+            d.list(&p.warnings, |d, w| d.quoted(w.message.as_bytes()));
         });
     }
 

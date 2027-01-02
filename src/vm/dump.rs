@@ -94,7 +94,7 @@ fn dump_op(out: &mut String, i: usize, op: &Op, compiled: &Compiled, indent: &st
             out.push_str(&format!("{indent}{i:4}  {name}\n"));
             for (p, part) in parts.iter().enumerate() {
                 out.push_str(&format!("{indent}      part {p}\n"));
-                for (j, nested) in part.iter().enumerate() {
+                for (j, nested) in part.code.iter().enumerate() {
                     dump_op(out, j, nested, compiled, &format!("{indent}        "));
                 }
             }

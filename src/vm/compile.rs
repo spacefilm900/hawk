@@ -33,20 +33,20 @@ pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
     };
     let mut begin = Vec::new();
     for block in &prog.begin {
-        begin.push(compile_block(block, &mut cx, &[])?);
+        begin.push(compile_block(block, &mut cx, prog, &[])?);
     }
     let mut rules = Vec::new();
     for rule in &prog.rules {
         let pattern = match &rule.pattern {
-            Some(e) => Some(compile_expr_chunk(e, &mut cx)?),
+            Some(e) => Some(compile_expr_chunk(e, &mut cx, prog)?),
             None => None,
         };
         let end = match &rule.end {
-            Some(e) => Some(compile_expr_chunk(e, &mut cx)?),
+            Some(e) => Some(compile_expr_chunk(e, &mut cx, prog)?),
             None => None,
         };
         let action = match &rule.action {
-            Some(body) => Some(compile_block(body, &mut cx, &[])?),
+            Some(body) => Some(compile_block(body, &mut cx, prog, &[])?),
             None => None,
         };
         rules.push(CompiledRule {
@@ -57,11 +57,11 @@ pub fn compile_program(prog: &Program) -> Result<Compiled, Fallback> {
     }
     let mut end = Vec::new();
     for block in &prog.end {
-        end.push(compile_block(block, &mut cx, &[])?);
+        end.push(compile_block(block, &mut cx, prog, &[])?);
     }
     let mut functions = Vec::new();
     for f in &prog.functions {
-        let chunk = compile_block(&f.body, &mut cx, &f.params)?;
+        let chunk = compile_block(&f.body, &mut cx, prog, &f.params)?;
         let scalar_only = chunk.code.iter().all(scalar_op);
         functions.push(Rc::new(FunctionChunk {
             name: f.name.clone(),
@@ -135,24 +135,40 @@ fn scalar_op(op: &Op) -> bool {
     )
 }
 
-fn compile_expr_chunk(e: &Expr, cx: &mut ProgramCx) -> Result<Chunk, Fallback> {
-    let mut c = Compiler::fresh(cx, &[]);
+fn compile_expr_chunk(e: &Expr, cx: &mut ProgramCx, prog: &Program) -> Result<Chunk, Fallback> {
+    let mut c = Compiler::fresh(cx, prog, &[]);
     c.expr(e)?;
-    Ok(Chunk { code: c.code })
+    Ok(Chunk {
+        code: c.code,
+        spans: c.spans,
+    })
 }
 
-fn compile_block(stmts: &[Stmt], cx: &mut ProgramCx, locals: &[String]) -> Result<Chunk, Fallback> {
-    let mut c = Compiler::fresh(cx, locals);
+fn compile_block(
+    stmts: &[Stmt],
+    cx: &mut ProgramCx,
+    prog: &Program,
+    locals: &[String],
+) -> Result<Chunk, Fallback> {
+    let mut c = Compiler::fresh(cx, prog, locals);
     for s in stmts {
         c.stmt(s)?;
     }
     c.fuse_return();
-    Ok(Chunk { code: c.code })
+    Ok(Chunk {
+        code: c.code,
+        spans: c.spans,
+    })
 }
 
 struct Compiler<'a> {
     code: Vec<Op>,
+    spans: Vec<Option<crate::source::Span>>,
+    span: Option<crate::source::Span>,
+    /// Operator span of the print or printf now being compiled.
+    redirect_span: Option<crate::source::Span>,
     cx: &'a mut ProgramCx,
+    prog: &'a Program,
     locals: Vec<String>,
     loops: Vec<Loop>,
     depth: u32,
@@ -166,20 +182,28 @@ struct Loop {
 }
 
 impl<'a> Compiler<'a> {
-    fn fresh(cx: &'a mut ProgramCx, locals: &[String]) -> Self {
+    fn fresh(cx: &'a mut ProgramCx, prog: &'a Program, locals: &[String]) -> Self {
         Compiler {
             code: Vec::new(),
+            spans: Vec::new(),
+            span: None,
+            redirect_span: None,
             cx,
+            prog,
             locals: locals.to_vec(),
             loops: Vec::new(),
             depth: 0,
         }
     }
 
-    fn child<'b>(&'b mut self) -> Compiler<'b> {
+    fn child(&mut self) -> Compiler<'_> {
         Compiler {
             code: Vec::new(),
+            spans: Vec::new(),
+            span: self.span,
+            redirect_span: self.redirect_span,
             cx: self.cx,
+            prog: self.prog,
             locals: self.locals.clone(),
             loops: Vec::new(),
             depth: 0,
@@ -220,6 +244,7 @@ impl<'a> Compiler<'a> {
 
     fn emit(&mut self, op: Op) -> usize {
         self.code.push(op);
+        self.spans.push(self.span);
         self.code.len() - 1
     }
 
@@ -263,13 +288,23 @@ impl<'a> Compiler<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> Result<(), Fallback> {
+        let saved = self.span;
+        if let Some(span) = self.prog.stmt_span(s) {
+            self.span = Some(span);
+        }
+        let saved_redirect = self.redirect_span;
+        self.redirect_span = self.prog.redirect_span(s);
         self.depth += 1;
         if self.depth > 400 {
             self.depth -= 1;
+            self.span = saved;
+            self.redirect_span = saved_redirect;
             return Err(Fallback::Limit);
         }
         let result = self.stmt_inner(s);
         self.depth -= 1;
+        self.span = saved;
+        self.redirect_span = saved_redirect;
         result
     }
 
@@ -295,6 +330,7 @@ impl<'a> Compiler<'a> {
                 return;
             }
             self.code.truncate(n - 3);
+            self.spans.truncate(n - 3);
             self.emit(Op::Return);
         }
     }
@@ -344,7 +380,10 @@ impl<'a> Compiler<'a> {
                 for a in args {
                     let mut sub = self.child();
                     sub.expr(a)?;
-                    parts.push(sub.code);
+                    parts.push(Chunk {
+                        code: sub.code,
+                        spans: sub.spans,
+                    });
                 }
                 self.emit(Op::Printf(parts));
                 self.flush_print(redirect)?;
@@ -560,13 +599,19 @@ impl<'a> Compiler<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<(), Fallback> {
+        let saved = self.span;
+        if let Some(span) = self.prog.expr_span(e) {
+            self.span = Some(span);
+        }
         self.depth += 1;
         if self.depth > 400 {
             self.depth -= 1;
+            self.span = saved;
             return Err(Fallback::Limit);
         }
         let result = self.expr_inner(e);
         self.depth -= 1;
+        self.span = saved;
         result
     }
 
@@ -700,7 +745,16 @@ impl<'a> Compiler<'a> {
                 kind,
                 target,
                 source,
-            } => self.getline(*kind, target.as_deref(), source.as_deref())?,
+            } => {
+                // Target validation keeps the target's span.  The operator
+                // span is applied only to the getline instruction itself.
+                self.getline(
+                    *kind,
+                    target.as_deref(),
+                    source.as_deref(),
+                    self.prog.getline_op_span(e),
+                )?;
+            }
             Expr::Group(_) => return Err(Fallback::Other),
         }
         Ok(())
@@ -808,6 +862,16 @@ impl<'a> Compiler<'a> {
     }
 
     fn effect(&mut self, e: &Expr) -> Result<bool, Fallback> {
+        let saved = self.span;
+        if let Some(span) = self.prog.expr_span(e) {
+            self.span = Some(span);
+        }
+        let result = self.effect_inner(e);
+        self.span = saved;
+        result
+    }
+
+    fn effect_inner(&mut self, e: &Expr) -> Result<bool, Fallback> {
         match e {
             Expr::Assign(op, target, value) => {
                 self.assign_store(*op, target, value)?;
@@ -892,6 +956,10 @@ impl<'a> Compiler<'a> {
         match target {
             Expr::Var(name) => self.assign_value(op, name, value)?,
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {
@@ -903,6 +971,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the array name.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -910,6 +980,10 @@ impl<'a> Compiler<'a> {
                 self.store_elem_keep(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
@@ -918,6 +992,8 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    // Division by zero belongs to the operator, not the field.
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -987,6 +1063,10 @@ impl<'a> Compiler<'a> {
                 self.store_var(name);
             }
             Expr::Index(name, subs) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.resolve_array(name);
                 self.index_key(subs)?;
                 if subs.len() == 1 {
@@ -996,6 +1076,7 @@ impl<'a> Compiler<'a> {
                     self.expr(value)?;
                     self.load_elem_under(name);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1003,12 +1084,17 @@ impl<'a> Compiler<'a> {
                 self.store_elem(name);
             }
             Expr::Field(index) => {
+                let assign_span = self.span;
+                if let Some(span) = self.prog.expr_span(target) {
+                    self.span = Some(span);
+                }
                 self.expr(index)?;
                 self.emit(Op::CheckField);
                 if let Some(bin) = op.0 {
                     self.expr(value)?;
                     self.emit(Op::LoadFieldUnder);
                     self.emit(Op::Swap);
+                    self.span = assign_span;
                     self.emit(Op::Arith(bin));
                 } else {
                     self.expr(value)?;
@@ -1303,7 +1389,10 @@ impl<'a> Compiler<'a> {
                     if i == 0 {
                         sub.emit(Op::ToStr);
                     }
-                    parts.push(sub.code);
+                    parts.push(Chunk {
+                        code: sub.code,
+                        spans: sub.spans,
+                    });
                 }
                 self.emit(Op::Sprintf(parts));
             }
@@ -1392,7 +1481,14 @@ impl<'a> Compiler<'a> {
             Redirect::Append => 1,
             Redirect::Pipe => 2,
         };
+        // The write instruction carries the operator span.  A later write
+        // failure is moved back to the print or printf when it is reported.
+        let saved = self.span;
+        if let Some(span) = self.redirect_span {
+            self.span = Some(span);
+        }
         self.emit(Op::PrintWrite { kind });
+        self.span = saved;
         Ok(())
     }
 
@@ -1416,6 +1512,7 @@ impl<'a> Compiler<'a> {
         kind: GetlineKind,
         target: Option<&Expr>,
         source: Option<&Expr>,
+        op_span: Option<crate::source::Span>,
     ) -> Result<(), Fallback> {
         // File and command forms evaluate the source first, then the target.
         if !matches!(kind, GetlineKind::Simple)
@@ -1436,9 +1533,14 @@ impl<'a> Compiler<'a> {
                     GetlineTarget::Global(self.global(name))
                 }
             }
-            Some(Expr::Field(index)) => {
+            Some(field @ Expr::Field(index)) => {
                 self.expr(index)?;
+                let saved = self.span;
+                if let Some(span) = self.prog.expr_span(field) {
+                    self.span = Some(span);
+                }
                 self.emit(Op::CheckField);
+                self.span = saved;
                 GetlineTarget::Field
             }
             Some(Expr::Index(name, subs)) => {
@@ -1457,7 +1559,12 @@ impl<'a> Compiler<'a> {
             GetlineKind::File => 1,
             GetlineKind::Cmd => 2,
         };
+        let saved = self.span;
+        if let Some(span) = op_span {
+            self.span = Some(span);
+        }
         self.emit(Op::Getline { kind, target });
+        self.span = saved;
         Ok(())
     }
 

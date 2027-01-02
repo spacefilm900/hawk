@@ -227,7 +227,7 @@ pub enum Op {
     },
     PrintEnd,
     PrintRecord,
-    Printf(Vec<Vec<Op>>),
+    Printf(Vec<Chunk>),
     ForIn {
         var: u16,
         var_local: bool,
@@ -263,7 +263,7 @@ pub enum Op {
         has_sep: bool,
     },
     MatchBuiltin,
-    Sprintf(Vec<Vec<Op>>),
+    Sprintf(Vec<Chunk>),
     Math1(u8),
     Atan2,
     Rand,
@@ -359,6 +359,10 @@ pub enum GlobalKind {
 #[derive(Clone, Debug, Default)]
 pub struct Chunk {
     pub code: Vec<Op>,
+    /// Span of the source construct that produced each instruction.
+    /// The dispatch loop does not read this; a runtime error looks it up
+    /// by instruction index so the hot path pays nothing.
+    pub spans: Vec<Option<crate::source::Span>>,
 }
 
 /// A program the bytecode compiler accepted.

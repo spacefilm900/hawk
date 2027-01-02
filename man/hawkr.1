@@ -1,4 +1,4 @@
-.TH HAWKR 1 "December 31, 2026" "hawkr 1.4.0" "User Commands"
+.TH HAWKR 1 "January 2, 2027" "hawkr 1.5.0" "User Commands"
 .SH NAME
 hawkr \- Haviland Awk, a POSIX AWK interpreter
 .SH SYNOPSIS
@@ -33,17 +33,29 @@ hawkr \- Haviland Awk, a POSIX AWK interpreter
 .B \-\-version
 .SH DESCRIPTION
 .B hawkr
-is a POSIX AWK interpreter.
-It reads programs and data as bytes, so input that is not valid UTF-8
+runs AWK programs, following the POSIX standard.
+An AWK program reads text a line at a time and acts on the lines that
+match its patterns, for example by picking out columns or adding up
+numbers.
+.PP
+.B hawkr
+reads programs and input as raw bytes, so input that isn't valid text
 passes through unchanged.
-In a UTF-8 locale
+If your locale setting
 .RB ( LC_ALL ,
 .B LC_CTYPE
 or
-.B LANG
-naming UTF-8), string functions,
-.BR printf
-and regular expressions count characters instead.
+.BR LANG )
+names UTF-8, the usual encoding for accented letters and other
+non-English characters,
+.B hawkr
+works in characters instead.
+.BR length ,
+.BR substr
+and the other string functions,
+.B printf
+widths and regular expressions then all count characters rather than
+bytes.
 .PP
 Options come first.
 Unless
@@ -66,14 +78,19 @@ Unlike
 it is not seen by
 .BR BEGIN .
 .PP
-By default
 .B hawkr
-compiles the program to bytecode and runs that.
-If a construct is outside the compiled language, or if
-.B HAWKR_VM
-is
-.BR 0 ,
-the older tree-walking engine runs the program instead.
+normally turns the program into a compact list of instructions, called
+bytecode, and runs that, because it's faster.
+A few programs use features that the bytecode engine doesn't handle, and
+.B hawkr
+runs those on its older engine, which works through the program step by
+step.
+Setting
+.B HAWKR_VM=0
+makes
+.B hawkr
+always use the older engine.
+Both engines give the same results.
 .PP
 .B hawkr
 was called
@@ -202,6 +219,71 @@ or
 .B utf8
 turns on character mode, as described under
 .BR DESCRIPTION .
+.SH DIAGNOSTICS
+When something goes wrong,
+.B hawkr
+writes a message to standard error and stops with exit status 2.
+The first line says what kind of problem it is and where.
+A
+.I syntax error
+means
+.B hawkr
+couldn't understand the program, so none of it ran.
+An
+.I error
+means something went wrong while the program was running.
+The message gives the line and column, and names the file if the program
+came from
+.BR \-f .
+.PP
+For an error while the program is running, the next line says how far
+through the input
+.B hawkr
+had got:
+.BR "while reading record N of FILE" ,
+.B before reading any input
+(in BEGIN) or
+.B after reading all the input
+(in END).
+A record is usually one line.
+.PP
+Then comes the line of the program, with a
+.B ^
+under the problem.
+Some messages end with a
+.B hint:
+line suggesting a fix.
+For example:
+.PP
+.RS
+.EX
+$ echo 10 0 | hawkr '{ print $1 / $2 }'
+hawkr: error at line 1, column 12: division by zero
+    while reading record 1 of standard input
+    { print $1 / $2 }
+               ^
+.EE
+.RE
+.PP
+A
+.IR warning ,
+which starts
+.BR "hawkr: warning" ,
+points out a likely mistake that doesn't stop the program.
+Examples are a printf format that asks for more values than it's given,
+and a function called with more arguments than it accepts.
+The program carries on, and the exit status isn't affected.
+.PP
+A mistake on the command line, such as an unknown option, gives a
+one-line message followed by the usage line.
+.PP
+A message starting
+.B hawkr: internal error
+means a bug in
+.B hawkr
+itself.
+Please report it, with the program that caused it, at
+https://github.com/spacefilm900/hawkr/issues.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -226,13 +308,21 @@ A bare
 keeps a status set earlier, or 0 if none was set.
 .TP
 .B 2
-A usage error, a syntax error, a runtime error, or a program that
+An error stopped
+.BR hawkr .
+It was either a mistake on the command line, in the program or while it
+was running, or a program that
 .B \-\-dump\-bytecode
-cannot list.
+can't list.
 .TP
 .B 141
-The reader of standard output went away
-.RB ( SIGPIPE ).
+The program reading
+.BR hawkr 's
+output stopped early, as in
+.BR "hawkr '{ print }' big.txt | head \-1" .
+Unix programs normally end this way in that case, so it isn't an error.
+The number comes from the SIGPIPE signal, which the system sends to say
+the reader has gone.
 .SH EXAMPLES
 Print the second field of each input line:
 .PP
@@ -260,18 +350,20 @@ echo \(aqa:b:c\(aq | hawkr \-F: \(aq{ print $2 }\(aq
 .RE
 .SH STANDARDS
 .B hawkr
-is based on POSIX.1-2024
+follows POSIX.1-2024
 (IEEE Std 1003.1-2024, The Open Group Base Specifications Issue 8),
 including
 .B nextfile
-and non-greedy repetition, which matches as little text as possible
-.RB ( *? ,
+and shortest matching, where
+.BR *? ,
 .BR +? ,
-.BR ?? ,
-.BR {m,n}? ).
-Extensions found only in gawk, such as
+.BR ??
+and
+.B {m,n}?
+match as little text as possible.
+Features found only in gawk, such as
 .BR gensub (),
-are not supported.
+are not included.
 .SH SEE ALSO
 .BR awk (1),
 .BR gawk (1),
@@ -281,5 +373,7 @@ The README, changelog and source code are at
 .BR https://github.com/spacefilm900/hawkr .
 .SH AUTHORS
 Keith Haviland.
-For how hawkr was made agentically, see the README at
-https://github.com/spacefilm900/hawkr\&.
+The README at
+https://github.com/spacefilm900/hawkr
+explains how hawkr was made, as an experiment in building software with
+AI agents.

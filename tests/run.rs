@@ -107,10 +107,16 @@ fn untyped_scalar_and_array_rules_survive_across_spellings() {
     );
     let (_, e, rc) = hawkr(&["BEGIN { x = 1; print x[1] }"], "");
     assert_eq!(rc, 2);
-    assert!(e.contains("can't use scalar x as array"), "{e}");
+    assert!(
+        e.contains("'x' already holds a single value, so it can't be used as an array"),
+        "{e}"
+    );
     let (_, e, rc) = hawkr(&["BEGIN { a[1] = 1; print a }"], "");
     assert_eq!(rc, 2);
-    assert!(e.contains("can't use array a in scalar context"), "{e}");
+    assert!(
+        e.contains("'a' is an array, so it can't be used as a single value"),
+        "{e}"
+    );
     // The action and END spell `s` separately; both must see the same slot.
     assert_eq!(out(&["{ s += $1 } END { print s }"], "2\n3\n"), "5\n");
 }
@@ -339,7 +345,7 @@ fn deep_recursion_is_an_error_not_a_crash() {
     assert_eq!(
         (e.as_str(), rc),
         (
-            "hawkr: function call nesting too deep (runaway recursion?)\n",
+            "hawkr: error at line 1, column 24: functions are calling each other too deeply; a function may be calling itself without ever stopping\n    before reading any input\n    function r(n) { return r(n + 1) } BEGIN { r(1) }\n                           ^\n",
             2
         )
     );
@@ -350,13 +356,17 @@ fn runtime_errors_exit_2_after_flushing_output() {
     let (o, e, rc) = hawkr(&["BEGIN { print \"before\"; x = 1 / 0 }"], "");
     assert_eq!(
         (o.as_str(), e.as_str(), rc),
-        ("before\n", "hawkr: division by zero\n", 2)
+        (
+            "before\n",
+            "hawkr: error at line 1, column 31: division by zero\n    before reading any input\n    BEGIN { print \"before\"; x = 1 / 0 }\n                                  ^\n",
+            2
+        )
     );
     let (_, e, rc) = hawkr(&["{ print }", "/no/such/file"], "");
     assert_eq!(
         (e.as_str(), rc),
         (
-            "hawkr: cannot open /no/such/file (No such file or directory)\n",
+            "hawkr: can't read input file /no/such/file: No such file or directory\n",
             2
         )
     );
@@ -368,11 +378,20 @@ fn usage_errors() {
     let (_, e, rc) = hawkr(&[], "");
     assert_eq!((e, rc), (format!("hawkr: no program given\n{usage}"), 2));
     let (_, e, rc) = hawkr(&["-q", "BEGIN{}"], "");
-    assert_eq!((e, rc), (format!("hawkr: unknown option -q\n{usage}"), 2));
+    assert_eq!(
+        (e, rc),
+        (
+            format!("hawkr: unknown option -q; run hawkr --help to see the options\n{usage}"),
+            2
+        )
+    );
     let (_, e, rc) = hawkr(&["-v", "1x=2", "BEGIN{}"], "");
     assert_eq!(
         (e, rc),
-        (format!("hawkr: improper assignment: -v 1x=2\n{usage}"), 2)
+        (
+            format!("hawkr: -v needs name=value, for example -v limit=10, but got '1x=2'\n{usage}"),
+            2
+        )
     );
 }
 
@@ -534,7 +553,7 @@ fn bad_regex_is_a_runtime_error() {
     let (o, e, rc) = hawkr(&[r#"{ print "x" ~ "a{2,1}" }"#], "\n");
     assert_eq!((o.as_str(), rc), ("", 2));
     assert!(
-        e.contains("bad regular expression /a{2,1}/: interval {n,m} with m < n"),
+        e.contains("/a{2,1}/ isn't a valid regular expression: in {2,1} the second number is smaller than the first"),
         "{e}"
     );
 }
@@ -547,14 +566,15 @@ fn failed_writes_to_files_are_reported() {
     if !std::path::Path::new("/dev/full").exists() {
         return;
     }
-    let msg = "hawkr: write error on /dev/full (No space left on device)\n";
+    let msg = "hawkr: error at line 1, column 9: can't write to /dev/full: No space left on device\n    after reading all the input\n    BEGIN { print \"x\" > \"/dev/full\" }\n            ^\n";
     let (_, e, rc) = hawkr(&["BEGIN { print \"x\" > \"/dev/full\" }"], "");
     assert_eq!((e.as_str(), rc), (msg, 2));
     let (o, e, rc) = hawkr(
         &["BEGIN { print \"x\" > \"/dev/full\"; close(\"/dev/full\"); print \"after\" }"],
         "",
     );
-    assert_eq!((o.as_str(), e.as_str(), rc), ("", msg, 2));
+    assert_eq!((o.as_str(), rc), ("", 2));
+    assert!(e.contains("can't write to /dev/full"), "{e}");
 }
 
 #[test]
@@ -577,11 +597,11 @@ fn runs_when_the_big_stack_cannot_be_reserved() {
 }
 
 #[test]
-fn version_is_1_4_0() {
+fn version_is_1_5_0() {
     // `--version` prints the version from Cargo.toml; v1.1 added the pyawk
     // v1.1 features, v1.2 was the performance round, and v1.2.1 is the
     // FILENAME "-" (standard input) fix plus GitHub Actions CI.
-    assert_eq!(out(&["--version"], ""), "hawkr 1.4.0\n");
+    assert_eq!(out(&["--version"], ""), "hawkr 1.5.0\n");
 }
 
 #[test]
@@ -598,10 +618,16 @@ fn next_inside_a_function() {
         "",
     );
     assert_eq!((o.as_str(), code), ("1\n", 2));
-    assert!(e.contains("next called from a function in BEGIN"), "{e}");
+    assert!(
+        e.contains("next can't be used in a function called from a BEGIN action"),
+        "{e}"
+    );
     let (_, e, code) = hawkr(&["function f() { next } END { f() }"], "x\n");
     assert_eq!(code, 2);
-    assert!(e.contains("next called from a function in END"), "{e}");
+    assert!(
+        e.contains("next can't be used in a function called from an END action"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -637,7 +663,10 @@ fn deep_nesting_is_an_error() {
     let (o, e, rc) = hawkr(&["-f", path.to_str().unwrap()], "");
     std::fs::remove_file(&path).unwrap();
     assert_eq!((o.as_str(), rc), ("", 2));
-    assert_eq!(e, "hawkr: program is nested too deeply\n");
+    assert!(
+        e.contains("the program is nested too deeply to read"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -789,6 +818,6 @@ fn a_directory_operand_is_an_error() {
     let (o, e, rc) = hawkr(&["{ print }", "/"], "");
     assert_eq!(
         (o.as_str(), e.as_str(), rc),
-        ("", "hawkr: cannot open / (Is a directory)\n", 2)
+        ("", "hawkr: can't read input file /: Is a directory\n", 2)
     );
 }

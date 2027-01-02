@@ -49,11 +49,21 @@ fn assert_help(args: &[&str]) {
         "HAWK_VM",
         "HAWK_VM_STATS",
         "Exit status",
+        "Errors and warnings:",
+        "Messages go to standard error. They give the line and column, show",
+        "the line of the program with ^ under the problem, and sometimes end",
+        "with a hint. Warnings start \"hawkr: warning\" and don't stop the",
+        "program. See DIAGNOSTICS in man hawkr for more.",
         "man hawkr",
         "https://github.com/spacefilm900/hawkr",
         "exit 256",
         "exit -1",
         "not seen by BEGIN",
+        "an error stopped hawkr: a mistake on the command line, in the",
+        "program or while it was running, or a program that",
+        "--dump-bytecode can't list",
+        "the program reading hawkr's output stopped early, as in",
+        "hawkr ... | head -1; this isn't an error",
     ] {
         assert!(o.contains(needle), "help missing {needle:?} in:\n{o}");
     }
@@ -118,7 +128,7 @@ fn help_and_version_do_not_run_a_program() {
     assert_eq!(rc, 0, "{e}");
     assert!(!o.is_empty());
     let (o, e, rc) = hawkr(&["-V"]);
-    assert_eq!((o.as_str(), e.as_str(), rc), ("hawkr 1.4.0\n", "", 0));
+    assert_eq!((o.as_str(), e.as_str(), rc), ("hawkr 1.5.0\n", "", 0));
 }
 
 #[test]

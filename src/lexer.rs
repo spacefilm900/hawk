@@ -161,6 +161,35 @@ impl Builtin {
         }
     }
 
+    /// A valid example call, used when the builtin is written without brackets.
+    pub fn bracket_example(self) -> &'static str {
+        use Builtin::*;
+        match self {
+            Length => "length(s)",
+            Substr => "substr(s, 2, 3)",
+            Index => "index(s, \"x\")",
+            Split => "split(s, parts)",
+            Sub => "sub(/a/, \"b\")",
+            Gsub => "gsub(/a/, \"b\")",
+            Match => "match(s, /re/)",
+            Sprintf => "sprintf(\"%d\", n)",
+            Sin => "sin(1)",
+            Cos => "cos(1)",
+            Atan2 => "atan2(1, 2)",
+            Exp => "exp(1)",
+            Log => "log(1)",
+            Sqrt => "sqrt(4)",
+            Int => "int(1.5)",
+            Rand => "rand()",
+            Srand => "srand()",
+            Tolower => "tolower(s)",
+            Toupper => "toupper(s)",
+            System => "system(\"date\")",
+            Close => "close(\"file\")",
+            Fflush => "fflush()",
+        }
+    }
+
     /// The builtin called `name`, if there is one.
     pub fn from_name(name: &str) -> Option<Builtin> {
         use Builtin::*;
@@ -368,25 +397,78 @@ impl Tok {
     }
 }
 
-/// A token plus the source line it started on (for error messages).
+/// A token plus where it started in the program text.
+///
+/// `line` is the 1-based source line (the number today's error messages
+/// already print).  `column` is the 1-based character column of the first
+/// character of the token.  Columns count characters, not bytes: a tab is
+/// one column (it is not expanded to a tab stop), a valid UTF-8 sequence
+/// is one column, and any other byte is one column of its own.  That
+/// choice is independent of the locale used for AWK string functions, so
+/// a caret under a UTF-8 string still lands on the right character.
+/// `unit` is the source-unit index: 0 for a command-line program, or the
+/// 0-based `-f` file when several program files are joined.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub tok: Tok,
     pub line: u32,
+    pub column: u32,
+    pub unit: u32,
 }
 
 /// Split AWK program text into tokens, ending with `Tok::Eof`.
 ///
 /// `Result<Vec<Token>, Error>`: either the token list or a syntax error.
+/// The tokens belong to source unit 0 (a command-line program, or a
+/// single joined text).
 pub fn tokenize(src: &[u8]) -> Result<Vec<Token>, Error> {
+    tokenize_unit(src, 0)
+}
+
+/// `tokenize`, tagging every token with source-unit index `unit`.
+pub fn tokenize_unit(src: &[u8], unit: u32) -> Result<Vec<Token>, Error> {
+    tokenize_located(src).map_err(|(e, _)| e).map(|mut tokens| {
+        for t in &mut tokens {
+            t.unit = unit;
+        }
+        tokens
+    })
+}
+
+/// `tokenize`, and on failure the span of the byte where lexing stopped.
+pub fn tokenize_located(src: &[u8]) -> Result<Vec<Token>, (Error, crate::source::Span)> {
+    tokenize_located_raw(src).map_err(|(error, span, _)| (error, span))
+}
+
+/// A lex failure: the text error, its span, and raw message bytes when the
+/// text form would replace an invalid byte.
+pub type LexerFailure = (Error, crate::source::Span, Option<Vec<u8>>);
+
+/// Like `tokenize_located`, and on an unexpected byte also the raw message.
+pub fn tokenize_located_raw(src: &[u8]) -> Result<Vec<Token>, LexerFailure> {
     let mut lx = Lexer {
         src,
         pos: 0,
         line: 1,
+        line_start: 0,
+        col: 1,
+        unit: 0,
         tokens: Vec::new(),
+        error_span: None,
+        error_bytes: None,
     };
-    lx.run()?; // `?` returns early with the error if `run` failed.
-    Ok(lx.tokens)
+    match lx.run() {
+        Ok(()) => Ok(lx.tokens),
+        Err(error) => Err((
+            error,
+            lx.error_span.unwrap_or(crate::source::Span {
+                unit: 0,
+                line: lx.line,
+                column: lx.col,
+            }),
+            lx.error_bytes,
+        )),
+    }
 }
 
 /// Operators, longest first so that `**=` wins over `**` and `*`.
@@ -494,14 +576,46 @@ struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
     line: u32,
+    /// Byte offset of the first character of the current line.  Column is
+    /// counted from here, so a token's column does not depend on earlier
+    /// lines.
+    line_start: usize,
+    /// 1-based character column of `pos`.  Kept up to date as the lexer
+    /// advances, so a long line is not recounted from its start for every
+    /// token (that would make tokenizing quadratic).
+    col: u32,
+    unit: u32,
     tokens: Vec<Token>,
+    /// Where a lexer error should point.  Unterminated strings and
+    /// regular expressions point at the opening quote or slash, not at
+    /// the place the scan gave up.
+    error_span: Option<crate::source::Span>,
+    /// Raw bytes of an unexpected-character message, so an invalid byte
+    /// such as 0xff is not replaced with U+FFFD.
+    error_bytes: Option<Vec<u8>>,
 }
 
 // `impl` blocks hold the methods of a type.  `&mut self` means the method
 // may modify the lexer.
 impl Lexer<'_> {
-    fn error(&self, msg: &str) -> Error {
+    fn error(&mut self, msg: &str) -> Error {
+        if self.error_span.is_none() {
+            self.error_span = Some(crate::source::Span {
+                unit: self.unit,
+                line: self.line,
+                column: self.col,
+            });
+        }
         Error::syntax(msg, self.line)
+    }
+
+    /// Point a later lexer error at this line and column.
+    fn mark_error_at(&mut self, line: u32, column: u32) {
+        self.error_span = Some(crate::source::Span {
+            unit: self.unit,
+            line,
+            column,
+        });
     }
 
     /// The previous token, if any.  `Option<&Tok>` is either `None` or a
@@ -510,8 +624,53 @@ impl Lexer<'_> {
         self.tokens.last().map(|t| &t.tok)
     }
 
-    fn emit(&mut self, tok: Tok, line: u32) {
-        self.tokens.push(Token { tok, line });
+    fn emit(&mut self, tok: Tok, line: u32, column: u32) {
+        self.tokens.push(Token {
+            tok,
+            line,
+            column,
+            unit: self.unit,
+        });
+    }
+
+    /// Move `pos` forward on the current line, adding the characters in
+    /// the skipped bytes to `col`.  Each byte of the program is counted
+    /// once this way.
+    fn advance_pos(&mut self, new_pos: usize) {
+        debug_assert!(new_pos >= self.pos);
+        let to = new_pos.min(self.src.len());
+        if to > self.pos {
+            self.col += crate::charset::count(&self.src[self.pos..to]) as u32;
+        }
+        self.pos = to;
+    }
+
+    /// A new line has started at `self.pos` (the byte after the newline).
+    fn start_line(&mut self) {
+        self.line += 1;
+        self.line_start = self.pos;
+        self.col = 1;
+    }
+
+    /// After a string or regex, bring `col` up to `pos`.  A literal that
+    /// stayed on one line only adds the characters it consumed.  A
+    /// continuation recounts from the new line start, which is short.
+    fn sync_col_after_jump(&mut self, start_line: u32, start_pos: usize, start_col: u32) {
+        if self.line == start_line {
+            let to = self.pos.min(self.src.len());
+            let from = start_pos.min(to);
+            self.col = start_col + crate::charset::count(&self.src[from..to]) as u32;
+        } else {
+            let from = self.line_start.min(self.pos).min(self.src.len());
+            self.col = (crate::charset::count(&self.src[from..self.pos]) as u32) + 1;
+        }
+    }
+
+    /// Point the error span at the scan position `at` on the current line.
+    fn sync_error_col(&mut self, at: usize) {
+        self.pos = at.min(self.src.len());
+        let from = self.line_start.min(self.pos);
+        self.col = (crate::charset::count(&self.src[from..self.pos]) as u32) + 1;
     }
 
     /// The byte at `i`, or `None` past the end (so no bounds panics).
@@ -522,21 +681,24 @@ impl Lexer<'_> {
     fn run(&mut self) -> Result<(), Error> {
         while let Some(c) = self.at(self.pos) {
             match c {
-                b' ' | b'\t' | b'\r' => self.pos += 1,
+                b' ' | b'\t' | b'\r' => self.advance_pos(self.pos + 1),
                 // Backslash-newline (or backslash-CRLF): a line continuation,
                 // which produces no token at all.
                 b'\\' if self.at(self.pos + 1) == Some(b'\n') => {
                     self.pos += 2;
-                    self.line += 1;
+                    self.start_line();
                 }
                 b'\\' if self.src[self.pos + 1..].starts_with(b"\r\n") => {
                     self.pos += 3;
-                    self.line += 1;
+                    self.start_line();
                 }
                 b'#' => {
+                    let start = self.pos;
                     while self.at(self.pos).is_some_and(|c| c != b'\n') {
                         self.pos += 1;
                     }
+                    // Comments may hold UTF-8; count the whole slice once.
+                    self.col += crate::charset::count(&self.src[start..self.pos]) as u32;
                 }
                 b'\n' => {
                     // One Newline for a run of blank lines, and none at all
@@ -545,10 +707,10 @@ impl Lexer<'_> {
                         .prev()
                         .is_some_and(|t| eats_newline(t) || *t == Tok::Newline);
                     if !skip {
-                        self.emit(Tok::Newline, self.line);
+                        self.emit(Tok::Newline, self.line, self.col);
                     }
                     self.pos += 1;
-                    self.line += 1;
+                    self.start_line();
                 }
                 b'"' => self.string()?,
                 b'/' if !self.prev().is_some_and(ends_operand) => self.regex()?,
@@ -558,18 +720,25 @@ impl Lexer<'_> {
                 _ => self.operator()?,
             }
         }
-        self.emit(Tok::Eof, self.line);
+        self.emit(Tok::Eof, self.line, self.col);
         Ok(())
     }
 
     /// A `"..."` literal.  Escapes are collected raw, then decoded once.
     fn string(&mut self) -> Result<(), Error> {
         let start_line = self.line;
+        let start_col = self.col;
+        let start_pos = self.pos;
         let mut i = self.pos + 1;
         let mut raw = Vec::new();
         loop {
             let c = match self.at(i) {
-                None | Some(b'\n') => return Err(self.error("unterminated string")),
+                None | Some(b'\n') => {
+                    self.sync_error_col(i);
+                    // The approved message points at the opening quote.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this string has no closing \""));
+                }
                 Some(c) => c,
             };
             if c == b'"' {
@@ -581,6 +750,7 @@ impl Lexer<'_> {
                     Some(b'\n') => {
                         i += 2;
                         self.line += 1;
+                        self.line_start = i;
                         continue;
                     }
                     Some(d) => {
@@ -595,7 +765,8 @@ impl Lexer<'_> {
             i += 1;
         }
         self.pos = i + 1;
-        self.emit(Tok::Str(process_escapes(&raw)), start_line);
+        self.sync_col_after_jump(start_line, start_pos, start_col);
+        self.emit(Tok::Str(process_escapes(&raw)), start_line, start_col);
         Ok(())
     }
 
@@ -606,6 +777,8 @@ impl Lexer<'_> {
         // The token belongs to the line the regex starts on, even if a
         // backslash-newline continues it onto the next.
         let start_line = self.line;
+        let start_col = self.col;
+        let start_pos = self.pos;
         let src = self.src;
         let mut i = self.pos + 1;
         let mut buf = Vec::new();
@@ -628,7 +801,12 @@ impl Lexer<'_> {
         let mut next_close: [Option<Option<usize>>; 3] = [None; 3];
         loop {
             let c = match self.at(i) {
-                None | Some(b'\n') => return Err(self.error("unterminated regular expression")),
+                None | Some(b'\n') => {
+                    self.sync_error_col(i);
+                    // The approved message points at the opening slash.
+                    self.mark_error_at(start_line, start_col);
+                    return Err(self.error("this regular expression has no closing /"));
+                }
                 Some(c) => c,
             };
             if c == b'\\'
@@ -639,6 +817,7 @@ impl Lexer<'_> {
                 } else if d == b'\n' {
                     buf.extend_from_slice(&[c, d]);
                     self.line += 1;
+                    self.line_start = i + 2;
                     line_end = find_line_end(i + 2);
                     next_close = [None; 3];
                 } else {
@@ -699,7 +878,8 @@ impl Lexer<'_> {
             i += 1;
         }
         self.pos = i + 1;
-        self.emit(Tok::Ere(buf), start_line);
+        self.sync_col_after_jump(start_line, start_pos, start_col);
+        self.emit(Tok::Ere(buf), start_line, start_col);
         Ok(())
     }
 
@@ -729,19 +909,23 @@ impl Lexer<'_> {
         // `1.e2`) and gives `inf` for huge exponents.
         let text = std::str::from_utf8(&self.src[self.pos..i]).expect("ASCII");
         let value: f64 = text.parse().expect("valid float");
-        self.pos = i;
-        self.emit(Tok::Number(value), self.line);
+        let column = self.col;
+        self.advance_pos(i);
+        self.emit(Tok::Number(value), self.line, column);
     }
 
     /// A name, classified as keyword, builtin, function call or variable.
     fn word(&mut self) {
         let start = self.pos;
+        let column = self.col;
         while self
             .at(self.pos)
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
         {
             self.pos += 1;
         }
+        // Names are ASCII, so each byte is one column.
+        self.col += (self.pos - start) as u32;
         // ASCII only, so this conversion cannot fail.
         let word = String::from_utf8(self.src[start..self.pos].to_vec()).expect("ASCII");
         let tok = if let Some(k) = keyword(&word) {
@@ -755,7 +939,7 @@ impl Lexer<'_> {
         } else {
             Tok::Name(word)
         };
-        self.emit(tok, self.line);
+        self.emit(tok, self.line, column);
     }
 
     fn operator(&mut self) -> Result<(), Error> {
@@ -763,17 +947,34 @@ impl Lexer<'_> {
         // `.iter().find(...)` returns the first matching entry, if any.
         match OPERATORS.iter().find(|(op, _)| rest.starts_with(op)) {
             Some((op, tok)) => {
-                self.pos += op.len();
-                self.emit(tok.clone(), self.line);
+                let column = self.col;
+                self.advance_pos(self.pos + op.len());
+                self.emit(tok.clone(), self.line, column);
                 Ok(())
             }
             None => {
-                // `escape_ascii` shows a non-printable byte as `\xNN`.
-                let shown = rest[0].escape_ascii();
-                Err(self.error(&format!("unexpected character '{shown}'")))
+                // Show the character itself, including a non-ASCII letter
+                // such as é.  A byte that is not part of a UTF-8 character
+                // is shown as that one byte.
+                let shown = show_unexpected(rest);
+                self.mark_error_at(self.line, self.col);
+                let mut msg = Vec::from(&b"'"[..]);
+                msg.extend_from_slice(&shown);
+                msg.extend_from_slice(b"' isn't part of the AWK language");
+                self.error_bytes = Some(msg.clone());
+                Err(self.error(&String::from_utf8_lossy(&msg)))
             }
         }
     }
+}
+
+/// The character an unexpected-character error names.
+///
+/// A valid UTF-8 sequence is shown as that character, so `é` is not
+/// printed as a byte code.  Any other byte is shown as itself.
+fn show_unexpected(rest: &[u8]) -> Vec<u8> {
+    let n = crate::charset::char_len(rest, 0).max(1).min(rest.len());
+    rest[..n].to_vec()
 }
 
 /// Position of `needle` within `hay`, if present.
@@ -942,7 +1143,7 @@ mod tests {
         // a NL /x\ny/ d EOF
         assert_eq!(lines, [1, 1, 2, 3, 3]);
         let e = tokenize(b"\n/x\\\ny").unwrap_err().to_string();
-        assert!(e.starts_with("syntax error at source line 3"), "{e}");
+        assert!(e.starts_with("syntax error at line 3"), "{e}");
     }
 
     #[test]
@@ -1115,25 +1316,25 @@ mod tests {
         let err = |src: &[u8]| tokenize(src).unwrap_err().to_string();
         assert_eq!(
             err(b"\"unterminated"),
-            "syntax error at source line 1: unterminated string"
+            "syntax error at line 1: this string has no closing \""
         );
         assert_eq!(
             err(b"x\n\"a\nb\""),
-            "syntax error at source line 2: unterminated string"
+            "syntax error at line 2: this string has no closing \""
         );
         assert_eq!(
             err(b"/unterminated"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         assert_eq!(
             err(b"/a\n/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // A character class such as [:alpha:] must close on its own line;
         // the regex may not run on to a `:]` further down the program.
         assert_eq!(
             err(b"/[[:a/\n:]]/"),
-            "syntax error at source line 1: unterminated regular expression"
+            "syntax error at line 1: this regular expression has no closing /"
         );
         // ... but a backslash-newline continues the regex on the next line.
         assert_eq!(
@@ -1142,12 +1343,83 @@ mod tests {
         );
         assert_eq!(
             err(b"a @ b"),
-            "syntax error at source line 1: unexpected character '@'"
+            "syntax error at line 1: '@' isn't part of the AWK language"
         );
         assert_eq!(
             err(b"a \xc3\xa9"),
-            "syntax error at source line 1: unexpected character '\\xc3'"
+            "syntax error at line 1: 'é' isn't part of the AWK language"
         );
+    }
+
+    /// Columns are 1-based and count characters, not bytes.  A tab is one
+    /// column (not expanded to a tab stop).  A valid UTF-8 sequence is one
+    /// column; any other byte is one column of its own.
+    #[test]
+    fn token_columns_count_characters_and_tabs_as_one() {
+        let t = tokenize(b"  ab\t+1").unwrap();
+        // Two spaces, then `ab` at column 3, tab at 5, `+` at 6, `1` at 7.
+        assert_eq!(t[0].tok, name("ab"));
+        assert_eq!((t[0].line, t[0].column, t[0].unit), (1, 3, 0));
+        assert_eq!(t[1].tok, Tok::Plus);
+        assert_eq!((t[1].line, t[1].column), (1, 6));
+        assert_eq!(t[2].tok, num(1.0));
+        assert_eq!((t[2].line, t[2].column), (1, 7));
+        assert_eq!(t[3].tok, Tok::Eof);
+        assert_eq!((t[3].line, t[3].column), (1, 8));
+    }
+
+    #[test]
+    fn token_columns_reset_on_each_line() {
+        let t = tokenize(b"a\n  b").unwrap();
+        assert_eq!((t[0].line, t[0].column), (1, 1)); // a
+        assert_eq!(t[1].tok, Tok::Newline);
+        assert_eq!((t[1].line, t[1].column), (1, 2));
+        assert_eq!(t[2].tok, name("b"));
+        assert_eq!((t[2].line, t[2].column), (2, 3));
+    }
+
+    #[test]
+    fn token_columns_count_utf8_as_characters() {
+        // `BEGIN { x = "é" + 1 }`: `é` is two bytes but one character, so
+        // `+` sits at column 17.  Counting bytes would put it at 18.
+        let t = tokenize("BEGIN { x = \"é\" + 1 }".as_bytes()).unwrap();
+        let plus = t.iter().find(|tok| tok.tok == Tok::Plus).unwrap();
+        assert_eq!(plus.column, 17);
+        assert_eq!(plus.line, 1);
+    }
+
+    #[test]
+    fn continued_unterminated_string_error_column_matches_its_line() {
+        let (_err, span) = tokenize_located(b"    \"a\\\nb").unwrap_err();
+        // The message points at the opening quote, which is on line 1.
+        assert_eq!(span.line, 1);
+        assert_eq!(span.column, 5);
+    }
+
+    #[test]
+    fn many_string_literals_on_one_line_keep_their_columns() {
+        let mut src = String::from("BEGIN {");
+        for _ in 0..200 {
+            src.push_str(" x=\"\";");
+        }
+        src.push_str(" }");
+        let tokens = tokenize(src.as_bytes()).unwrap();
+        let last_str = tokens
+            .iter()
+            .rev()
+            .find(|t| matches!(t.tok, Tok::Str(_)))
+            .unwrap();
+        let quote = src.rfind('"').unwrap();
+        let open = src[..quote].rfind('"').unwrap();
+        assert_eq!(last_str.column as usize, open + 1);
+    }
+
+    #[test]
+    fn tokens_carry_the_source_unit_index() {
+        let t = tokenize_unit(b"x+1", 2).unwrap();
+        assert!(t.iter().all(|tok| tok.unit == 2));
+        let t0 = tokenize(b"x").unwrap();
+        assert_eq!(t0[0].unit, 0);
     }
     use super::*;
 

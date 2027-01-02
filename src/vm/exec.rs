@@ -29,7 +29,7 @@ impl Runner {
 
     pub fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, chunk: &Chunk) -> R<()> {
         self.vm.reset_for_chunk();
-        self.vm.run(interp, compiled, &chunk.code)
+        self.vm.run(interp, compiled, chunk)
     }
 
     pub fn run_cond(
@@ -76,6 +76,8 @@ struct PrintState {
     ofs: Rc<[u8]>,
     ors: Rc<[u8]>,
     line: Vec<u8>,
+    io_span: Option<crate::source::Span>,
+    op_span: Option<crate::source::Span>,
 }
 
 struct Vm {
@@ -102,6 +104,10 @@ struct Vm {
     /// `RS` snapshots for file and command `getline`.  A nested
     /// `getline` pushes its own snapshot and pops it when it reads.
     rs_snap: Vec<Rc<[u8]>>,
+    /// Function and instruction that were running when the last dispatch
+    /// started.  Used only after an error, to look up a span.
+    fail_func: Option<usize>,
+    fail_pc: usize,
 }
 
 impl Vm {
@@ -138,7 +144,35 @@ impl Vm {
             fmt_text: Vec::new(),
             fmt_compiled: Rc::new(crate::format::CompiledFormat::default()),
             rs_snap: Vec::new(),
+            fail_func: None,
+            fail_pc: 0,
         }
+    }
+
+    fn op_span(
+        &self,
+        compiled: &Compiled,
+        top_spans: &[Option<crate::source::Span>],
+        func_ix: Option<usize>,
+        pc: usize,
+    ) -> Option<crate::source::Span> {
+        let table = match func_ix {
+            Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+            None => top_spans,
+        };
+        table.get(pc.saturating_sub(1)).copied().flatten()
+    }
+
+    fn fail_span(
+        &self,
+        compiled: &Compiled,
+        top_spans: &[Option<crate::source::Span>],
+    ) -> Option<crate::source::Span> {
+        let table = match self.fail_func {
+            Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+            None => top_spans,
+        };
+        table.get(self.fail_pc).copied().flatten()
     }
 
     fn reset_for_chunk(&mut self) {
@@ -154,8 +188,8 @@ impl Vm {
         self.rs_snap.clear();
     }
 
-    fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, top: &[Op]) -> R<()> {
-        self.run_depth(interp, compiled, top, 0)
+    fn run(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, chunk: &Chunk) -> R<()> {
+        self.run_depth(interp, compiled, &chunk.code, &chunk.spans, 0)
     }
 
     /// Run `top` until it ends and the frame stack is back to `depth`.
@@ -166,6 +200,7 @@ impl Vm {
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
+        spans: &[Option<crate::source::Span>],
         depth: usize,
     ) -> R<()> {
         // A `next`, `exit`, or error can leave this slice while a
@@ -173,42 +208,69 @@ impl Vm {
         // this slice pushed, including frames from nested calls.
         let frame_base = interp.vm_frame_len();
         let rs_base = self.rs_snap.len();
-        let result = self.run_ops(interp, compiled, top, depth);
+        let saved_fail = (self.fail_func, self.fail_pc);
+        let mut pc = 0usize;
+        let mut func_ix: Option<usize> = None;
+        let result = self.run_ops(interp, compiled, top, spans, depth, &mut pc, &mut func_ix);
         if result.is_err() {
+            // Record the failing instruction only on the error path, so
+            // the dispatch loop does not write span state on every step.
+            self.fail_func = func_ix;
+            self.fail_pc = pc.saturating_sub(1);
+            if matches!(result, Err(crate::interp::Unwind::Err(_))) && interp.error_span.is_none() {
+                interp.error_span = self.fail_span(compiled, spans);
+                // A write failure stays on the print or printf.  Other
+                // redirect and getline failures keep the operator span
+                // recorded on the failing instruction.
+                if let Err(crate::interp::Unwind::Err(err)) = &result {
+                    let msg = err.message_bytes();
+                    if msg.starts_with(b"can't write to ")
+                        && !msg.starts_with(b"can't write to standard output:")
+                    {
+                        interp.error_span = interp.io_span.or(interp.error_span);
+                    } else if msg == b"this output redirection has an empty file name"
+                        || msg == b"this getline has an empty file name"
+                        || (msg.starts_with(b"can't open ")
+                            && msg.windows(13).any(|w| w == b" for writing:"))
+                        || msg.starts_with(b"can't start the command ")
+                        || msg.starts_with(b"can't read input file ")
+                    {
+                        interp.error_span = interp.op_span.or(interp.error_span);
+                    }
+                }
+            }
             interp.vm_unwind_frames(frame_base);
             self.rs_snap.truncate(rs_base);
+            // A nested printf/sprintf slice overwrites fail_pc; put the
+            // caller's instruction back so an outer lookup still works.
+            self.fail_func = saved_fail.0;
+            self.fail_pc = saved_fail.1;
         }
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_ops(
         &mut self,
         interp: &mut Interp<'_>,
         compiled: &Compiled,
         top: &[Op],
+        spans: &[Option<crate::source::Span>],
         depth: usize,
+        pc: &mut usize,
+        func_ix: &mut Option<usize>,
     ) -> R<()> {
         let mut code = top;
-        let mut pc = 0usize;
-        let mut func_ix: Option<usize> = None;
         loop {
-            if pc >= code.len() {
+            if *pc >= code.len() {
                 if self.frames.len() == depth {
                     break;
                 }
-                self.return_from(
-                    interp,
-                    compiled,
-                    Value::Uninit,
-                    top,
-                    &mut code,
-                    &mut pc,
-                    &mut func_ix,
-                );
+                self.return_from(interp, compiled, Value::Uninit, top, &mut code, pc, func_ix);
                 continue;
             }
-            let op = &code[pc];
-            pc += 1;
+            let op = &code[*pc];
+            *pc += 1;
             match op {
                 Op::ConstNum(n) => self.stack.push(Value::Num(*n)),
                 Op::ConstStr(i) => self
@@ -326,11 +388,11 @@ impl Vm {
                     self.pending.push(Cell::Scalar(v));
                 }
                 Op::Call(func) => {
-                    self.enter_call(interp, *func as usize, func_ix, pc)?;
+                    self.enter_call(interp, *func as usize, *func_ix, *pc)?;
                     let fi = *func as usize;
-                    func_ix = Some(fi);
+                    *func_ix = Some(fi);
                     code = &compiled.functions[fi].chunk.code;
-                    pc = 0;
+                    *pc = 0;
                 }
                 Op::Return | Op::ReturnNone => {
                     let v = if matches!(op, Op::Return) {
@@ -342,7 +404,7 @@ impl Vm {
                         interp.vm_set_return(v);
                         return Ok(());
                     }
-                    self.return_from(interp, compiled, v, top, &mut code, &mut pc, &mut func_ix);
+                    self.return_from(interp, compiled, v, top, &mut code, pc, func_ix);
                 }
                 Op::Concat => {
                     let right = self.stack.pop().expect("concat right");
@@ -515,15 +577,15 @@ impl Vm {
                     let v = self.stack.pop().expect("unary plus");
                     self.stack.push(Value::Num(v.to_num()));
                 }
-                Op::Jump(d) => pc = *d as usize,
+                Op::Jump(d) => *pc = *d as usize,
                 Op::JumpIfFalse(d) => {
                     if !self.stack.last().expect("jump").to_bool() {
-                        pc = *d as usize;
+                        *pc = *d as usize;
                     }
                 }
                 Op::JumpIfTrue(d) => {
                     if self.stack.last().expect("jump").to_bool() {
-                        pc = *d as usize;
+                        *pc = *d as usize;
                     }
                 }
                 Op::Pop => {
@@ -617,6 +679,7 @@ impl Vm {
                     )));
                 }
                 Op::PrintBegin => {
+                    interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let (ofs, ors) = interp.vm_ofs_ors();
                     self.print_ofs = ofs;
                     self.print_ors = ors;
@@ -646,6 +709,7 @@ impl Vm {
                         2 => Some(crate::ast::Redirect::Pipe),
                         _ => Some(crate::ast::Redirect::Write),
                     };
+                    interp.op_span = self.op_span(compiled, spans, *func_ix, *pc);
                     interp.vm_output(redirect, &dest, &self.print_line)?;
                 }
                 Op::PrintRecord => interp.vm_print_record()?,
@@ -684,7 +748,7 @@ impl Vm {
                         Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
                         None => {
                             self.fors.pop();
-                            pc = *end as usize;
+                            *pc = *end as usize;
                         }
                     }
                 }
@@ -696,7 +760,7 @@ impl Vm {
                     Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
                     None => {
                         self.fors.pop();
-                        pc = *end as usize;
+                        *pc = *end as usize;
                     }
                 },
                 Op::PopFor => {
@@ -817,11 +881,32 @@ impl Vm {
                     self.stack.push(Value::Num(n));
                 }
                 Op::Sprintf(parts) => {
+                    let span = self.op_span(compiled, spans, *func_ix, *pc);
                     let mut args = Vec::new();
                     let depth = self.frames.len();
                     let convfmt = interp.vm_convfmt();
-                    for part in parts {
-                        self.run_depth(interp, compiled, part, depth)?;
+                    // Evaluate the format first, then warn, then the other
+                    // arguments.  A nested sprintf therefore warns after
+                    // this call, the same order as the tree walker.
+                    if let Some(part) = parts.first() {
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
+                        args.push(self.stack.pop().expect("sprintf format"));
+                    }
+                    if let Some(fmt) = args.first() {
+                        let fmt = interp.vm_to_str(fmt);
+                        if self.fmt_text.as_slice() != fmt.as_ref() {
+                            self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
+                            self.fmt_text.clear();
+                            self.fmt_text.extend_from_slice(&fmt);
+                        }
+                        let needed = crate::format::values_needed(&self.fmt_compiled);
+                        let given = parts.len().saturating_sub(1);
+                        if needed > given {
+                            interp.warn_too_few(span, needed, given, true)?;
+                        }
+                    }
+                    for part in parts.iter().skip(1) {
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
                         args.push(self.stack.pop().expect("sprintf arg"));
                     }
                     let out = interp.vm_sprintf_values(&args, &convfmt)?;
@@ -967,6 +1052,7 @@ impl Vm {
                     self.stack.push(n);
                 }
                 Op::Getline { kind, target } => {
+                    interp.op_span = self.op_span(compiled, spans, *func_ix, *pc);
                     // The source is evaluated first, then the target, so the
                     // target's index or key is on top of the source.
                     let place = self.getline_place(interp, target)?;
@@ -1004,8 +1090,22 @@ impl Vm {
                     interp.vm_regex_text(&src)?;
                     self.stack.push(Value::Str(src));
                 }
-                Op::Next => return Err(crate::interp::Unwind::Next),
-                Op::NextFile => return Err(crate::interp::Unwind::NextFile),
+                Op::Next => {
+                    let table = match *func_ix {
+                        Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+                        None => spans,
+                    };
+                    interp.error_span = table.get(pc.saturating_sub(1)).copied().flatten();
+                    return Err(crate::interp::Unwind::Next);
+                }
+                Op::NextFile => {
+                    let table = match *func_ix {
+                        Some(i) => compiled.functions[i].chunk.spans.as_slice(),
+                        None => spans,
+                    };
+                    interp.error_span = table.get(pc.saturating_sub(1)).copied().flatten();
+                    return Err(crate::interp::Unwind::NextFile);
+                }
                 Op::Exit { has_status } => {
                     let status = if *has_status {
                         Some(self.stack.pop().expect("exit").to_num())
@@ -1017,10 +1117,13 @@ impl Vm {
                 Op::CallUndefined(i) => {
                     let name = String::from_utf8_lossy(&compiled.strings[*i as usize]);
                     return Err(crate::interp::Unwind::Err(crate::error::Error::Runtime(
-                        format!("calling undefined function {name}"),
+                        format!("there is no function called '{name}'"),
                     )));
                 }
-                Op::Printf(parts) => self.printf(interp, compiled, parts)?,
+                Op::Printf(parts) => {
+                    interp.io_span = self.op_span(compiled, spans, *func_ix, *pc);
+                    self.printf(interp, compiled, parts)?;
+                }
             }
         }
         Ok(())
@@ -1047,6 +1150,8 @@ impl Vm {
             ofs: self.print_ofs.clone(),
             ors: self.print_ors.clone(),
             line: std::mem::take(&mut self.print_line),
+            io_span: interp.io_span,
+            op_span: interp.op_span,
         });
         let scalar_base = self.scalar_locals.len();
         if scalar {
@@ -1108,6 +1213,8 @@ impl Vm {
             self.print_ofs = saved.ofs;
             self.print_ors = saved.ors;
             self.print_line = saved.line;
+            interp.io_span = saved.io_span;
+            interp.op_span = saved.op_span;
         }
         *func_ix = frame.caller_func;
         *pc = frame.caller_pc;
@@ -1115,6 +1222,7 @@ impl Vm {
             Some(i) => &compiled.functions[i].chunk.code,
             None => top,
         };
+        // Spans travel with the code slice; the caller restores them below.
         self.arrays.fill(None);
         self.stack.push(value);
     }
@@ -1267,17 +1375,28 @@ impl Vm {
         )
     }
 
-    fn printf(&mut self, interp: &mut Interp<'_>, compiled: &Compiled, parts: &[Vec<Op>]) -> R<()> {
+    fn printf(
+        &mut self,
+        interp: &mut Interp<'_>,
+        compiled: &Compiled,
+        parts: &[crate::vm::Chunk],
+    ) -> R<()> {
         let depth = self.frames.len();
         // The walker snapshots CONVFMT before the format expression runs.
         let convfmt = interp.vm_convfmt();
-        self.run_depth(interp, compiled, &parts[0], depth)?;
+        let warn_span = interp.io_span;
+        self.run_depth(interp, compiled, &parts[0].code, &parts[0].spans, depth)?;
         let fmt = self.stack.pop().expect("printf format");
         let fmt = interp.vm_to_str(&fmt);
         if self.fmt_text.as_slice() != fmt.as_ref() {
             self.fmt_compiled = Rc::new(crate::format::compile_format(&fmt));
             self.fmt_text.clear();
             self.fmt_text.extend_from_slice(&fmt);
+        }
+        let needed = crate::format::values_needed(&self.fmt_compiled);
+        let given = parts.len().saturating_sub(1);
+        if needed > given {
+            interp.warn_too_few(warn_span, needed, given, false)?;
         }
         let mut out = std::mem::take(&mut self.print_line);
         out.clear();
@@ -1292,11 +1411,11 @@ impl Vm {
                     let part = &parts[next];
                     next += 1;
                     if matches!(kind, crate::format::FmtArg::Number)
-                        && let [Op::FieldN(n)] = part.as_slice()
+                        && let [Op::FieldN(n)] = part.code.as_slice()
                     {
                         Value::Num(interp.vm_field_num(*n as usize)?)
                     } else {
-                        self.run_depth(interp, compiled, part, depth)?;
+                        self.run_depth(interp, compiled, &part.code, &part.spans, depth)?;
                         self.stack.pop().expect("printf arg")
                     }
                 } else {
@@ -1307,7 +1426,13 @@ impl Vm {
             });
         formatted?;
         while next < parts.len() {
-            self.run_depth(interp, compiled, &parts[next], depth)?;
+            self.run_depth(
+                interp,
+                compiled,
+                &parts[next].code,
+                &parts[next].spans,
+                depth,
+            )?;
             self.stack.pop();
             next += 1;
         }

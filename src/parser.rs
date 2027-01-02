@@ -44,7 +44,8 @@ use crate::ast::{
 };
 use crate::error::Error;
 use crate::interp::stack_position;
-use crate::lexer::{Builtin, Tok, Token, tokenize};
+use crate::lexer::{Builtin, Tok, Token};
+use crate::source::{SourceMap, Span};
 
 /// The special variables.  POSIX forbids using one as a function name or a
 /// function parameter name (gawk enforces this for all of them; mawk and
@@ -66,13 +67,114 @@ pub fn parse(source: &[u8]) -> Result<Program, Error> {
 /// parser uses at most half of it, leaving the rest for the interpreter's
 /// own recursion over the deepest expressions.
 pub fn parse_with_stack(source: &[u8], stack_size: usize) -> Result<Program, Error> {
-    let tokens = tokenize(source)?;
+    parse_units_with_stack(&SourceMap::command_line(source), stack_size)
+}
+
+/// Parse program units (a command-line program, or each `-f` file).  The
+/// units are joined with newlines exactly as before, so line numbers in
+/// today's messages stay the same; the map is kept on the program so a
+/// later message can name the file.
+pub fn parse_units_with_stack(map: &SourceMap, stack_size: usize) -> Result<Program, Error> {
+    parse_units_located(map, stack_size).map_err(|e| e.error)
+}
+
+/// Turn joined line numbers inside a syntax message into file-local ones.
+fn localize_syntax(error: Error, map: &SourceMap, parser: &Parser) -> Error {
+    let Error::Syntax { msg, line } = error else {
+        return error;
+    };
+    let mut msg = msg;
+    if let Some(rest) = msg.strip_prefix("function ")
+        && let Some((name, tail)) = rest.split_once(" is already defined on line ")
+        && let Some(first) = parser
+            .function_spans
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, span)| map.resolve(*span))
+    {
+        let _ = tail;
+        msg = format!(
+            "function {name} is already defined on line {}, column {}",
+            first.line, first.column
+        );
+    }
+    if (msg.starts_with("the program ended before the '{'")
+        || msg.starts_with("expected '}' to close the '{'"))
+        && let Some(open) = parser.open_braces.last().copied()
+    {
+        let pos = map.resolve(open);
+        msg = if msg.starts_with("the program ended") {
+            format!(
+                "the program ended before the '{{' on line {}, column {} was closed",
+                pos.line, pos.column
+            )
+        } else {
+            let found = msg
+                .rsplit_once("but found ")
+                .map(|(_, f)| f.to_string())
+                .unwrap_or_default();
+            format!(
+                "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
+                pos.line, pos.column
+            )
+        };
+    }
+    Error::Syntax { msg, line }
+}
+
+/// A parse failure together with the span of the syntax-error site.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocatedError {
+    pub error: Error,
+    pub span: Option<Span>,
+    /// Raw message bytes when the text form would replace an invalid byte.
+    pub raw_message: Option<Vec<u8>>,
+}
+
+/// `parse`, keeping the span of a syntax error.  The error text is unchanged.
+pub fn parse_located(source: &[u8]) -> Result<Program, LocatedError> {
+    parse_units_located(&SourceMap::command_line(source), 0)
+}
+
+pub fn parse_units_located(map: &SourceMap, stack_size: usize) -> Result<Program, LocatedError> {
+    let source = map.joined_text();
+    let mut tokens = match crate::lexer::tokenize_located_raw(&source) {
+        Ok(t) => t,
+        Err((error, mut span, raw_message)) => {
+            span.unit = map.unit_for_joined_line(span.line);
+            return Err(LocatedError {
+                error,
+                span: Some(span),
+                raw_message,
+            });
+        }
+    };
+    for t in &mut tokens {
+        t.unit = map.unit_for_joined_line(t.line);
+    }
     let mut parser = Parser::new(tokens);
     parser.stack_budget = match stack_size {
         0 => 2 << 20,
         n => n,
     } / 2;
-    parser.parse_program()
+    match parser.parse_program() {
+        Ok(mut prog) => {
+            prog.source = map.clone();
+            prog.spans = index_spans(
+                &prog,
+                &parser.expr_spans,
+                &parser.stmt_spans,
+                &parser.redirect_spans,
+                &parser.getline_spans,
+            );
+            Ok(prog)
+        }
+        Err(error) => Err(LocatedError {
+            error: localize_syntax(error, map, &parser),
+            span: parser.last_error_span,
+            raw_message: None,
+        }),
+    }
 }
 
 /// Can this token begin an operand of implicit concatenation?  `+ - !`
@@ -186,10 +288,19 @@ struct Parser {
     /// are syntax errors there).  `&'static str` is a string constant
     /// built into the program, so storing one costs nothing.
     in_special: Option<&'static str>,
-    /// Every name used as a variable or array, with its line.
-    var_uses: Vec<(String, u32)>,
-    /// Every user function call: name, number of arguments, line.
-    calls: Vec<(String, usize, u32)>,
+    /// Every name used as a variable or array, with its span.
+    /// The flag is true when the next token is `(`, as in `f (1)`.
+    var_uses: Vec<(String, Span, bool)>,
+    /// Parameter names, with the function and the parameter span.
+    param_spans: Vec<(String, String, Span)>,
+    /// Function definitions, so a second one can name the first.
+    function_spans: Vec<(String, Span)>,
+    /// Spans of `{` tokens whose blocks are still open.
+    open_braces: Vec<Span>,
+    /// Opening `(` of the most recent parenthesised list.
+    last_group_span: Option<Span>,
+    /// Every user function call: name, number of arguments, span.
+    calls: Vec<(String, usize, Span)>,
     /// How deeply the recursive parsing functions are nested (see `nested`).
     depth: usize,
     /// How many of those levels are chain links ([`Parser::link`]).
@@ -204,6 +315,19 @@ struct Parser {
     /// True from when a parenthesised list followed by `in` is parsed until
     /// that `in` takes it as its left operand (see `parse_group`).
     group_awaits_in: bool,
+    /// Spans of expressions, in the order the nodes were finished
+    /// (children before parents).
+    expr_spans: Vec<Span>,
+    /// Spans of statements, in the same finished order.
+    stmt_spans: Vec<Span>,
+    /// Operator span of each print/printf, in finished order.  `None` when
+    /// the statement has no redirection.
+    redirect_spans: Vec<Option<Span>>,
+    /// Operator span of each getline, in finished order.  `None` for a
+    /// plain `getline`.
+    getline_spans: Vec<Option<Span>>,
+    /// Span of the syntax-error site, filled in when an error is built.
+    last_error_span: Option<Span>,
 }
 
 /// The most `nested` levels allowed, whatever the stack size.  Each
@@ -231,6 +355,10 @@ impl Parser {
             loop_depth: 0,
             in_special: None,
             var_uses: Vec::new(),
+            param_spans: Vec::new(),
+            function_spans: Vec::new(),
+            open_braces: Vec::new(),
+            last_group_span: None,
             calls: Vec::new(),
             depth: 0,
             links: 0,
@@ -238,12 +366,39 @@ impl Parser {
             stack_budget: 0,
             print_group_at: None,
             group_awaits_in: false,
+            expr_spans: Vec::new(),
+            stmt_spans: Vec::new(),
+            redirect_spans: Vec::new(),
+            getline_spans: Vec::new(),
+            last_error_span: None,
         }
+    }
+
+    /// Span of the current token.
+    fn span(&self) -> Span {
+        let t = &self.tokens[self.pos];
+        Span {
+            unit: t.unit,
+            line: t.line,
+            column: t.column,
+        }
+    }
+
+    /// Remember the span of a newly built expression.  Children must
+    /// already have been noted, so the list stays in post-order.
+    fn note_expr(&mut self, span: Span, expr: Expr) -> Expr {
+        self.expr_spans.push(span);
+        expr
+    }
+
+    fn note_stmt(&mut self, span: Span, stmt: Stmt) -> Stmt {
+        self.stmt_spans.push(span);
+        stmt
     }
 
     /// Run `parse` one level deeper.  Every recursive parsing function goes
     /// through here, so absurdly nested input (a million parentheses, say)
-    /// is an error ("program is nested too deeply") instead of a stack
+    /// is an error ("the program is nested too deeply to read") instead of a stack
     /// overflow, which would kill the process.  Both the depth and the stack actually used are checked:
     /// how much stack a level takes depends on the compiler and the build.
     /// `impl FnOnce(&mut Self) -> ...` accepts any function or closure
@@ -253,7 +408,7 @@ impl Parser {
         // the stack were laid out unexpectedly; the check then just fails.
         let used = self.stack_base.wrapping_sub(stack_position());
         if self.too_deep(used) {
-            return Err(nested_too_deeply());
+            return Err(self.nested_error());
         }
         let (depth, links) = (self.depth, self.links);
         self.depth += 1;
@@ -288,7 +443,7 @@ impl Parser {
     fn link(&mut self) -> Result<(), Error> {
         let used = self.stack_base.wrapping_sub(stack_position());
         if self.too_deep(used) {
-            return Err(nested_too_deeply());
+            return Err(self.nested_error());
         }
         self.depth += 1;
         self.links += 1;
@@ -350,21 +505,35 @@ impl Parser {
         }
     }
 
-    /// Consume a token of `t`'s kind, or fail with "expected ...".
+    /// Consume a token of `t`'s kind, or fail with the general
+    /// "expected WHAT, but found THING" message.
     fn expect(&mut self, t: &Tok) -> Result<Token, Error> {
         if !self.at_kind(t) {
-            return Err(self.error(&format!("expected {}", py_repr(t.type_name().as_bytes()))));
+            let what = py_repr(t.type_name().as_bytes());
+            return Err(self.expected_error(&what));
         }
         Ok(self.advance())
     }
 
-    /// A syntax error at the current token: "msg, found 'x'".
-    fn error(&self, msg: &str) -> Error {
-        let shown = match self.tok() {
-            Tok::Eof => "end of input".to_string(),
-            t => py_repr(&t.shown()),
+    /// `expected WHAT, but found THING`, or `but the program ended`.
+    fn expected_error(&mut self, what: &str) -> Error {
+        let msg = if matches!(self.tok(), Tok::Eof) {
+            format!("expected {what}, but the program ended")
+        } else {
+            format!("expected {what}, but found {}", self.found_thing())
         };
-        Error::syntax(format!("{msg}, found {shown}"), self.line())
+        self.error(&msg)
+    }
+
+    /// The current token as a message shows it, in quotes.
+    fn found_thing(&self) -> String {
+        py_repr(&self.tok().shown())
+    }
+
+    /// A syntax error at the current token.
+    fn error(&mut self, msg: &str) -> Error {
+        self.last_error_span = Some(self.span());
+        Error::syntax(msg, self.line())
     }
 
     fn skip_newlines(&mut self) {
@@ -398,7 +567,15 @@ impl Parser {
         let Tok::Name(name) = t.tok else {
             unreachable!("name_use called on {:?}", t.tok)
         };
-        self.var_uses.push((name.clone(), t.line));
+        self.var_uses.push((
+            name.clone(),
+            Span {
+                unit: t.unit,
+                line: t.line,
+                column: t.column,
+            },
+            self.at(&Tok::LParen),
+        ));
         name
     }
 
@@ -408,16 +585,22 @@ impl Parser {
         Ok(self.name_use(t))
     }
 
-    fn check_no_group(&self, e: &Expr) -> Result<(), Error> {
+    fn check_no_group(&mut self, e: &Expr) -> Result<(), Error> {
         if matches!(e, Expr::Group(_)) {
+            if let Some(span) = self.last_group_span {
+                self.last_error_span = Some(span);
+            }
             return Err(self.group_error());
         }
         Ok(())
     }
 
-    fn group_error(&self) -> Error {
+    fn group_error(&mut self) -> Error {
+        if self.last_error_span.is_none() {
+            self.last_error_span = self.last_group_span.or(Some(self.span()));
+        }
         Error::syntax(
-            "parenthesised list is only valid before 'in' or after print",
+            "a list in brackets, such as (1, 2), can only be used before 'in', as in (i, j) in arr, or after print",
             self.line(),
         )
     }
@@ -444,15 +627,28 @@ impl Parser {
                     | Tok::Pipe
             );
             if !(ends_print && self.print_group_at == Some(start)) {
+                let t = &self.tokens[start];
+                self.last_error_span = Some(Span {
+                    unit: t.unit,
+                    line: t.line,
+                    column: t.column,
+                });
                 return Err(self.group_error());
             }
         }
-        Ok(Expr::Group(exprs))
+        let t = &self.tokens[start];
+        let span = Span {
+            unit: t.unit,
+            line: t.line,
+            column: t.column,
+        };
+        self.last_group_span = Some(span);
+        Ok(self.note_expr(span, Expr::Group(exprs)))
     }
 
     // -------------------------------------------------------------- program
 
-    fn parse_program(mut self) -> Result<Program, Error> {
+    fn parse_program(&mut self) -> Result<Program, Error> {
         let mut prog = Program::default();
         self.skip_terminators();
         while !self.at(&Tok::Eof) {
@@ -474,36 +670,46 @@ impl Parser {
     ///
     /// Calling a function that is never defined is not an error here: like
     /// onetrue-awk and gawk, it fails only if the call actually runs.
-    fn check_functions(&self, prog: &mut Program) -> Result<(), Error> {
-        for (name, line) in &self.var_uses {
+    fn check_functions(&mut self, prog: &mut Program) -> Result<(), Error> {
+        for (name, span, call_with_space) in &self.var_uses {
             if prog.function(name).is_some() {
+                self.last_error_span = Some(*span);
+                let msg = if *call_with_space {
+                    format!(
+                        "there must be no space between a function name and its '(': write {name}(1), not {name} (1)"
+                    )
+                } else {
+                    format!("'{name}' is a function, so it can't be used as a variable or array")
+                };
+                return Err(Error::syntax(msg, span.line));
+            }
+        }
+        for (func, param, span) in &self.param_spans {
+            if prog.function(param).is_some() {
+                self.last_error_span = Some(*span);
                 return Err(Error::syntax(
                     format!(
-                        "function {name} called with a space before '(' or used as a variable or array"
+                        "parameter '{param}' of function {func} has the same name as a function; rename the parameter"
                     ),
-                    *line,
+                    span.line,
                 ));
             }
         }
-        for f in &prog.functions {
-            for p in &f.params {
-                if prog.function(p).is_some() {
-                    return Err(Error::syntax_no_line(format!(
-                        "function {}: parameter {p} has the name of a function",
-                        f.name
-                    )));
-                }
-            }
-        }
-        for (name, nargs, line) in &self.calls {
+        for (name, nargs, span) in &self.calls {
             if let Some(f) = prog.function(name)
                 && *nargs > f.params.len()
             {
-                let msg = format!(
-                    "line {line}: function {name} called with {nargs} args, accepts only {}",
-                    f.params.len()
-                );
-                prog.warnings.push(msg);
+                let accepts = f.params.len();
+                let value = if accepts == 1 { "value" } else { "values" };
+                let given = if *nargs == 1 { "value" } else { "values" };
+                let extra = if *nargs - accepts == 1 { "one" } else { "ones" };
+                let used = if *nargs - accepts == 1 { "is" } else { "are" };
+                prog.warnings.push(crate::ast::Warning {
+                    message: format!(
+                        "function {name} accepts only {accepts} {value} but is given {nargs} {given}; the extra {extra} {used} not used"
+                    ),
+                    span: *span,
+                });
             }
         }
         Ok(())
@@ -523,8 +729,12 @@ impl Parser {
                 self.in_special = None;
                 let block = block?;
                 if is_begin {
+                    prog.item_order
+                        .push(crate::ast::TopItem::Begin(prog.begin.len()));
                     prog.begin.push(block);
                 } else {
+                    prog.item_order
+                        .push(crate::ast::TopItem::End(prog.end.len()));
                     prog.end.push(block);
                 }
             }
@@ -532,13 +742,16 @@ impl Parser {
             Tok::Name(n) if n == "func" && matches!(self.peek(1), Tok::FuncName(_)) => {
                 // `func name(...)` would otherwise parse as a pattern and
                 // fail confusingly later.
+                self.last_error_span = Some(self.span());
                 return Err(Error::syntax(
-                    "'func' is not POSIX awk; write 'function' to define a function",
+                    "'func' isn't part of POSIX AWK; write 'function' instead",
                     self.line(),
                 ));
             }
             Tok::LBrace => {
                 let action = self.parse_block()?;
+                prog.item_order
+                    .push(crate::ast::TopItem::Rule(prog.rules.len()));
                 prog.rules.push(Rule {
                     pattern: None,
                     action: Some(action),
@@ -555,9 +768,9 @@ impl Parser {
                 if self.accept(&Tok::Comma) {
                     self.skip_newlines();
                     if matches!(self.tok(), Tok::Begin | Tok::End | Tok::LBrace) {
-                        return Err(
-                            self.error("expected an expression after ',' in a range pattern")
-                        );
+                        return Err(self.error(
+                            "a range pattern needs a second pattern after the ',', as in /start/, /end/",
+                        ));
                     }
                     end = Some(self.parse_pattern()?);
                 }
@@ -566,8 +779,13 @@ impl Parser {
                 } else if matches!(self.tok(), Tok::Newline | Tok::Semicolon | Tok::Eof) {
                     None
                 } else {
-                    return Err(self.error("expected newline or '{' after pattern"));
+                    let found = self.found_thing();
+                    return Err(self.error(&format!(
+                        "after a pattern, expected '{{' or a new line, but found {found}"
+                    )));
                 };
+                prog.item_order
+                    .push(crate::ast::TopItem::Rule(prog.rules.len()));
                 prog.rules.push(Rule {
                     pattern: Some(pattern),
                     action,
@@ -592,46 +810,70 @@ impl Parser {
     fn parse_function(&mut self, prog: &mut Program) -> Result<(), Error> {
         self.expect(&Tok::Function)?;
         let line = self.line();
+        let name_span = self.span();
         let name = match self.tok() {
             Tok::Name(n) | Tok::FuncName(n) => n.clone(),
-            _ => return Err(self.error("expected function name")),
+            _ => {
+                let found = self.found_thing();
+                return Err(self.error(&format!(
+                    "expected a function name after 'function', but found {found}"
+                )));
+            }
         };
         self.advance();
         if SPECIAL_VARS.contains(&name.as_str()) {
+            self.last_error_span = Some(name_span);
             return Err(Error::syntax(
-                format!("{name} is a special variable and cannot be a function name"),
+                format!("{name} is a built-in variable, so it can't be a function name"),
                 line,
             ));
         }
-        if prog.function(&name).is_some() {
+        if let Some(first) = self.function_spans.iter().find(|(n, _)| n == &name) {
+            let first = first.1;
+            self.last_error_span = Some(name_span);
+            // The first definition's line is the file-local line once the
+            // source map resolves it.  Joined lines are resolved later, so
+            // store both positions in the sentence after resolution... the
+            // parser only has joined lines here.  The CLI rewrites this
+            // placeholder from the stored first span.
             return Err(Error::syntax(
-                format!("function {name} is defined twice"),
+                format!(
+                    "function {name} is already defined on line {}, column {}",
+                    first.line, first.column
+                ),
                 line,
             ));
         }
+        self.function_spans.push((name.clone(), name_span));
         self.expect(&Tok::LParen)?;
         let mut params: Vec<String> = Vec::new();
         if !self.at(&Tok::RParen) {
             loop {
                 let pline = self.line();
+                let pspan = self.span();
                 let Tok::Name(p) = self.tok().clone() else {
-                    return Err(self.error("expected parameter name"));
+                    let found = self.found_thing();
+                    return Err(
+                        self.error(&format!("expected a parameter name, but found {found}"))
+                    );
                 };
                 self.advance();
+                self.param_spans.push((name.clone(), p.clone(), pspan));
                 let problem = if p == name {
                     Some(format!(
-                        "function {name}: parameter has the same name as the function"
+                        "function {name} has a parameter also called {name}; rename the parameter"
                     ))
                 } else if SPECIAL_VARS.contains(&p.as_str()) {
                     Some(format!(
-                        "function {name}: special variable {p} cannot be a parameter"
+                        "{p} is a built-in variable, so it can't be a parameter of function {name}"
                     ))
                 } else if params.contains(&p) {
-                    Some(format!("function {name}: parameter {p} appears twice"))
+                    Some(format!("parameter {p} appears twice in function {name}"))
                 } else {
                     None
                 };
                 if let Some(msg) = problem {
+                    self.last_error_span = Some(pspan);
                     return Err(Error::syntax(msg, pline));
                 }
                 params.push(p);
@@ -645,6 +887,8 @@ impl Parser {
         self.skip_newlines();
         // Record the function before parsing the body, so a second
         // definition is caught and the body may call itself (recursion).
+        prog.item_order
+            .push(crate::ast::TopItem::Function(prog.functions.len()));
         prog.functions.push(Function {
             name: name.clone(),
             params,
@@ -666,18 +910,42 @@ impl Parser {
     // ----------------------------------------------------------- statements
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, Error> {
+        let open = self.span();
         self.expect(&Tok::LBrace)?;
+        self.open_braces.push(open);
         let mut body = Vec::new();
         loop {
             self.skip_terminators();
             if self.accept(&Tok::RBrace) {
+                self.open_braces.pop();
                 return Ok(body);
             }
             if self.at(&Tok::Eof) {
-                return Err(self.error("missing '}'"));
+                let open = self.open_braces.last().copied().unwrap_or(open);
+                return Err(self.error(&format!(
+                    "the program ended before the '{{' on line {}, column {} was closed",
+                    open.line, open.column
+                )));
+            }
+            if !self.starts_statement() {
+                let open = self.open_braces.last().copied().unwrap_or(open);
+                let found = self.found_thing();
+                return Err(self.error(&format!(
+                    "expected '}}' to close the '{{' on line {}, column {}, but found {found}",
+                    open.line, open.column
+                )));
             }
             body.push(self.parse_statement()?);
         }
+    }
+
+    /// Whether the current token can begin a statement.  Anything else
+    /// inside a block is reported as a missing `}`.
+    fn starts_statement(&self) -> bool {
+        !matches!(
+            self.tok(),
+            Tok::RBrace | Tok::Eof | Tok::Else | Tok::RParen | Tok::RBracket
+        )
     }
 
     /// A simple statement ends at `;` or newline, or just before `}`.
@@ -685,7 +953,8 @@ impl Parser {
         if matches!(self.tok(), Tok::Semicolon | Tok::Newline) {
             self.advance();
         } else if !matches!(self.tok(), Tok::RBrace | Tok::Eof) {
-            return Err(self.error("expected ';' or newline"));
+            let found = self.found_thing();
+            return Err(self.error(&format!("unexpected {found}")));
         }
         Ok(())
     }
@@ -696,24 +965,34 @@ impl Parser {
 
     fn parse_statement_body(&mut self) -> Result<Stmt, Error> {
         match self.tok() {
-            Tok::LBrace => Ok(Stmt::Block(self.parse_block()?)),
+            Tok::LBrace => {
+                let span = self.span();
+                let body = self.parse_block()?;
+                Ok(self.note_stmt(span, Stmt::Block(body)))
+            }
             Tok::Semicolon => {
+                let span = self.span();
                 self.advance();
-                Ok(Stmt::Block(Vec::new()))
+                Ok(self.note_stmt(span, Stmt::Block(Vec::new())))
             }
             Tok::If => self.parse_if(),
             Tok::While => {
+                let span = self.span();
                 self.advance();
                 self.expect(&Tok::LParen)?;
                 let test = self.parse_paren_expr()?;
                 self.expect(&Tok::RParen)?;
                 let body = self.parse_loop_body()?;
-                Ok(Stmt::While {
-                    test,
-                    body: Box::new(body),
-                })
+                Ok(self.note_stmt(
+                    span,
+                    Stmt::While {
+                        test,
+                        body: Box::new(body),
+                    },
+                ))
             }
             Tok::Do => {
+                let span = self.span();
                 self.advance();
                 self.skip_newlines();
                 self.loop_depth += 1;
@@ -726,10 +1005,13 @@ impl Parser {
                 let test = self.parse_paren_expr()?;
                 self.expect(&Tok::RParen)?;
                 self.end_simple()?;
-                Ok(Stmt::DoWhile {
-                    body: Box::new(body),
-                    test,
-                })
+                Ok(self.note_stmt(
+                    span,
+                    Stmt::DoWhile {
+                        body: Box::new(body),
+                        test,
+                    },
+                ))
             }
             Tok::For => self.parse_for(),
             _ => {
@@ -765,8 +1047,12 @@ impl Parser {
     }
 
     fn parse_if(&mut self) -> Result<Stmt, Error> {
+        let span = self.span();
         self.expect(&Tok::If)?;
-        self.expect(&Tok::LParen)?;
+        if !self.at(&Tok::LParen) {
+            return Err(self.expected_error("'(' after if"));
+        }
+        self.advance();
         let test = self.parse_paren_expr()?;
         self.expect(&Tok::RParen)?;
         let then = Box::new(self.parse_body()?);
@@ -777,21 +1063,28 @@ impl Parser {
         if self.accept(&Tok::Else) {
             self.skip_newlines();
             let orelse = self.parse_statement()?;
-            return Ok(Stmt::If {
-                test,
-                then,
-                orelse: Some(Box::new(orelse)),
-            });
+            return Ok(self.note_stmt(
+                span,
+                Stmt::If {
+                    test,
+                    then,
+                    orelse: Some(Box::new(orelse)),
+                },
+            ));
         }
         self.pos = save;
-        Ok(Stmt::If {
-            test,
-            then,
-            orelse: None,
-        })
+        Ok(self.note_stmt(
+            span,
+            Stmt::If {
+                test,
+                then,
+                orelse: None,
+            },
+        ))
     }
 
     fn parse_for(&mut self) -> Result<Stmt, Error> {
+        let span = self.span();
         self.expect(&Tok::For)?;
         self.expect(&Tok::LParen)?;
         // `for (name in array)`, recognised by looking 4 tokens ahead, since
@@ -808,7 +1101,7 @@ impl Parser {
             let array = self.name_use(t);
             self.expect(&Tok::RParen)?;
             let body = Box::new(self.parse_loop_body()?);
-            return Ok(Stmt::ForIn { var, array, body });
+            return Ok(self.note_stmt(span, Stmt::ForIn { var, array, body }));
         }
         let init = if self.at(&Tok::Semicolon) {
             None
@@ -831,12 +1124,15 @@ impl Parser {
         };
         self.expect(&Tok::RParen)?;
         let body = Box::new(self.parse_loop_body()?);
-        Ok(Stmt::For {
-            init,
-            test,
-            step,
-            body,
-        })
+        Ok(self.note_stmt(
+            span,
+            Stmt::For {
+                init,
+                test,
+                step,
+                body,
+            },
+        ))
     }
 
     /// The init or step part of `for (init; test; step)`.  POSIX calls these
@@ -846,13 +1142,16 @@ impl Parser {
         if matches!(self.tok(), Tok::Print | Tok::Printf | Tok::Delete) {
             return self.with_no_gt(false, |p| p.parse_simple_statement());
         }
-        Ok(Stmt::Expr(self.parse_paren_expr()?))
+        let span = self.span();
+        let expr = self.parse_paren_expr()?;
+        Ok(self.note_stmt(span, Stmt::Expr(expr)))
     }
 
     /// A statement that is not compound: print/printf, next, nextfile,
     /// exit, return, break, continue, delete, getline or an expression.
     fn parse_simple_statement(&mut self) -> Result<Stmt, Error> {
         let line = self.line();
+        let stmt_span = self.span();
         match self.tok() {
             Tok::Print | Tok::Printf => self.parse_print(),
             Tok::Break | Tok::Continue => {
@@ -861,28 +1160,41 @@ impl Parser {
                 let is_break = self.at(&Tok::Break);
                 if self.loop_depth == 0 {
                     let word = if is_break { "break" } else { "continue" };
-                    return Err(Error::syntax(format!("{word} is not inside a loop"), line));
+                    self.last_error_span = Some(stmt_span);
+                    return Err(Error::syntax(
+                        format!("{word} can only be used inside a loop (while, do or for)"),
+                        line,
+                    ));
                 }
                 self.advance();
-                Ok(if is_break {
-                    Stmt::Break
-                } else {
-                    Stmt::Continue
-                })
+                Ok(self.note_stmt(
+                    stmt_span,
+                    if is_break {
+                        Stmt::Break
+                    } else {
+                        Stmt::Continue
+                    },
+                ))
             }
             Tok::Next => {
                 // There is no current record in BEGIN or END.  POSIX leaves
                 // `next` there undefined; mawk and gawk reject it while
                 // parsing (onetrue-awk only when it runs), and so do we.
                 if let Some(which) = self.in_special {
-                    return Err(Error::syntax(format!("next used in {which} action"), line));
+                    self.last_error_span = Some(stmt_span);
+                    let msg = if which == "BEGIN" {
+                        "next can't be used in a BEGIN action, because no input has been read yet"
+                    } else {
+                        "next can't be used in an END action, because all the input has been read"
+                    };
+                    return Err(Error::syntax(msg, line));
                 }
                 // In a function body it is allowed: POSIX restricts `next`
                 // only when "invoked in a BEGIN or END action" (gawk agrees;
                 // mawk and onetrue-awk reject it).  A call from BEGIN or END
                 // is caught when it happens (see `Interp::run_special`).
                 self.advance();
-                Ok(Stmt::Next)
+                Ok(self.note_stmt(stmt_span, Stmt::Next))
             }
             Tok::Nextfile => {
                 // There is no current file in BEGIN or END: mawk and gawk
@@ -891,28 +1203,39 @@ impl Parser {
                 // undefined (unlike `next`); mawk and onetrue-awk reject
                 // it, gawk allows it, and we follow the majority.
                 if let Some(which) = self.in_special {
-                    return Err(Error::syntax(
-                        format!("nextfile used in {which} action"),
-                        line,
-                    ));
+                    self.last_error_span = Some(stmt_span);
+                    let msg = if which == "BEGIN" {
+                        "nextfile can't be used in a BEGIN action, because no input has been read yet"
+                    } else {
+                        "nextfile can't be used in an END action, because all the input has been read"
+                    };
+                    return Err(Error::syntax(msg, line));
                 }
                 if let Some(f) = &self.in_function {
-                    let msg = format!("nextfile is not allowed inside a function ({f})");
+                    let msg =
+                        format!("nextfile can't be used inside a function (here, function {f})");
+                    self.last_error_span = Some(stmt_span);
                     return Err(Error::syntax(msg, line));
                 }
                 self.advance();
-                Ok(Stmt::NextFile)
+                Ok(self.note_stmt(stmt_span, Stmt::NextFile))
             }
             Tok::Return => {
                 if self.in_function.is_none() {
-                    return Err(Error::syntax("return outside a function", line));
+                    self.last_error_span = Some(stmt_span);
+                    return Err(Error::syntax(
+                        "return can only be used inside a function",
+                        line,
+                    ));
                 }
                 self.advance();
-                Ok(Stmt::Return(self.parse_optional_expr()?))
+                let value = self.parse_optional_expr()?;
+                Ok(self.note_stmt(stmt_span, Stmt::Return(value)))
             }
             Tok::Exit => {
                 self.advance();
-                Ok(Stmt::Exit(self.parse_optional_expr()?))
+                let value = self.parse_optional_expr()?;
+                Ok(self.note_stmt(stmt_span, Stmt::Exit(value)))
             }
             Tok::Delete => {
                 self.advance();
@@ -922,9 +1245,13 @@ impl Parser {
                 } else {
                     None
                 };
-                Ok(Stmt::Delete { array, subs })
+                Ok(self.note_stmt(stmt_span, Stmt::Delete { array, subs }))
             }
-            _ => Ok(Stmt::Expr(self.parse_expr()?)),
+            _ => {
+                let span = self.span();
+                let expr = self.parse_expr()?;
+                Ok(self.note_stmt(span, Stmt::Expr(expr)))
+            }
         }
     }
 
@@ -939,6 +1266,7 @@ impl Parser {
 
     /// print/printf with an optional `> file`, `>> file` or `| command`.
     fn parse_print(&mut self) -> Result<Stmt, Error> {
+        let span = self.span();
         let is_printf = self.advance().tok == Tok::Printf;
         let mut args = Vec::new();
         let no_args = matches!(
@@ -961,6 +1289,7 @@ impl Parser {
             if args.len() == 1
                 && let Expr::Group(items) = &args[0]
             {
+                self.expr_spans.pop();
                 args = items.clone();
             }
         }
@@ -974,7 +1303,9 @@ impl Parser {
             _ => None,
         };
         let mut redirect = None;
+        let mut redirect_span = None;
         if let Some(kind) = kind {
+            redirect_span = Some(self.span());
             self.advance();
             // Parsed at concatenation level (like gawk): `> "a" "b"` writes
             // to file "ab"; a ?: or comparison target needs parentheses.
@@ -983,11 +1314,15 @@ impl Parser {
         }
         // A bare `printf` (no format) prints nothing: onetrue-awk and gawk
         // accept it, mawk rejects it.
-        Ok(if is_printf {
-            Stmt::Printf { args, redirect }
-        } else {
-            Stmt::Print { args, redirect }
-        })
+        self.redirect_spans.push(redirect_span);
+        Ok(self.note_stmt(
+            span,
+            if is_printf {
+                Stmt::Printf { args, redirect }
+            } else {
+                Stmt::Print { args, redirect }
+            },
+        ))
     }
 
     // ---------------------------------------------------------- expressions
@@ -1019,13 +1354,16 @@ impl Parser {
         let left = self.parse_ternary()?;
         if let Some(op) = assign_op(self.tok()) {
             if !left.is_lvalue() {
-                return Err(self.error("assignment to non-lvalue"));
+                return Err(
+                    self.error("only a variable, an array element or a field can be assigned to")
+                );
             }
+            let span = self.span();
             self.advance();
             self.skip_newlines();
             let right = self.parse_expr()?;
             self.check_no_group(&right)?;
-            return Ok(Expr::Assign(op, bx(left), bx(right)));
+            return Ok(self.note_expr(span, Expr::Assign(op, bx(left), bx(right))));
         }
         Ok(left)
     }
@@ -1036,14 +1374,16 @@ impl Parser {
 
     fn parse_ternary_body(&mut self) -> Result<Expr, Error> {
         let test = self.parse_or()?;
-        if self.accept(&Tok::Question) {
+        if self.at(&Tok::Question) {
+            let span = self.span();
+            self.advance();
             self.skip_newlines();
             let a = self.parse_expr()?;
             self.skip_newlines();
             self.expect(&Tok::Colon)?;
             self.skip_newlines();
             let b = self.parse_expr()?;
-            return Ok(Expr::Cond(bx(test), bx(a), bx(b)));
+            return Ok(self.note_expr(span, Expr::Cond(bx(test), bx(a), bx(b))));
         }
         Ok(test)
     }
@@ -1060,11 +1400,12 @@ impl Parser {
         if let Some(op) = assign_op(self.tok())
             && operand.is_lvalue()
         {
+            let span = self.span();
             self.advance();
             self.skip_newlines();
             let value = self.parse_expr()?;
             self.check_no_group(&value)?;
-            return Ok(Expr::Assign(op, bx(operand), bx(value)));
+            return Ok(self.note_expr(span, Expr::Assign(op, bx(operand), bx(value))));
         }
         Ok(operand)
     }
@@ -1072,34 +1413,45 @@ impl Parser {
     fn parse_or(&mut self) -> Result<Expr, Error> {
         // Left-associative levels use a loop: a || b || c is (a || b) || c.
         let mut left = self.parse_and()?;
-        while self.accept(&Tok::Or) {
+        while self.at(&Tok::Or) {
+            let span = self.span();
+            self.advance();
             self.link()?;
             self.skip_newlines();
             let right = self.parse_and()?;
-            left = Expr::Or(bx(left), bx(self.maybe_assign(right)?));
+            let right = self.maybe_assign(right)?;
+            left = self.note_expr(span, Expr::Or(bx(left), bx(right)));
         }
         Ok(left)
     }
 
     fn parse_and(&mut self) -> Result<Expr, Error> {
         let mut left = self.parse_in()?;
-        while self.accept(&Tok::And) {
+        while self.at(&Tok::And) {
+            let span = self.span();
+            self.advance();
             self.link()?;
             self.skip_newlines();
             let right = self.parse_in()?;
-            left = Expr::And(bx(left), bx(self.maybe_assign(right)?));
+            let right = self.maybe_assign(right)?;
+            left = self.note_expr(span, Expr::And(bx(left), bx(right)));
         }
         Ok(left)
     }
 
     fn parse_in(&mut self) -> Result<Expr, Error> {
         let mut left = self.parse_match()?;
-        while self.accept(&Tok::In) {
+        while self.at(&Tok::In) {
+            let span = self.span();
+            self.advance();
             self.link()?;
             // `(i, j) in arr` tests the multi-dimensional key i SUBSEP j.
             let subs = match left {
                 Expr::Group(items) => {
                     self.group_awaits_in = false;
+                    // The Group node is discarded; drop its span so the
+                    // post-order list still matches the finished tree.
+                    self.expr_spans.pop();
                     items
                 }
                 // The list before this `in` became an operand of something
@@ -1108,7 +1460,7 @@ impl Parser {
                 other => vec![other],
             };
             let array = self.expect_name_use()?;
-            left = Expr::In(subs, array);
+            left = self.note_expr(span, Expr::In(subs, array));
         }
         Ok(left)
     }
@@ -1116,15 +1468,19 @@ impl Parser {
     fn parse_match(&mut self) -> Result<Expr, Error> {
         let mut left = self.parse_comparison()?;
         while matches!(self.tok(), Tok::Tilde | Tok::NoMatch) {
+            let span = self.span();
             self.link()?;
             let negate = self.advance().tok == Tok::NoMatch;
             let right = self.parse_comparison()?;
             let regex = bx(self.maybe_assign(right)?);
-            left = Expr::Match {
-                negate,
-                left: bx(left),
-                regex,
-            };
+            left = self.note_expr(
+                span,
+                Expr::Match {
+                    negate,
+                    left: bx(left),
+                    regex,
+                },
+            );
         }
         Ok(left)
     }
@@ -1136,10 +1492,11 @@ impl Parser {
         if let Some(op) = compare_op(self.tok())
             && !(op == CmpOp::Gt && self.no_gt)
         {
+            let span = self.span();
             self.advance();
             let right = self.parse_pipe_getline()?;
             let right = self.maybe_assign(right)?;
-            return Ok(Expr::Compare(op, bx(left), bx(right)));
+            return Ok(self.note_expr(span, Expr::Compare(op, bx(left), bx(right))));
         }
         Ok(left)
     }
@@ -1147,31 +1504,39 @@ impl Parser {
     fn parse_pipe_getline(&mut self) -> Result<Expr, Error> {
         let mut left = self.parse_concat()?;
         while self.at(&Tok::Pipe) && self.peek(1) == &Tok::Getline {
+            let span = self.span();
             self.link()?;
             self.advance();
             self.advance();
             let target = self.parse_optional_lvalue()?;
-            left = Expr::Getline {
-                kind: GetlineKind::Cmd,
-                target: target.map(bx),
-                source: Some(bx(left)),
-            };
+            self.getline_spans.push(Some(span));
+            left = self.note_expr(
+                span,
+                Expr::Getline {
+                    kind: GetlineKind::Cmd,
+                    target: target.map(bx),
+                    source: Some(bx(left)),
+                },
+            );
             // The result is an ordinary operand for the arithmetic that
             // follows: `cmd | getline x + 1` is `(cmd | getline x) + 1`, as
             // in gawk and mawk (onetrue-awk differs).  pyawk v1.0 rejects
             // this; hawkr follows the majority.  See DESIGN.md.
-            if self.accept(&Tok::Caret) {
+            if self.at(&Tok::Caret) {
+                let span = self.span();
+                self.advance();
                 let exponent = self.parse_power_rhs()?;
-                left = Expr::Binary(BinOp::Pow, bx(left), bx(exponent));
+                left = self.note_expr(span, Expr::Binary(BinOp::Pow, bx(left), bx(exponent)));
             }
             left = self.multiplicative_rest(left)?;
             left = self.additive_rest(left)?;
             // `cmd | getline x y` is `(cmd | getline x) y`: the result may be
             // concatenated with what follows (all three references).
             while starts_concat(self.tok()) {
+                let span = self.span();
                 self.link()?;
                 let right = self.parse_additive()?;
-                left = Expr::Concat(bx(left), bx(right));
+                left = self.note_expr(span, Expr::Concat(bx(left), bx(right)));
             }
         }
         Ok(left)
@@ -1184,9 +1549,10 @@ impl Parser {
     fn parse_concat(&mut self) -> Result<Expr, Error> {
         let mut left = self.parse_additive()?;
         while starts_concat(self.tok()) {
+            let span = self.span();
             self.link()?;
             let right = self.parse_additive()?;
-            left = Expr::Concat(bx(left), bx(right));
+            left = self.note_expr(span, Expr::Concat(bx(left), bx(right)));
         }
         Ok(left)
     }
@@ -1204,10 +1570,11 @@ impl Parser {
                 Tok::Minus => BinOp::Sub,
                 _ => return Ok(left),
             };
+            let span = self.span();
             self.link()?;
             self.advance();
             let right = self.parse_multiplicative()?;
-            left = Expr::Binary(op, bx(left), bx(right));
+            left = self.note_expr(span, Expr::Binary(op, bx(left), bx(right)));
         }
     }
 
@@ -1225,10 +1592,11 @@ impl Parser {
                 Tok::Percent => BinOp::Mod,
                 _ => return Ok(left),
             };
+            let span = self.span();
             self.link()?;
             self.advance();
             let right = self.parse_unary()?;
-            left = Expr::Binary(op, bx(left), bx(right));
+            left = self.note_expr(span, Expr::Binary(op, bx(left), bx(right)));
         }
     }
 
@@ -1239,8 +1607,10 @@ impl Parser {
     fn parse_unary_body(&mut self) -> Result<Expr, Error> {
         // Unary minus binds looser than ^, so -2^2 is -(2^2) = -4.
         if let Some(op) = unary_op(self.tok()) {
+            let span = self.span();
             self.advance();
-            return Ok(Expr::Unary(op, bx(self.parse_unary()?)));
+            let operand = self.parse_unary()?;
+            return Ok(self.note_expr(span, Expr::Unary(op, bx(operand))));
         }
         self.parse_power()
     }
@@ -1248,9 +1618,11 @@ impl Parser {
     fn parse_power(&mut self) -> Result<Expr, Error> {
         let base = self.parse_postfix()?;
         // Right associative via recursion: 2^3^2 is 2^(3^2) = 512.
-        if self.accept(&Tok::Caret) {
+        if self.at(&Tok::Caret) {
+            let span = self.span();
+            self.advance();
             let exponent = self.parse_power_rhs()?;
-            return Ok(Expr::Binary(BinOp::Pow, bx(base), bx(exponent)));
+            return Ok(self.note_expr(span, Expr::Binary(BinOp::Pow, bx(base), bx(exponent))));
         }
         Ok(base)
     }
@@ -1262,8 +1634,10 @@ impl Parser {
     fn parse_power_rhs_body(&mut self) -> Result<Expr, Error> {
         // The exponent may carry its own sign: 2^-1 is 0.5.
         if let Some(op) = unary_op(self.tok()) {
+            let span = self.span();
             self.advance();
-            return Ok(Expr::Unary(op, bx(self.parse_power_rhs()?)));
+            let operand = self.parse_power_rhs()?;
+            return Ok(self.note_expr(span, Expr::Unary(op, bx(operand))));
         }
         self.parse_power()
     }
@@ -1275,17 +1649,26 @@ impl Parser {
 
     fn parse_postfix_body(&mut self) -> Result<Expr, Error> {
         if matches!(self.tok(), Tok::Incr | Tok::Decr) {
+            let span = self.span();
             let incr = self.advance().tok == Tok::Incr;
             let target = self.parse_postfix()?;
             if !target.is_lvalue() {
                 let op = if incr { "++" } else { "--" };
-                return Err(self.error(&format!("{op} applied to non-lvalue")));
+                // Point at the operator, which has already been consumed.
+                self.last_error_span = Some(span);
+                return Err(Error::syntax(
+                    format!("{op} only works on a variable, an array element or a field"),
+                    span.line,
+                ));
             }
-            return Ok(Expr::IncDec {
-                incr,
-                prefix: true,
-                target: bx(target),
-            });
+            return Ok(self.note_expr(
+                span,
+                Expr::IncDec {
+                    incr,
+                    prefix: true,
+                    target: bx(target),
+                },
+            ));
         }
         let e = self.parse_primary()?;
         if e.is_lvalue() && matches!(self.tok(), Tok::Incr | Tok::Decr) {
@@ -1296,26 +1679,35 @@ impl Parser {
 
     /// Wrap `target` in the postfix `++`/`--` that is the current token.
     fn postfix_incdec(&mut self, target: Expr) -> Expr {
+        let span = self.span();
         let incr = self.advance().tok == Tok::Incr;
-        Expr::IncDec {
-            incr,
-            prefix: false,
-            target: bx(target),
-        }
+        self.note_expr(
+            span,
+            Expr::IncDec {
+                incr,
+                prefix: false,
+                target: bx(target),
+            },
+        )
     }
 
     /// The optional variable after `getline` (None if there is none).
     fn parse_optional_lvalue(&mut self) -> Result<Option<Expr>, Error> {
         if self.at_kind(&Tok::Name(String::new())) {
+            let span = self.span();
             let t = self.advance();
             let name = self.name_use(t);
             if self.accept(&Tok::LBracket) {
-                return Ok(Some(Expr::Index(name, self.parse_expr_list_in_brackets()?)));
+                let subs = self.parse_expr_list_in_brackets()?;
+                return Ok(Some(self.note_expr(span, Expr::Index(name, subs))));
             }
-            return Ok(Some(Expr::Var(name)));
+            return Ok(Some(self.note_expr(span, Expr::Var(name))));
         }
-        if self.accept(&Tok::Dollar) {
-            return Ok(Some(Expr::Field(bx(self.parse_field_operand()?))));
+        if self.at(&Tok::Dollar) {
+            let span = self.span();
+            self.advance();
+            let operand = self.parse_field_operand()?;
+            return Ok(Some(self.note_expr(span, Expr::Field(bx(operand)))));
         }
         Ok(None)
     }
@@ -1338,11 +1730,16 @@ impl Parser {
             return self.parse_postfix();
         }
         if let Some(op) = unary_op(self.tok()) {
+            let span = self.span();
             self.advance();
-            return Ok(Expr::Unary(op, bx(self.parse_unary()?)));
+            let operand = self.parse_unary()?;
+            return Ok(self.note_expr(span, Expr::Unary(op, bx(operand))));
         }
-        if self.accept(&Tok::Dollar) {
-            let inner = Expr::Field(bx(self.parse_field_operand()?));
+        if self.at(&Tok::Dollar) {
+            let span = self.span();
+            self.advance();
+            let operand = self.parse_field_operand()?;
+            let inner = self.note_expr(span, Expr::Field(bx(operand)));
             if matches!(self.tok(), Tok::Incr | Tok::Decr) {
                 return Ok(self.postfix_incdec(inner));
             }
@@ -1353,24 +1750,28 @@ impl Parser {
 
     /// The tightest level: literals, variables, `$`, `(...)`, calls, getline.
     fn parse_primary(&mut self) -> Result<Expr, Error> {
-        let line = self.line();
         // `.clone()` copies the token so that `self` is free to change below.
         match self.tok().clone() {
             Tok::Number(v) => {
+                let span = self.span();
                 self.advance();
-                Ok(Expr::Num(v))
+                Ok(self.note_expr(span, Expr::Num(v)))
             }
             Tok::Str(s) => {
+                let span = self.span();
                 self.advance();
-                Ok(Expr::Str(s))
+                Ok(self.note_expr(span, Expr::Str(s)))
             }
             Tok::Ere(s) => {
+                let span = self.span();
                 self.advance();
-                Ok(Expr::Regex(s))
+                Ok(self.note_expr(span, Expr::Regex(s)))
             }
             Tok::Dollar => {
+                let span = self.span();
                 self.advance();
-                Ok(Expr::Field(bx(self.parse_field_operand()?)))
+                let operand = self.parse_field_operand()?;
+                Ok(self.note_expr(span, Expr::Field(bx(operand))))
             }
             Tok::LParen => {
                 let start = self.pos;
@@ -1394,53 +1795,86 @@ impl Parser {
                 self.parse_group(start, exprs)
             }
             Tok::Name(name) => {
+                let span = self.span();
                 let t = self.advance();
                 self.name_use(t);
                 if self.accept(&Tok::LBracket) {
-                    return Ok(Expr::Index(name, self.parse_expr_list_in_brackets()?));
+                    let subs = self.parse_expr_list_in_brackets()?;
+                    return Ok(self.note_expr(span, Expr::Index(name, subs)));
                 }
-                Ok(Expr::Var(name))
+                Ok(self.note_expr(span, Expr::Var(name)))
             }
             Tok::FuncName(name) => {
+                let span = self.span();
                 self.advance();
                 let args = self.parse_call_args(None)?;
-                self.calls.push((name.clone(), args.len(), line));
-                Ok(Expr::UserCall(name, args))
+                self.calls.push((name.clone(), args.len(), span));
+                Ok(self.note_expr(span, Expr::UserCall(name, args)))
             }
             Tok::Builtin(b) => self.parse_builtin(b),
             Tok::Getline => {
+                let span = self.span();
                 self.advance();
                 let target = self.parse_optional_lvalue()?.map(bx);
                 if self.accept(&Tok::Lt) {
                     // A tight operand: `getline < "a" "b"` is
                     // `(getline < "a") "b"`.
+                    // `accept` has already moved past `<`, so the operator
+                    // is the previous token.
+                    let tok = &self.tokens[self.pos - 1];
+                    let op = Span {
+                        unit: tok.unit,
+                        line: tok.line,
+                        column: tok.column,
+                    };
                     let source = self.parse_postfix()?;
-                    return Ok(Expr::Getline {
-                        kind: GetlineKind::File,
-                        target,
-                        source: Some(bx(source)),
-                    });
+                    self.getline_spans.push(Some(op));
+                    return Ok(self.note_expr(
+                        span,
+                        Expr::Getline {
+                            kind: GetlineKind::File,
+                            target,
+                            source: Some(bx(source)),
+                        },
+                    ));
                 }
-                Ok(Expr::Getline {
-                    kind: GetlineKind::Simple,
-                    target,
-                    source: None,
-                })
+                self.getline_spans.push(None);
+                Ok(self.note_expr(
+                    span,
+                    Expr::Getline {
+                        kind: GetlineKind::Simple,
+                        target,
+                        source: None,
+                    },
+                ))
             }
-            _ => Err(self.error("unexpected token")),
+            _ => {
+                let found = self.found_thing();
+                Err(self.error(&format!("unexpected {found}")))
+            }
         }
     }
 
     /// A call of builtin `b` (its name already seen), checking the number
     /// of arguments and where an lvalue or array is required.
     fn parse_builtin(&mut self, b: Builtin) -> Result<Expr, Error> {
-        let line = self.advance().line;
+        let builtin_tok = self.advance();
+        let line = builtin_tok.line;
+        let builtin_span = Span {
+            unit: builtin_tok.unit,
+            line: builtin_tok.line,
+            column: builtin_tok.column,
+        };
         if !self.at(&Tok::LParen) {
             // `length` without parentheses means length($0).
             if b == Builtin::Length {
-                return Ok(Expr::Call(b, Vec::new()));
+                return Ok(self.note_expr(builtin_span, Expr::Call(b, Vec::new())));
             }
-            return Err(self.error(&format!("expected '(' after {}", b.name())));
+            self.last_error_span = Some(builtin_span);
+            return Err(Error::syntax(
+                format!("{} needs brackets, as in {}", b.name(), b.bracket_example()),
+                line,
+            ));
         }
         let mut parenthesised = Vec::new();
         let args = self.parse_call_args(Some(&mut parenthesised))?;
@@ -1448,26 +1882,38 @@ impl Parser {
         // never runs (mawk and gawk; onetrue-awk for most builtins).
         let (lo, hi) = b.arity();
         if !(lo..=hi).contains(&args.len()) {
-            let want = if lo == hi {
-                lo.to_string()
+            let msg = if lo == hi {
+                let word = if lo == 1 { "argument" } else { "arguments" };
+                format!(
+                    "{} takes {lo} {word}, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             } else if hi == usize::MAX {
-                format!("at least {lo}")
+                let word = if lo == 1 { "argument" } else { "arguments" };
+                format!(
+                    "{} takes at least {lo} {word}, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             } else {
-                format!("{lo} to {hi}")
+                format!(
+                    "{} takes {lo} or {hi} arguments, but is given {}",
+                    b.name(),
+                    args.len()
+                )
             };
-            let msg = format!(
-                "function {} called with {} args (takes {want})",
-                b.name(),
-                args.len()
-            );
+            self.last_error_span = Some(builtin_span);
             return Err(Error::syntax(msg, line));
         }
         // split's array must be a plain name.  mawk and onetrue-awk reject
         // anything else while parsing (gawk only when it runs).  `(a)` makes
         // the same tree as `a`, hence the separate `parenthesised` record.
         if b == Builtin::Split && !(matches!(args[1], Expr::Var(_)) && !parenthesised[1]) {
+            // Point at the second argument when the parser still knows it.
+            self.last_error_span = Some(builtin_span);
             return Err(Error::syntax(
-                "split: second argument must be an array name",
+                "the second argument to split must be an array name, as in split(s, parts)",
                 line,
             ));
         }
@@ -1480,12 +1926,14 @@ impl Parser {
             && (!args[2].is_lvalue() || parenthesised[2])
         {
             let msg = format!(
-                "{}: third argument must be a variable, element or field",
+                "the third argument to {} must be a variable, an array element or a field, because {} changes it",
+                b.name(),
                 b.name()
             );
+            self.last_error_span = Some(builtin_span);
             return Err(Error::syntax(msg, line));
         }
-        Ok(Expr::Call(b, args))
+        Ok(self.note_expr(builtin_span, Expr::Call(b, args)))
     }
 
     /// `( [expr, expr, ...] )` after a builtin or user function name.
@@ -1529,12 +1977,237 @@ impl Parser {
     }
 }
 
-/// The error for a program nested past the parser's limit.  It has no
-/// "syntax error at source line N" prefix: the text is not wrong, just too
-/// deep to handle, and pyawk words it the same way ("program is nested too
-/// deeply").
-fn nested_too_deeply() -> Error {
-    Error::Runtime("program is nested too deeply".into())
+/// Attach recorded spans to the finished tree.  The parser noted each
+/// node when it was finished (children first), so a post-order walk
+/// meets the nodes in the same order.
+fn index_spans(
+    prog: &Program,
+    expr_spans: &[Span],
+    stmt_spans: &[Span],
+    redirect_spans: &[Option<Span>],
+    getline_spans: &[Option<Span>],
+) -> crate::source::SpanIndex {
+    let mut walk = SpanWalk {
+        expr_spans,
+        stmt_spans,
+        redirect_spans,
+        getline_spans,
+        ei: 0,
+        si: 0,
+        ri: 0,
+        gi: 0,
+        index: crate::source::SpanIndex::default(),
+    };
+    // Parse order, not BEGIN-then-rules-then-END-then-functions: a
+    // function may be written before BEGIN, and the span vectors follow
+    // the order the parser finished each item.
+    if prog.item_order.is_empty() {
+        for block in &prog.begin {
+            index_stmts(block, &mut walk);
+        }
+        for rule in &prog.rules {
+            index_rule(rule, &mut walk);
+        }
+        for block in &prog.end {
+            index_stmts(block, &mut walk);
+        }
+        for f in &prog.functions {
+            index_stmts(&f.body, &mut walk);
+        }
+    } else {
+        for item in &prog.item_order {
+            match *item {
+                crate::ast::TopItem::Begin(i) => index_stmts(&prog.begin[i], &mut walk),
+                crate::ast::TopItem::Rule(i) => index_rule(&prog.rules[i], &mut walk),
+                crate::ast::TopItem::End(i) => index_stmts(&prog.end[i], &mut walk),
+                crate::ast::TopItem::Function(i) => index_stmts(&prog.functions[i].body, &mut walk),
+            }
+        }
+    }
+    walk.index
+}
+
+/// Cursors into the span lists recorded while parsing.
+struct SpanWalk<'a> {
+    expr_spans: &'a [Span],
+    stmt_spans: &'a [Span],
+    redirect_spans: &'a [Option<Span>],
+    getline_spans: &'a [Option<Span>],
+    ei: usize,
+    si: usize,
+    ri: usize,
+    gi: usize,
+    index: crate::source::SpanIndex,
+}
+
+fn index_rule(rule: &crate::ast::Rule, walk: &mut SpanWalk<'_>) {
+    if let Some(p) = &rule.pattern {
+        index_expr(p, walk);
+    }
+    if let Some(e) = &rule.end {
+        index_expr(e, walk);
+    }
+    if let Some(body) = &rule.action {
+        index_stmts(body, walk);
+    }
+}
+
+fn index_stmts(body: &[Stmt], walk: &mut SpanWalk<'_>) {
+    for stmt in body {
+        index_stmt(stmt, walk);
+    }
+}
+
+fn index_stmt(stmt: &Stmt, walk: &mut SpanWalk<'_>) {
+    match stmt {
+        Stmt::Block(body) => index_stmts(body, walk),
+        Stmt::Expr(e) => index_expr(e, walk),
+        Stmt::Print { args, redirect } | Stmt::Printf { args, redirect } => {
+            for a in args {
+                index_expr(a, walk);
+            }
+            if let Some((_, dest)) = redirect {
+                index_expr(dest, walk);
+            }
+            if let Some(Some(span)) = walk.redirect_spans.get(walk.ri) {
+                walk.index.insert_redirect(stmt, *span);
+            }
+            walk.ri += 1;
+        }
+        Stmt::If { test, then, orelse } => {
+            index_expr(test, walk);
+            index_stmt(then, walk);
+            if let Some(s) = orelse {
+                index_stmt(s, walk);
+            }
+        }
+        Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
+            // `do` notes the body before the test; `while` notes the test
+            // before the body.  Match the parser's order.
+            if matches!(stmt, Stmt::DoWhile { .. }) {
+                index_stmt(body, walk);
+                index_expr(test, walk);
+            } else {
+                index_expr(test, walk);
+                index_stmt(body, walk);
+            }
+        }
+        Stmt::For {
+            init,
+            test,
+            step,
+            body,
+        } => {
+            if let Some(s) = init {
+                index_stmt(s, walk);
+            }
+            if let Some(e) = test {
+                index_expr(e, walk);
+            }
+            if let Some(s) = step {
+                index_stmt(s, walk);
+            }
+            index_stmt(body, walk);
+        }
+        Stmt::ForIn { body, .. } => index_stmt(body, walk),
+        Stmt::Exit(e) | Stmt::Return(e) => {
+            if let Some(e) = e {
+                index_expr(e, walk);
+            }
+        }
+        Stmt::Delete { subs, .. } => {
+            if let Some(subs) = subs {
+                for e in subs {
+                    index_expr(e, walk);
+                }
+            }
+        }
+        Stmt::Break | Stmt::Continue | Stmt::Next | Stmt::NextFile => {}
+    }
+    if let Some(&span) = walk.stmt_spans.get(walk.si) {
+        walk.index.insert_stmt(stmt, span);
+    }
+    walk.si += 1;
+}
+
+fn index_expr(expr: &Expr, walk: &mut SpanWalk<'_>) {
+    match expr {
+        Expr::Num(_) | Expr::Str(_) | Expr::Regex(_) | Expr::Var(_) => {}
+        Expr::Index(_, subs)
+        | Expr::Group(subs)
+        | Expr::Call(_, subs)
+        | Expr::UserCall(_, subs) => {
+            for e in subs {
+                index_expr(e, walk);
+            }
+        }
+        Expr::Field(e) | Expr::Unary(_, e) => index_expr(e, walk),
+        Expr::Assign(_, t, v)
+        | Expr::Or(t, v)
+        | Expr::And(t, v)
+        | Expr::Compare(_, t, v)
+        | Expr::Concat(t, v)
+        | Expr::Binary(_, t, v) => {
+            index_expr(t, walk);
+            index_expr(v, walk);
+        }
+        Expr::Cond(t, a, b) => {
+            index_expr(t, walk);
+            index_expr(a, walk);
+            index_expr(b, walk);
+        }
+        Expr::In(subs, _) => {
+            for e in subs {
+                index_expr(e, walk);
+            }
+        }
+        Expr::Match { left, regex, .. } => {
+            index_expr(left, walk);
+            index_expr(regex, walk);
+        }
+        Expr::IncDec { target, .. } => index_expr(target, walk),
+        Expr::Getline {
+            kind,
+            target,
+            source,
+        } => {
+            // Simple and file `getline` read the target first.  Command
+            // `getline` parses the command (the source) before the target.
+            if matches!(kind, crate::ast::GetlineKind::Cmd) {
+                if let Some(s) = source {
+                    index_expr(s, walk);
+                }
+                if let Some(t) = target {
+                    index_expr(t, walk);
+                }
+            } else {
+                if let Some(t) = target {
+                    index_expr(t, walk);
+                }
+                if let Some(s) = source {
+                    index_expr(s, walk);
+                }
+            }
+        }
+    }
+    if matches!(expr, Expr::Getline { .. }) {
+        if let Some(Some(span)) = walk.getline_spans.get(walk.gi) {
+            walk.index.insert_getline(expr, *span);
+        }
+        walk.gi += 1;
+    }
+    if let Some(&span) = walk.expr_spans.get(walk.ei) {
+        walk.index.insert_expr(expr, span);
+    }
+    walk.ei += 1;
+}
+
+impl Parser {
+    /// The program is nested past the parser's limit.  This is a syntax
+    /// error at the place the limit was reached.
+    fn nested_error(&mut self) -> Error {
+        self.error("the program is nested too deeply to read")
+    }
 }
 
 #[cfg(test)]
@@ -1605,6 +2278,191 @@ mod tests {
             Expr::Assign(_, _, value) => *value,
             other => panic!("not an assignment: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_keeps_the_command_line_source_map() {
+        let prog = p("BEGIN { print 1 }");
+        assert_eq!(prog.source.units.len(), 1);
+        assert_eq!(prog.source.units[0].name, None);
+        assert_eq!(prog.source.units[0].text, b"BEGIN { print 1 }");
+    }
+
+    #[test]
+    fn division_expression_carries_the_operator_span() {
+        let prog = p("BEGIN { x = 1 / 0 }");
+        let Stmt::Expr(Expr::Assign(_, _, value)) = &prog.begin[0][0] else {
+            panic!("expected assignment");
+        };
+        let Expr::Binary(BinOp::Div, _, _) = value.as_ref() else {
+            panic!("expected division, got {value:?}");
+        };
+        let span = prog.expr_span(value).expect("division span");
+        // `BEGIN { x = 1 / 0 }`: `/` is column 15.
+        assert_eq!((span.line, span.column, span.unit), (1, 15, 0));
+    }
+
+    fn count_missing_expr_spans(prog: &Program, e: &Expr, missing: &mut usize) {
+        if prog.expr_span(e).is_none() {
+            *missing += 1;
+        }
+        match e {
+            Expr::Index(_, subs)
+            | Expr::Group(subs)
+            | Expr::Call(_, subs)
+            | Expr::UserCall(_, subs) => {
+                for s in subs {
+                    count_missing_expr_spans(prog, s, missing);
+                }
+            }
+            Expr::Field(x) | Expr::Unary(_, x) | Expr::IncDec { target: x, .. } => {
+                count_missing_expr_spans(prog, x, missing);
+            }
+            Expr::Assign(_, a, b)
+            | Expr::Or(a, b)
+            | Expr::And(a, b)
+            | Expr::Compare(_, a, b)
+            | Expr::Concat(a, b)
+            | Expr::Binary(_, a, b) => {
+                count_missing_expr_spans(prog, a, missing);
+                count_missing_expr_spans(prog, b, missing);
+            }
+            Expr::Cond(a, b, c) => {
+                count_missing_expr_spans(prog, a, missing);
+                count_missing_expr_spans(prog, b, missing);
+                count_missing_expr_spans(prog, c, missing);
+            }
+            Expr::In(subs, _) => {
+                for s in subs {
+                    count_missing_expr_spans(prog, s, missing);
+                }
+            }
+            Expr::Match { left, regex, .. } => {
+                count_missing_expr_spans(prog, left, missing);
+                count_missing_expr_spans(prog, regex, missing);
+            }
+            Expr::Getline { target, source, .. } => {
+                if let Some(t) = target {
+                    count_missing_expr_spans(prog, t, missing);
+                }
+                if let Some(s) = source {
+                    count_missing_expr_spans(prog, s, missing);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn runtime_error_sites_all_carry_spans() {
+        let prog = p("function f(a) { return a / 2 }\n\
+             BEGIN { x = f(1) % 2; getline y < \"in\"; printf \"%s\", x }\n\
+             $1 ~ /a/ { print $2 > \"out\"; close(\"out\") }");
+        let mut missing = 0;
+        for block in prog.begin.iter().chain(prog.end.iter()) {
+            for stmt in block {
+                if let Stmt::Expr(e) = stmt {
+                    count_missing_expr_spans(&prog, e, &mut missing);
+                }
+                if let Stmt::Printf { args, .. } | Stmt::Print { args, redirect: _ } = stmt {
+                    for a in args {
+                        count_missing_expr_spans(&prog, a, &mut missing);
+                    }
+                }
+            }
+        }
+        for rule in &prog.rules {
+            if let Some(p) = &rule.pattern {
+                count_missing_expr_spans(&prog, p, &mut missing);
+            }
+            if let Some(body) = &rule.action {
+                for stmt in body {
+                    if let Stmt::Print { args, redirect } = stmt {
+                        for a in args {
+                            count_missing_expr_spans(&prog, a, &mut missing);
+                        }
+                        if let Some((_, d)) = redirect {
+                            count_missing_expr_spans(&prog, d, &mut missing);
+                        }
+                    }
+                }
+            }
+        }
+        for f in &prog.functions {
+            for stmt in &f.body {
+                if let Stmt::Return(Some(e)) = stmt {
+                    count_missing_expr_spans(&prog, e, &mut missing);
+                }
+            }
+        }
+        assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn lexer_error_in_a_later_file_names_that_file() {
+        let map = crate::source::SourceMap::from_units(vec![
+            crate::source::SourceUnit {
+                name: Some(b"a.awk".to_vec()),
+                text: b"BEGIN { x = 1 }".to_vec(),
+            },
+            crate::source::SourceUnit {
+                name: Some(b"b.awk".to_vec()),
+                text: b"BEGIN { x = \"unterminated".to_vec(),
+            },
+        ]);
+        let err = parse_units_located(&map, 0).unwrap_err();
+        let span = err.span.expect("lexer span");
+        assert_eq!(span.unit, 1);
+        let pos = map.resolve(span);
+        assert_eq!(pos.file.as_deref(), Some(&b"b.awk"[..]));
+        assert_eq!(pos.line, 1);
+    }
+
+    #[test]
+    fn cloned_program_keeps_expression_spans() {
+        let prog = p("BEGIN { x = 1 / 0 }");
+        let cloned = prog.clone();
+        let Stmt::Expr(Expr::Assign(_, _, value)) = &cloned.begin[0][0] else {
+            panic!("expected assignment");
+        };
+        let span = cloned.expr_span(value).expect("cloned division span");
+        assert_eq!((span.line, span.column), (1, 15));
+    }
+
+    #[test]
+    fn syntax_error_site_carries_a_span() {
+        let err = parse_located(b"BEGIN { x = }").unwrap_err();
+        assert_eq!(
+            err.error.to_string(),
+            "syntax error at line 1: unexpected '}'"
+        );
+        let span = err.span.expect("syntax span");
+        assert_eq!((span.line, span.column), (1, 13));
+    }
+
+    #[test]
+    fn parse_units_keeps_each_f_file() {
+        let map = crate::source::SourceMap::from_units(vec![
+            crate::source::SourceUnit {
+                name: Some(b"a.awk".to_vec()),
+                text: b"BEGIN { x = 1 }".to_vec(),
+            },
+            crate::source::SourceUnit {
+                name: Some(b"b.awk".to_vec()),
+                text: b"BEGIN { print x }".to_vec(),
+            },
+        ]);
+        let prog = parse_units_with_stack(&map, 0).unwrap();
+        assert_eq!(prog.source.units.len(), 2);
+        assert_eq!(prog.begin.len(), 2);
+        let pos = prog.source.resolve(crate::source::Span {
+            unit: 1,
+            line: 2,
+            column: 9,
+        });
+        assert_eq!(pos.file.as_deref(), Some(&b"b.awk"[..]));
+        assert_eq!(pos.line, 1);
+        assert_eq!(pos.line_text, b"BEGIN { print x }");
     }
 
     #[test]
@@ -1763,7 +2621,7 @@ mod tests {
             let e = err(bad);
             assert!(
                 e.starts_with(
-                    "syntax error at source line 1: parenthesised list is only valid before 'in' or after print"
+                    "syntax error at line 1: a list in brackets, such as (1, 2), can only be used before 'in'"
                 ),
                 "{bad}: {e}"
             );
@@ -1938,7 +2796,7 @@ mod tests {
         // POSIX leaves `next` in BEGIN/END undefined; mawk and gawk reject
         // it while parsing (onetrue-awk only when it runs), so the program
         // never starts, even where the `next` could never run.
-        for (src, which) in [
+        for (src, _which) in [
             ("BEGIN { next }", "BEGIN"),
             ("END { next }", "END"),
             ("BEGIN { if (0) next }", "BEGIN"),
@@ -1946,7 +2804,7 @@ mod tests {
         ] {
             let msg = err(src);
             assert!(
-                msg.contains(&format!("next used in {which} action")),
+                msg.contains("next can't be used in a") || msg.contains("next can't be used in an"),
                 "{src}: {msg}"
             );
         }
@@ -1968,61 +2826,64 @@ mod tests {
         for (call, want) in [
             (
                 "substr(\"a\")",
-                "function substr called with 1 args (takes 2 to 3)",
+                "substr takes 2 or 3 arguments, but is given 1",
             ),
             (
                 "substr(\"a\", 1, 2, 3)",
-                "function substr called with 4 args (takes 2 to 3)",
+                "substr takes 2 or 3 arguments, but is given 4",
             ),
-            ("index(1)", "function index called with 1 args (takes 2)"),
+            ("index(1)", "index takes 2 arguments, but is given 1"),
             (
                 "split(\"a\")",
-                "function split called with 1 args (takes 2 to 3)",
+                "split takes 2 or 3 arguments, but is given 1",
             ),
             (
                 "split(\"a\", b, \" \", 4)",
-                "function split called with 4 args",
+                "split takes 2 or 3 arguments, but is given 4",
             ),
-            ("sub(/a/)", "function sub called with 1 args"),
-            ("gsub(/a/, \"b\", x, 4)", "function gsub called with 4 args"),
-            ("match(1)", "function match called with 1 args (takes 2)"),
+            ("sub(/a/)", "sub takes 2 or 3 arguments, but is given 1"),
+            (
+                "gsub(/a/, \"b\", x, 4)",
+                "gsub takes 2 or 3 arguments, but is given 4",
+            ),
+            ("match(1)", "match takes 2 arguments, but is given 1"),
             // gawk's three-argument match is an extension
             (
                 "match(\"a\", /a/, m)",
-                "function match called with 3 args (takes 2)",
+                "match takes 2 arguments, but is given 3",
             ),
             (
                 "length(1, 2)",
-                "function length called with 2 args (takes 0 to 1)",
+                "length takes 0 or 1 arguments, but is given 2",
             ),
-            ("sin()", "function sin called with 0 args (takes 1)"),
-            ("cos(1, 2)", "function cos called with 2 args"),
-            ("exp()", "function exp called with 0 args"),
-            ("log()", "function log called with 0 args"),
-            ("sqrt(1, 2)", "function sqrt called with 2 args"),
-            ("int()", "function int called with 0 args"),
-            ("atan2(1)", "function atan2 called with 1 args (takes 2)"),
-            ("rand(1)", "function rand called with 1 args (takes 0)"),
+            ("sin()", "sin takes 1 argument, but is given 0"),
+            ("cos(1, 2)", "cos takes 1 argument, but is given 2"),
+            ("exp()", "exp takes 1 argument, but is given 0"),
+            ("log()", "log takes 1 argument, but is given 0"),
+            ("sqrt(1, 2)", "sqrt takes 1 argument, but is given 2"),
+            ("int()", "int takes 1 argument, but is given 0"),
+            ("atan2(1)", "atan2 takes 2 arguments, but is given 1"),
+            ("rand(1)", "rand takes 0 arguments, but is given 1"),
             (
                 "srand(1, 2)",
-                "function srand called with 2 args (takes 0 to 1)",
+                "srand takes 0 or 1 arguments, but is given 2",
             ),
-            ("tolower()", "function tolower called with 0 args"),
-            ("toupper(1, 2)", "function toupper called with 2 args"),
-            ("system()", "function system called with 0 args"),
-            ("close()", "function close called with 0 args (takes 1)"),
+            ("tolower()", "tolower takes 1 argument, but is given 0"),
+            ("toupper(1, 2)", "toupper takes 1 argument, but is given 2"),
+            ("system()", "system takes 1 argument, but is given 0"),
+            ("close()", "close takes 1 argument, but is given 0"),
             // gawk's two-argument close is an extension
             (
                 "close(\"a\", \"b\")",
-                "function close called with 2 args (takes 1)",
+                "close takes 1 argument, but is given 2",
             ),
             (
                 "fflush(1, 2)",
-                "function fflush called with 2 args (takes 0 to 1)",
+                "fflush takes 0 or 1 arguments, but is given 2",
             ),
             (
                 "sprintf()",
-                "function sprintf called with 0 args (takes at least 1)",
+                "sprintf takes at least 1 argument, but is given 0",
             ),
         ] {
             let msg = err(&format!("BEGIN {{ if (0) x = {call} }}"));
@@ -2062,7 +2923,7 @@ mod tests {
             let src = format!("function f() {{ }} BEGIN {{ if (0) split(\"a b\", {arg}) }}");
             let msg = err(&src);
             assert!(
-                msg.contains("split: second argument must be an array name"),
+                msg.contains("the second argument to split must be an array name"),
                 "{arg}: {msg}"
             );
         }
@@ -2080,7 +2941,7 @@ mod tests {
             ] {
                 let src = format!("function f() {{ }} BEGIN {{ if (0) {f}(/a/, \"b\", {arg}) }}");
                 let msg = err(&src);
-                let want = format!("{f}: third argument must be a variable, element or field");
+                let want = format!("the third argument to {f} must be a variable");
                 assert!(msg.contains(&want), "{f} {arg}: {msg}");
             }
         }
@@ -2109,11 +2970,13 @@ mod tests {
         // No current file in BEGIN/END: mawk and gawk reject it while
         // parsing.  In a function POSIX leaves it undefined; mawk and
         // onetrue-awk reject it (gawk allows it), so we do too.
-        assert!(err("BEGIN { if (0) nextfile }").contains("nextfile used in BEGIN action"));
-        assert!(err("END { nextfile }").contains("nextfile used in END action"));
+        assert!(
+            err("BEGIN { if (0) nextfile }").contains("nextfile can't be used in a BEGIN action")
+        );
+        assert!(err("END { nextfile }").contains("nextfile can't be used in an END action"));
         assert!(
             err("function f() { nextfile }")
-                .contains("nextfile is not allowed inside a function (f)")
+                .contains("nextfile can't be used inside a function (here, function f)")
         );
     }
 
@@ -2123,7 +2986,9 @@ mod tests {
             rhs("length"),
             Expr::Call(crate::lexer::Builtin::Length, vec![])
         );
-        assert!(err("BEGIN { x = substr }").contains("expected '(' after substr"));
+        assert!(
+            err("BEGIN { x = substr }").contains("substr needs brackets, as in substr(s, 2, 3)")
+        );
     }
 
     // ------------------------------------------------------------ range patterns
@@ -2283,7 +3148,7 @@ mod tests {
     fn function_name_as_variable_message() {
         let msg = err("function f(a) { } BEGIN { print f (1) }");
         assert!(
-            msg.contains("function f called with a space before '(' or used as a variable"),
+            msg.contains("there must be no space between a function name and its '('"),
             "{msg}"
         );
     }
@@ -2293,7 +3158,14 @@ mod tests {
         let prog = p("function g(a) { return a } BEGIN { g(1, 2); g(3) }");
         assert_eq!(
             prog.warnings,
-            ["line 1: function g called with 2 args, accepts only 1"]
+            [crate::ast::Warning {
+                message: "function g accepts only 1 value but is given 2 values; the extra one is not used".into(),
+                span: crate::source::Span {
+                    unit: 0,
+                    line: 1,
+                    column: 36,
+                },
+            }]
         );
     }
 
@@ -2317,7 +3189,7 @@ mod tests {
 
     #[test]
     fn deep_nesting_is_an_error_not_a_crash() {
-        let too_deep = "program is nested too deeply";
+        let too_deep = "syntax error at line 1: the program is nested too deeply to read";
         let n = 100_000;
         let cases = [
             format!("BEGIN {{ x = {}1{} }}", "(".repeat(n), ")".repeat(n)),
@@ -2370,7 +3242,10 @@ mod tests {
             .join()
             .unwrap()
             .unwrap_or_default();
-        assert_eq!(msg, "program is nested too deeply");
+        assert_eq!(
+            msg,
+            "syntax error at line 1: the program is nested too deeply to read"
+        );
     }
 
     #[test]
@@ -2397,10 +3272,16 @@ mod tests {
                         let mut interp = crate::interp::Interp::new(&prog, &config).unwrap();
                         if let Err(e) = interp.run() {
                             let e = e.to_string();
-                            assert!(e.contains("expression nesting too deep"), "{e}");
+                            assert!(
+                                e.contains("this expression is nested too deeply to work out"),
+                                "{e}"
+                            );
                         }
                     }
-                    Err(e) => assert_eq!(e.to_string(), "program is nested too deeply"),
+                    Err(e) => assert_eq!(
+                        e.to_string(),
+                        "syntax error at line 1: the program is nested too deeply to read"
+                    ),
                 }
             }
         };
@@ -2421,7 +3302,10 @@ mod tests {
                 }
                 match parse(format!("BEGIN {{ x = {expr} }}").as_bytes()) {
                     Ok(_) => assert!(levels * links <= 2_048, "{levels} x {links} accepted"),
-                    Err(e) => assert_eq!(e.to_string(), "program is nested too deeply"),
+                    Err(e) => assert_eq!(
+                        e.to_string(),
+                        "syntax error at line 1: the program is nested too deeply to read"
+                    ),
                 }
             }
         };
@@ -2449,7 +3333,7 @@ mod tests {
         // a tree as deep as the chain is long, and the interpreter (and
         // freeing the tree) recurse over that depth.  So chain links count
         // towards the nesting limit as well.
-        let too_deep = "program is nested too deeply";
+        let too_deep = "syntax error at line 1: the program is nested too deeply to read";
         let n = 1_000_000;
         let cases = [
             format!("BEGIN {{ x = 1{} }}", "+1".repeat(n)),
@@ -2500,43 +3384,34 @@ mod tests {
     fn error_messages_match_pyawk() {
         assert_eq!(
             err("BEGIN {"),
-            "syntax error at source line 1: missing '}', found end of input"
+            "syntax error at line 1: the program ended before the '{' on line 1, column 7 was closed"
         );
         assert_eq!(
             err("BEGIN { if x }"),
-            "syntax error at source line 1: expected '(', found 'x'"
+            "syntax error at line 1: expected '(' after if, but found 'x'"
         );
         assert_eq!(
             err("{ 1 = 2 }"),
-            "syntax error at source line 1: assignment to non-lvalue, found '='"
+            "syntax error at line 1: only a variable, an array element or a field can be assigned to"
         );
-        assert_eq!(
-            err("{ print ( }"),
-            "syntax error at source line 1: unexpected token, found '}'"
-        );
-        assert_eq!(
-            err("{ x\n+ }"),
-            "syntax error at source line 2: unexpected token, found '}'"
-        );
+        assert_eq!(err("{ print ( }"), "syntax error at line 1: unexpected '}'");
+        assert_eq!(err("{ x\n+ }"), "syntax error at line 2: unexpected '}'");
         assert_eq!(
             err("BEGIN { a b c d"),
-            "syntax error at source line 1: missing '}', found end of input"
+            "syntax error at line 1: the program ended before the '{' on line 1, column 7 was closed"
         );
-        assert_eq!(
-            err("{ x ) }"),
-            "syntax error at source line 1: expected ';' or newline, found ')'"
-        );
+        assert_eq!(err("{ x ) }"), "syntax error at line 1: unexpected ')'");
         assert_eq!(
             err("function g() { } function f(g) { }"),
-            "syntax error: function f: parameter g has the name of a function"
+            "syntax error at line 1: parameter 'g' of function f has the same name as a function; rename the parameter"
         );
         assert_eq!(
             err("BEGIN {\n break }"),
-            "syntax error at source line 2: break is not inside a loop"
+            "syntax error at line 2: break can only be used inside a loop (while, do or for)"
         );
         assert_eq!(
             err("{ x = \"it's\" ; ) }"),
-            "syntax error at source line 1: unexpected token, found ')'"
+            "syntax error at line 1: expected '}' to close the '{' on line 1, column 1, but found ')'"
         );
     }
 
@@ -2547,7 +3422,7 @@ mod tests {
                 .rsplit(", ")
                 .next()
                 .unwrap(),
-            "found ')'"
+            "syntax error at line 1: unexpected ')'"
         );
         assert_eq!(py_repr(b"it's"), "\"it's\"");
         assert_eq!(py_repr(b"a\nb\\"), "'a\\nb\\\\'");

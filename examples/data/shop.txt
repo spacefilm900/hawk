@@ -1,0 +1,5 @@
+Notebook:3:2.50
+Pencil:10:0.45
+Sketchbook:2:6.80
+Eraser:4:0.75
+Paintbrush:1:3.20

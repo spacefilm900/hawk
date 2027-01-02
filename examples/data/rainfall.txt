@@ -1,0 +1,6 @@
+Day Rainfall
+Monday 3.5
+Tuesday 0
+Wednesday 12.0
+Thursday 6.5
+Friday 2.0

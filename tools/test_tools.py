@@ -6,7 +6,9 @@ Run with `python3 tools/test_tools.py`.
 
 import os
 import shutil
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +195,81 @@ class SlowdownCompare(unittest.TestCase):
         self.assertNotIn(">= 1.300", verdict.detail)
 
 
+class AstCheckDeliberate(unittest.TestCase):
+    """DELIBERATE covers a warning-text difference as well as accept/reject."""
+
+    def setUp(self):
+        import ast_check  # noqa: E402  (tools/ is already on sys.path)
+
+        self.ast_check = ast_check
+
+    def test_extra_args_is_listed_with_the_reason(self):
+        listed = self.ast_check.DELIBERATE
+        self.assertIn("golden/functions/extra_args.awk", listed)
+        reason = listed["golden/functions/extra_args.awk"]
+        self.assertTrue(reason)
+        self.assertIn("warning", reason.lower())
+
+    def test_same_tree_with_different_warning_text_is_deliberate(self):
+        hawkr = (
+            'Program([], [], [], [], '
+            '["function g accepts only 1 value but is given 2 values; '
+            'the extra one is not used"])'
+        )
+        pyawk = (
+            'Program([], [], [], [], '
+            '["line 2: function g called with 2 args, accepts only 1"])'
+        )
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk", hawkr, pyawk
+        )
+        self.assertEqual(kind, "deliberate")
+
+    def test_unlisted_warning_text_difference_is_a_mismatch(self):
+        hawkr = 'Program([], [], [], [], ["hawkr warning"])'
+        pyawk = 'Program([], [], [], [], ["pyawk warning"])'
+        kind = self.ast_check.classify("golden/functions/other.awk", hawkr, pyawk)
+        self.assertEqual(kind, "mismatch")
+
+    def test_listed_program_with_a_different_tree_is_still_a_mismatch(self):
+        hawkr = 'Program([Block([])], [], [], [], ["hawkr warning"])'
+        pyawk = 'Program([], [], [], [], ["pyawk warning"])'
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk", hawkr, pyawk
+        )
+        self.assertEqual(kind, "mismatch")
+
+    def test_listed_program_with_a_missing_or_extra_warning_is_a_mismatch(self):
+        # The exemption is for different warning text, not for a warning
+        # that one parser emits and the other does not.
+        none = "Program([], [], [], [], [])"
+        one = 'Program([], [], [], [], ["warning"])'
+        two = 'Program([], [], [], [], ["warning", "another"])'
+        name = "golden/functions/extra_args.awk"
+        self.assertEqual(self.ast_check.classify(name, none, one), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, none), "mismatch")
+        self.assertEqual(self.ast_check.classify(name, one, two), "mismatch")
+
+    def test_warning_text_exemption_does_not_cover_accept_reject(self):
+        # extra_args.awk is exempt only when both parsers accept the same
+        # tree and the same positive number of warnings, with different text.
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk",
+            "Program([], [], [], [], [])",
+            "ERROR: rejected",
+        )
+        self.assertEqual(kind, "mismatch")
+
+    def test_hawkr_accepts_pyawk_rejects_still_counts_when_listed(self):
+        # Keep the original DELIBERATE meaning: hawkr accepts, pyawk rejects.
+        self.ast_check.DELIBERATE["golden/example.awk"] = "hawkr accepts this"
+        self.addCleanup(self.ast_check.DELIBERATE.pop, "golden/example.awk", None)
+        kind = self.ast_check.classify(
+            "golden/example.awk", "Program([], [], [], [], [])", "ERROR: rejected"
+        )
+        self.assertEqual(kind, "deliberate")
+
+
 class VmFuzzCoverage(unittest.TestCase):
     """The engine cross-check must exercise the areas the audit listed."""
 
@@ -238,6 +315,173 @@ class VmFuzzCoverage(unittest.TestCase):
                 self.assertTrue("filea" in argv or "fileb" in argv)
         self.assertTrue(saw_assign, "seed 1 never produced argv-assign")
         self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
+
+
+class TestingDocLimits(unittest.TestCase):
+    """docs/TESTING.md must match the limits the tools actually apply."""
+
+    def test_memory_limit_sentence_says_when_the_limit_applies(self):
+        repo = Path(__file__).resolve().parent.parent
+        differential = (repo / "tools" / "differential.py").read_text(encoding="utf-8")
+        self.assertIn("ulimit -v", differential)
+        self.assertIn("2>/dev/null", differential)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "Each awk is limited to 1 GiB of memory where the system supports it, "
+            "because mawk can use far more than that on one regex test and stall the check. "
+            "macOS doesn't support this limit, so there the awks run without it.",
+            docs,
+        )
+
+    def test_slowdown_sentence_includes_the_noise_guard(self):
+        repo = Path(__file__).resolve().parent.parent
+        import slowdown
+
+        verdict = slowdown.judge_workload("x", [0.100] * 5, [0.125] * 5)
+        self.assertEqual(verdict.kind, "ok")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+        self.assertLess(verdict.head_median - verdict.base_median, 0.03)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "A workload counts as slower when the new build takes at least 20% longer "
+            "and at least 0.03 seconds longer.",
+            docs,
+        )
+
+
+class ReleaseArchive(unittest.TestCase):
+    """The release packaging step must put examples/ in every archive."""
+
+    def test_package_script_includes_examples_folder(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        self.assertTrue(script.is_file(), "tools/package.sh is missing")
+
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        subprocess.run(
+            ["bash", str(script), str(binary), name, str(work / "dist")],
+            check=True,
+            cwd=repo,
+        )
+        archive = work / "dist" / f"{name}.tar.gz"
+        self.assertTrue(archive.is_file(), f"missing archive {archive}")
+
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+
+        expected = {
+            f"{name}/hawkr",
+            f"{name}/hawkr.1",
+            f"{name}/README.md",
+            f"{name}/LICENSE",
+            f"{name}/MINRX-LICENSE",
+            f"{name}/CHANGELOG.md",
+            f"{name}/examples/README.md",
+            f"{name}/examples/count.awk",
+            f"{name}/examples/data/garden.txt",
+            f"{name}/examples/expected/count.out",
+        }
+        missing = sorted(expected - names)
+        self.assertEqual(missing, [], f"archive is missing {missing}")
+
+        # Every file under examples/ in the repository must be in the archive.
+        for path in sorted((repo / "examples").rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(repo).as_posix()
+                self.assertIn(f"{name}/{rel}", names, f"archive is missing {rel}")
+
+    def test_package_script_replaces_examples_on_rerun(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-rerun-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        dist = work / "dist"
+        cmd = ["bash", str(script), str(binary), name, str(dist)]
+        subprocess.run(cmd, check=True, cwd=repo)
+
+        stale = dist / name / "examples" / "stale.txt"
+        stale.write_text("leftover from an earlier package\n", encoding="utf-8")
+        subprocess.run(cmd, check=True, cwd=repo)
+
+        archive = dist / f"{name}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+
+        self.assertNotIn(f"{name}/examples/examples", names)
+        self.assertNotIn(f"{name}/examples/examples/README.md", names)
+        self.assertNotIn(f"{name}/examples/stale.txt", names)
+        self.assertIn(f"{name}/examples/README.md", names)
+        self.assertIn(f"{name}/examples/count.awk", names)
+
+    def test_packaged_changelog_history_links_are_not_relative(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-links-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        subprocess.run(
+            ["bash", str(script), str(binary), name, str(work / "dist")],
+            check=True,
+            cwd=repo,
+        )
+        archive = work / "dist" / f"{name}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            changelog = tar.extractfile(f"{name}/CHANGELOG.md").read().decode("utf-8")
+            names = set(tar.getnames())
+
+        self.assertNotIn(f"{name}/docs/HISTORY.md", names)
+        self.assertNotIn("](docs/HISTORY.md)", changelog)
+        self.assertEqual(
+            changelog.count(
+                "](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md)"
+            ),
+            3,
+        )
+        self.assertNotIn(f"{name}/PLAN.md", names)
+        self.assertNotIn("](PLAN.md)", changelog)
+        self.assertIn(
+            "](https://github.com/spacefilm900/hawkr/blob/main/PLAN.md)",
+            changelog,
+        )
+
+    def test_package_script_rejects_an_empty_name(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-empty-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        dist = work / "dist"
+        dist.mkdir()
+        marker = dist / "keep-me.tar.gz"
+        marker.write_bytes(b"existing-archive")
+
+        result = subprocess.run(
+            ["bash", str(script), str(binary), "", str(dist)],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(marker.is_file(), "empty NAME deleted the distribution directory")
+        self.assertEqual(marker.read_bytes(), b"existing-archive")
 
 
 if __name__ == "__main__":
