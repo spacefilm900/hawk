@@ -635,6 +635,7 @@ impl Vm {
                     self.stack.push(compare_const(interp, *cmp, &left, *n));
                 }
                 Op::AddGlobals { dst, src } => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let a = self.global_num(interp, *dst)?;
                     let b = self.global_num(interp, *src)?;
                     self.store_global_num(interp, *dst, a + b)?;
@@ -649,6 +650,7 @@ impl Vm {
                     self.store_local(interp, *i, Value::Num(n))?;
                 }
                 Op::AddGlobalField { dst, field } => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let a = self.global_num(interp, *dst)?;
                     let b = interp.vm_field_num(*field as usize)?;
                     self.store_global_num(interp, *dst, a + b)?;

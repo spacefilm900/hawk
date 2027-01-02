@@ -2827,6 +2827,9 @@ impl<'p> Interp<'p> {
         source: Option<&'p Expr>,
     ) -> R<Value> {
         let rs = self.var_str("RS");
+        // Keep the getline operator span: evaluating the source, or opening
+        // the next input and applying a `var=value` operand, can replace it.
+        let warn_span = self.csv_warn_span;
         let mut place = None;
         let rec = match kind {
             GetlineKind::Simple => {
@@ -2904,6 +2907,7 @@ impl<'p> Interp<'p> {
                 }
             }
         };
+        self.csv_warn_span = warn_span;
         match place {
             None => self.set_record(&rec),
             Some(p) => self.set_place(&p, Value::strnum(&rec))?,
@@ -3124,6 +3128,9 @@ impl<'p> Interp<'p> {
                         // numeric string stays a numeric string.
                         let n = match substitute_if_changed(&re, &repl, &text, global) {
                             Some((out, n)) => {
+                                // Argument evaluation may have replaced the
+                                // call span, as in `sub(/ /, (x=":"), FS)`.
+                                self.csv_warn_span = self.call_span;
                                 self.set_place(&place, Value::Str(Rc::from(out)))?;
                                 n
                             }
@@ -3935,6 +3942,7 @@ impl<'p> Interp<'p> {
     ) -> R<f64> {
         // File and command forms pass the `RS` captured before their
         // source and target.  Simple `getline` still reads the current `RS`.
+        let warn_span = self.csv_warn_span;
         let rs: Rc<[u8]> = match rs {
             Some(rs) => Rc::from(rs),
             None => self.var_str("RS"),
@@ -4000,6 +4008,7 @@ impl<'p> Interp<'p> {
                 }
             }
         };
+        self.csv_warn_span = warn_span;
         match target {
             None => self.set_record(&rec),
             Some(place) => self.set_vm_place(place, Value::strnum(&rec))?,
