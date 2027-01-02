@@ -189,6 +189,7 @@ workflow artifacts, and publishes nothing.
 | `tests/messages.rs` | the full printed text of the main error messages |
 | `tests/diagnostic.rs` | the file, line and column each error records |
 | `tests/cli_options.rs` | `--unbuffered` and `--dump-bytecode` |
+| `tests/csv.rs` | `--csv` and `--csv-sep`, on both engines |
 | `tests/shortest.rs` | POSIX shortest matching |
 | `tests/vm_engine.rs` | the bytecode engine matches the tree walker |
 | `tests/examples.rs` | runs each documented example on both engines and checks the saved output |

@@ -14,7 +14,7 @@ Work is done in phases. Each phase goes through reviewed pull requests, and noth
 
 These are off by default, so POSIX programs behave exactly as they do now.
 
-- **`--csv`** for reading CSV files, matching gawk and onetrue awk: fields are split at commas, quoted fields can contain commas, and the program can't change the field separator. A separate option will allow other separators, such as a semicolon or a tab. The design is approved. The option names and wording aren't yet.
+- **`--csv`** and **`--csv-sep`** read CSV input, the way gawk and onetrue awk do. Done on the enhancements branch, for the next release.
 - **`--gawk`,** adding some of gawk's own features: first the date and time functions, then `gensub()`, `BEGINFILE` and `ENDFILE`.
 - **Basic JSON support.** It's confirmed, but the design isn't settled yet.
 
