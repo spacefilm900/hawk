@@ -844,6 +844,16 @@ fn missing_span_omits_the_column_and_the_caret() {
 }
 
 #[test]
+fn builtin_without_parentheses_points_at_the_builtin() {
+    check(
+        &["BEGIN { x = substr }"],
+        "",
+        "hawkr: syntax error at line 1, column 13: substr needs brackets, as in substr(s, 2, 3)\n    BEGIN { x = substr }\n                ^\n",
+        2,
+    );
+}
+
+#[test]
 fn getline_source_print_keeps_its_location_for_a_deferred_write_error() {
     if !std::path::Path::new("/dev/full").exists() {
         return;
