@@ -161,6 +161,7 @@ can't be a double quote, a line break or a carriage return.
 .B \-\-csv\-sep ,
 is the same as
 .BR \-\-csv .
+c must be a single byte, so any plain ASCII character works, but a character such as \['e], which takes two bytes in UTF-8, doesn't.
 .TP
 .B \-\-
 End of options.

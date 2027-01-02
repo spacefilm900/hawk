@@ -1478,7 +1478,7 @@ fn k11_empty_csv_sep_is_an_error() {
 fn k12_multichar_csv_sep_is_an_error() {
     csv_sep_error(
         &["--csv-sep", ";;", "{ print NF }"],
-        "hawkr: --csv-sep takes a single character, such as ';', or '\\t' for a tab\n",
+        "hawkr: --csv-sep takes one single-byte character, such as ';', or '\\t' for a tab\n",
     );
 }
 
@@ -1539,6 +1539,14 @@ fn csv_sep_literal_tab_is_accepted() {
         &["--csv-sep", "\t", "{ print NF }"],
         b"a\t\"b\tc\"\td\n",
         "3\n",
+    );
+}
+
+#[test]
+fn csv_sep_utf8_e_acute_is_an_error() {
+    csv_sep_error(
+        &["--csv-sep", "é", "{ print NF }"],
+        "hawkr: --csv-sep takes one single-byte character, such as ';', or '\\t' for a tab\n",
     );
 }
 

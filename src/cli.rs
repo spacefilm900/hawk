@@ -52,6 +52,7 @@ Options:
                   have no effect
   --csv-sep c     like --csv, but split fields at the character c, for
                   example --csv-sep ';', or --csv-sep '\\t' for a tab
+                  (c must be one byte, such as a plain ASCII character)
   --              end of options; the next argument is the program or an
                   input file
   --unbuffered    send output on as soon as it is written, rather than
@@ -299,7 +300,7 @@ fn parse_csv_sep(raw: &[u8]) -> Result<u8, Option<String>> {
     }
     if raw.len() != 1 {
         return Err(Some(
-            "--csv-sep takes a single character, such as ';', or '\\t' for a tab".into(),
+            "--csv-sep takes one single-byte character, such as ';', or '\\t' for a tab".into(),
         ));
     }
     match raw[0] {
