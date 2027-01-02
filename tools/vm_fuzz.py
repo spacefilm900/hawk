@@ -13,7 +13,7 @@ every operand position, including assignment targets, redirect destinations
 and getline sources.  Functions call each other, pass scalars and arrays,
 and print inside the body so a mismatch is visible even when END is skipped.
 
-The command line sometimes carries `-v` and `-F`.  Some runs pass file
+The command line sometimes carries `-v`, `-F` and `--csv`.  Some runs pass file
 operands, rewrite ARGV or ARGC in BEGIN, or put an assignment such as
 `FS=:` between two files.  RS may be a regular expression or empty
 (paragraph mode), and a record may be very long.  Recursion goes deeper
@@ -1037,6 +1037,13 @@ class Gen:
             fs = self.pick([":", ",", "|", " "])
             args += ["-F", fs]
             prog += '\n{ print "cliF", $1, $2, NF }\n'
+        if self.maybe(0.12):
+            # CSV mode is shared by both engines.  A quoted comma and a
+            # quoted newline make the record reader and the splitter run.
+            self.mark("cli-csv")
+            args += ["--csv"]
+            stdin = b'a,"b,c",d\n"e\nf",g\n'
+            prog += '\n{ print "csv", NR, NF, $2 }\n'
 
         operands: list[str] = []
         mode = self.rng.randrange(10)
