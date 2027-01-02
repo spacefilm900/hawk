@@ -44,7 +44,7 @@ read.
   have been revised for readers new to hawkr. `hawkr --help` now has a section
   on errors and warnings. Technical notes moved out of earlier changelog
   entries are kept in [docs/HISTORY.md](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md).
-- [PLAN.md](PLAN.md) adds a future phase in which a model from OpenAI reviews
+- [PLAN.md](https://github.com/spacefilm900/hawkr/blob/main/PLAN.md) adds a future phase in which a model from OpenAI reviews
   hawkr and writes tests designed to find mistakes.
 
 ### Fixed
