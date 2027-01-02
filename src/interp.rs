@@ -2219,7 +2219,10 @@ impl<'p> Interp<'p> {
                     }
                     match self.local_index(var) {
                         Some(slot) => self.set_local(slot, var, Value::Str(key))?,
-                        None => self.set_global(var, Value::Str(key))?,
+                        None => {
+                            self.csv_warn_span = self.prog.stmt_span(s);
+                            self.set_global(var, Value::Str(key))?
+                        }
                     }
                     if let Some(f) = self.loop_body(body)? {
                         return Ok(f);
@@ -2631,7 +2634,8 @@ impl<'p> Interp<'p> {
             Expr::Assign(op, target, value) => {
                 // Remember where this assignment is, in case it sets FS or
                 // RS in CSV mode and needs a warning with a caret.
-                self.csv_warn_span = self.prog.expr_span(e);
+                let span = self.prog.expr_span(e);
+                self.csv_warn_span = span;
                 let place = self.place(target)?;
                 // The target is resolved first, then the right-hand side,
                 // then (for `+=` and friends) the current value.  A
@@ -2645,6 +2649,10 @@ impl<'p> Interp<'p> {
                         Value::Num(arith(bin, old, rhs)?)
                     }
                 };
+                // A nested assignment on the right, such as `x = ":"` in
+                // `FS = (x = ":")`, replaces `csv_warn_span`.  Put this
+                // assignment's span back before the store.
+                self.csv_warn_span = span;
                 self.set_place(&place, v.clone())?;
                 v
             }
@@ -2696,6 +2704,7 @@ impl<'p> Interp<'p> {
                     let place = self.place(target)?;
                     let old = self.get_place(&place)?.to_num();
                     let new = if *incr { old + 1.0 } else { old - 1.0 };
+                    self.csv_warn_span = self.prog.expr_span(e);
                     self.set_place(&place, Value::Num(new))?;
                     Value::Num(if *prefix { new } else { old })
                 }
@@ -2716,6 +2725,8 @@ impl<'p> Interp<'p> {
                 let saved_op = self.op_span;
                 let getline_op = self.prog.getline_op_span(e);
                 self.op_span = getline_op;
+                // `getline FS` writes FS, so a CSV warning should point here.
+                self.csv_warn_span = getline_op.or(self.prog.expr_span(e));
                 let result = self.getline(*kind, target.as_deref(), source.as_deref());
                 // Evaluating the source or the target can run another print
                 // and replace these spans.  A getline I/O error still belongs
@@ -3076,6 +3087,9 @@ impl<'p> Interp<'p> {
             }
             Sub | Gsub => {
                 Self::arity(b, args, 2, 3)?;
+                // `sub(..., FS)` writes FS.  `Expr::Call` already recorded
+                // this call's span, so a CSV warning can point at `sub`.
+                self.csv_warn_span = self.call_span;
                 let re = self.regex_operand(&args[0])?;
                 let repl = self.str_arg(&args[1])?;
                 let global = b == Gsub;

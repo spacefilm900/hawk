@@ -640,6 +640,7 @@ impl Vm {
                     self.store_global_num(interp, *dst, a + b)?;
                 }
                 Op::IncGlobal(i) => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let n = self.global_num(interp, *i)? + 1.0;
                     self.store_global_num(interp, *i, n)?;
                 }
@@ -747,7 +748,10 @@ impl Vm {
                         arr,
                     });
                     match next_key(self.fors.last_mut().unwrap()) {
-                        Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
+                        Some(key) => {
+                            interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
+                            self.store_var(interp, *var, *var_local, Value::Str(key))?
+                        }
                         None => {
                             self.fors.pop();
                             *pc = *end as usize;
@@ -759,7 +763,10 @@ impl Vm {
                     var_local,
                     end,
                 } => match next_key(self.fors.last_mut().expect("for in")) {
-                    Some(key) => self.store_var(interp, *var, *var_local, Value::Str(key))?,
+                    Some(key) => {
+                        interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
+                        self.store_var(interp, *var, *var_local, Value::Str(key))?
+                    }
                     None => {
                         self.fors.pop();
                         *pc = *end as usize;
@@ -776,6 +783,7 @@ impl Vm {
                         .push(Value::Num(interp.vm_sub_record(&re, &repl)?));
                 }
                 Op::SubGlobal { regex, var } => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let repl = self.stack.pop().expect("sub replacement");
                     let re = self.regex(interp, compiled, *regex)?;
                     let repl = interp.vm_to_str(&repl);
@@ -1056,6 +1064,7 @@ impl Vm {
                 }
                 Op::Getline { kind, target } => {
                     interp.op_span = self.op_span(compiled, spans, *func_ix, *pc);
+                    interp.csv_warn_span = interp.op_span;
                     // The source is evaluated first, then the target, so the
                     // target's index or key is on top of the source.
                     let place = self.getline_place(interp, target)?;
