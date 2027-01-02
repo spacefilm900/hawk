@@ -1815,6 +1815,16 @@ impl<'p> Interp<'p> {
     }
 
     fn append_key_piece(&mut self, e: &'p Expr) -> R<()> {
+        let result = self.append_key_piece_inner(e);
+        // The field fast path does not go through eval(), so a bad field
+        // number would otherwise keep the enclosing operator's span.
+        if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+            self.error_span = self.prog.expr_span(e);
+        }
+        result
+    }
+
+    fn append_key_piece_inner(&mut self, e: &'p Expr) -> R<()> {
         if let Expr::Field(index) = e {
             let i = match index.as_ref() {
                 Expr::Num(n) => self.field_index(*n)?,
@@ -2194,11 +2204,22 @@ impl<'p> Interp<'p> {
         match redirect {
             None => self.io.write_stdout(data)?,
             Some((kind, dest)) => {
+                let saved_io = self.io_span;
+                let saved_op = self.op_span;
                 let v = self.eval(dest)?;
+                // A function used as the destination can print and replace
+                // these spans.  Put the outer print's spans back before the
+                // write.  A failing destination keeps the span it recorded.
+                let nested_io = self.io_span;
+                self.io_span = saved_io;
+                self.op_span = saved_op;
                 let name = self.to_str(&v);
                 self.io
                     .write_to(*kind, &name, data)
                     .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?;
+                // The outer write succeeded.  A print inside the destination
+                // may still fail when its file is closed.
+                self.io_span = nested_io;
             }
         }
         Ok(())
@@ -2567,12 +2588,20 @@ impl<'p> Interp<'p> {
                 target,
                 source,
             } => {
-                let saved = self.op_span;
-                self.op_span = self.prog.getline_op_span(e);
-                let result = self
-                    .getline(*kind, target.as_deref(), source.as_deref())
-                    .map_err(|e| self.locate_redirect_error(e));
-                self.op_span = saved;
+                let saved_op = self.op_span;
+                let getline_op = self.prog.getline_op_span(e);
+                self.op_span = getline_op;
+                let result = self.getline(*kind, target.as_deref(), source.as_deref());
+                // Evaluating the source or the target can run another print
+                // and replace these spans.  A getline I/O error still belongs
+                // to this operator.  A failing operand keeps its own span.
+                if matches!(result, Err(Unwind::Err(_))) && self.error_span.is_none() {
+                    self.op_span = getline_op;
+                }
+                let result = result.map_err(|e| self.locate_redirect_error(e));
+                self.op_span = saved_op;
+                // Leave io_span as the source or target left it.  A print
+                // there may fail later, when its file is closed.
                 result?
             }
         })
@@ -3893,6 +3922,7 @@ impl<'p> Interp<'p> {
                     Ok(()) => {}
                     Err(Unwind::Next) => return Err(Unwind::Next),
                     Err(Unwind::NextFile) => {
+                        self.error_span = None;
                         self.skip_file();
                         return Ok(());
                     }

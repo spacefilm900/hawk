@@ -71,7 +71,7 @@ times a fixed set of workloads taken from `tools/speed.py` and
 `tools/bench.py` (arithmetic, function calls, and the usual file
 programs on generated input). Shakespeare is not required.
 
-Each round runs the old build and then the new one. The score is the middle value (the median) of the ratios between them, so a burst of load on the machine slows both builds and cancels out. The inputs are sized so each workload takes about 0.3 seconds or more on GitHub. A workload counts as slower when the new build takes 20% longer or more. Workloads under 0.05 seconds aren't judged, because timing noise would swamp them. If any workload looks slower, it's measured again, and the check fails only if the second measurement agrees.
+Each round runs the old build and then the new one. The score is the middle value (the median) of the ratios between them, so a burst of load on the machine slows both builds and cancels out. The inputs are sized so each workload takes about 0.3 seconds or more on GitHub. A workload counts as slower when the new build takes at least 20% longer and at least 0.03 seconds longer. Workloads under 0.05 seconds aren't judged, because timing noise would swamp them. If any workload looks slower, it's measured again, and the check fails only if the second measurement agrees.
 
 ```sh
 # Compare two binaries you already built:
@@ -117,7 +117,7 @@ skips it). One program is listed as a deliberate difference; see Latest results.
 
 `tools/differential.py` is the slow check, and it needs reference awks: mawk,
 onetrue-awk (`original-awk`), `gawk --posix` and BusyBox, skipping any that
-are missing. Each awk is limited to 1 GiB of memory, because mawk can use far more than that on one regex test and stall the check.
+are missing. Each awk is limited to 1 GiB of memory where the system supports it, because mawk can use far more than that on one regex test and stall the check. macOS doesn't support this limit, so there the awks run without it.
 
 * **Gate:** 18 stress programs on large generated inputs must match the
   majority of the references.

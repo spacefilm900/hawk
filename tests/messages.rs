@@ -284,7 +284,7 @@ fn syntax_messages() {
     check(
         &["BEGIN { print sqrt 4 }"],
         "",
-        "hawkr: syntax error at line 1, column 20: sqrt needs brackets, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                       ^\n",
+        "hawkr: syntax error at line 1, column 15: sqrt needs brackets, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                  ^\n",
         2,
     );
     check(
@@ -744,8 +744,9 @@ fn review_followups_keep_the_approved_locations() {
 #[test]
 fn read_error_keeps_invalid_filename_bytes() {
     use std::os::unix::ffi::OsStrExt;
-    let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"hawkr-read-\xff"));
-    let _ = fs::remove_dir(&dir);
+    let mut dir_name = format!("hawkr-read-{}-", std::process::id()).into_bytes();
+    dir_name.push(0xff);
+    let dir = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&dir_name));
     // macOS rejects a file name that is not valid UTF-8.
     if fs::create_dir(&dir).is_err() {
         return;
@@ -832,13 +833,98 @@ fn missing_span_omits_the_column_and_the_caret() {
     );
     let text = hawkr::diagnostic::render(
         hawkr::diagnostic::Shape::Syntax,
-        err.message(),
+        err.message().as_ref(),
         Some(&diag),
         None,
     );
     assert_eq!(
         String::from_utf8(text).unwrap(),
         "hawkr: syntax error at line 4: unexpected ')'\n"
+    );
+}
+
+#[test]
+fn builtin_without_parentheses_points_at_the_builtin() {
+    check(
+        &["BEGIN { x = substr }"],
+        "",
+        "hawkr: syntax error at line 1, column 13: substr needs brackets, as in substr(s, 2, 3)\n    BEGIN { x = substr }\n                ^\n",
+        2,
+    );
+}
+
+#[test]
+fn getline_source_print_keeps_its_location_for_a_deferred_write_error() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\nBEGIN { getline x < source() }";
+    let (err, rc) = hawkr(&[prog], "", true);
+    assert_eq!(rc, 2, "{err}");
+    assert_eq!(
+        err,
+        "hawkr: error at line 1, column 21: can't write to /dev/full: No space left on device\n    after reading all the input\n    function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\n                        ^\n"
+    );
+}
+
+#[test]
+fn getline_field_target_error_points_at_the_field() {
+    check(
+        &["BEGIN { getline $(-1) < \"/dev/null\" }"],
+        "",
+        "hawkr: error at line 1, column 17: there is no field -1; fields are numbered from 1, and $0 is the whole record\n    before reading any input\n    BEGIN { getline $(-1) < \"/dev/null\" }\n                    ^\n",
+        2,
+    );
+}
+
+#[test]
+fn print_empty_name_keeps_the_redirect_span_after_destination_evaluation() {
+    check(
+        &[
+            "function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }",
+        ],
+        "",
+        "hawkr: error at line 1, column 75: this output redirection has an empty file name\n    before reading any input\n    function destination() { print \"inner\"; return \"\" } BEGIN { print \"outer\" > destination() }\n                                                                              ^\nhint: check that the variable holding the file name has a value\n",
+        2,
+    );
+}
+
+#[test]
+fn getline_empty_name_keeps_the_getline_span_after_source_evaluation() {
+    check(
+        &["function source() { print \"inner\"; return \"\" } BEGIN { getline x < source() }"],
+        "",
+        "hawkr: error at line 1, column 66: this getline has an empty file name\n    before reading any input\n    function source() { print \"inner\"; return \"\" } BEGIN { getline x < source() }\n                                                                     ^\nhint: check that the variable holding the file name has a value\n",
+        2,
+    );
+}
+
+#[test]
+fn vm_nextfile_does_not_keep_its_span_for_a_later_error() {
+    let dir = std::env::temp_dir().join(format!("hawkr-nextfile-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let first = dir.join("first");
+    let second = dir.join("second");
+    fs::write(&first, "one\n").unwrap();
+    fs::write(&second, "two\n").unwrap();
+    let first = first.to_str().unwrap();
+    let second = second.to_str().unwrap();
+    let prog = "NR==1 { nextfile } { x = 1 / 0 }";
+    let want = format!(
+        "hawkr: error at line 1, column 28: division by zero\n    while reading record 1 of {second}\n    NR==1 {{ nextfile }} {{ x = 1 / 0 }}\n                               ^\n"
+    );
+    check(&[prog, first, second], "", &want, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn array_key_field_error_points_at_the_field() {
+    check(
+        &["BEGIN { a[$(-1)]++ }"],
+        "",
+        "hawkr: error at line 1, column 11: there is no field -1; fields are numbered from 1, and $0 is the whole record\n    before reading any input\n    BEGIN { a[$(-1)]++ }\n              ^\n",
+        2,
     );
 }
 

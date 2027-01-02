@@ -250,6 +250,16 @@ class AstCheckDeliberate(unittest.TestCase):
         self.assertEqual(self.ast_check.classify(name, one, none), "mismatch")
         self.assertEqual(self.ast_check.classify(name, one, two), "mismatch")
 
+    def test_warning_text_exemption_does_not_cover_accept_reject(self):
+        # extra_args.awk is exempt only when both parsers accept the same
+        # tree and the same positive number of warnings, with different text.
+        kind = self.ast_check.classify(
+            "golden/functions/extra_args.awk",
+            "Program([], [], [], [], [])",
+            "ERROR: rejected",
+        )
+        self.assertEqual(kind, "mismatch")
+
     def test_hawkr_accepts_pyawk_rejects_still_counts_when_listed(self):
         # Keep the original DELIBERATE meaning: hawkr accepts, pyawk rejects.
         self.ast_check.DELIBERATE["golden/example.awk"] = "hawkr accepts this"
@@ -305,6 +315,38 @@ class VmFuzzCoverage(unittest.TestCase):
                 self.assertTrue("filea" in argv or "fileb" in argv)
         self.assertTrue(saw_assign, "seed 1 never produced argv-assign")
         self.assertTrue(saw_rewrite, "seed 1 never produced argv-rewrite")
+
+
+class TestingDocLimits(unittest.TestCase):
+    """docs/TESTING.md must match the limits the tools actually apply."""
+
+    def test_memory_limit_sentence_says_when_the_limit_applies(self):
+        repo = Path(__file__).resolve().parent.parent
+        differential = (repo / "tools" / "differential.py").read_text(encoding="utf-8")
+        self.assertIn("ulimit -v", differential)
+        self.assertIn("2>/dev/null", differential)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "Each awk is limited to 1 GiB of memory where the system supports it, "
+            "because mawk can use far more than that on one regex test and stall the check. "
+            "macOS doesn't support this limit, so there the awks run without it.",
+            docs,
+        )
+
+    def test_slowdown_sentence_includes_the_noise_guard(self):
+        repo = Path(__file__).resolve().parent.parent
+        import slowdown
+
+        verdict = slowdown.judge_workload("x", [0.100] * 5, [0.125] * 5)
+        self.assertEqual(verdict.kind, "ok")
+        self.assertGreaterEqual(verdict.ratio, 1.20)
+        self.assertLess(verdict.head_median - verdict.base_median, 0.03)
+        docs = (repo / "docs" / "TESTING.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "A workload counts as slower when the new build takes at least 20% longer "
+            "and at least 0.03 seconds longer.",
+            docs,
+        )
 
 
 class ReleaseArchive(unittest.TestCase):
@@ -381,6 +423,35 @@ class ReleaseArchive(unittest.TestCase):
         self.assertNotIn(f"{name}/examples/stale.txt", names)
         self.assertIn(f"{name}/examples/README.md", names)
         self.assertIn(f"{name}/examples/count.awk", names)
+
+    def test_packaged_changelog_history_links_are_not_relative(self):
+        repo = Path(__file__).resolve().parent.parent
+        script = repo / "tools" / "package.sh"
+        work = Path(tempfile.mkdtemp(prefix="hawkr-package-links-"))
+        self.addCleanup(shutil.rmtree, work)
+        binary = work / "hawkr"
+        binary.write_bytes(b"fake-hawkr")
+        binary.chmod(0o755)
+
+        name = "hawkr-test-archive"
+        subprocess.run(
+            ["bash", str(script), str(binary), name, str(work / "dist")],
+            check=True,
+            cwd=repo,
+        )
+        archive = work / "dist" / f"{name}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            changelog = tar.extractfile(f"{name}/CHANGELOG.md").read().decode("utf-8")
+            names = set(tar.getnames())
+
+        self.assertNotIn(f"{name}/docs/HISTORY.md", names)
+        self.assertNotIn("](docs/HISTORY.md)", changelog)
+        self.assertEqual(
+            changelog.count(
+                "](https://github.com/spacefilm900/hawkr/blob/main/docs/HISTORY.md)"
+            ),
+            3,
+        )
 
     def test_package_script_rejects_an_empty_name(self):
         repo = Path(__file__).resolve().parent.parent

@@ -5,6 +5,7 @@
 //! (see DESIGN.md, "Errors").  `cli::main` prints the full diagnostic and
 //! exits with status 2.
 
+use std::borrow::Cow;
 use std::fmt;
 
 /// What went wrong.  `#[derive(...)]` asks the compiler to write the
@@ -47,11 +48,12 @@ impl Error {
     }
 
     /// The sentence stored on the error, without the `hawkr:` prefix.
-    pub fn message(&self) -> &str {
+    /// Bytes that are not valid UTF-8 are shown with the replacement character.
+    pub fn message(&self) -> Cow<'_, str> {
         match self {
-            Error::Syntax { msg, .. } | Error::Runtime(msg) => msg,
-            Error::RuntimeBytes(_) => "can't read input file",
-            Error::BrokenPipe => "broken pipe",
+            Error::Syntax { msg, .. } | Error::Runtime(msg) => Cow::Borrowed(msg),
+            Error::RuntimeBytes(msg) => String::from_utf8_lossy(msg),
+            Error::BrokenPipe => Cow::Borrowed("broken pipe"),
         }
     }
 
@@ -108,6 +110,23 @@ mod tests {
         assert_eq!(
             Error::Runtime("division by zero".into()).to_string(),
             "division by zero"
+        );
+    }
+
+    #[test]
+    fn runtime_bytes_message_returns_the_stored_text() {
+        let err = Error::RuntimeBytes(b"can't write to out: disk full".to_vec());
+        assert_eq!(err.message(), "can't write to out: disk full");
+        assert_eq!(err.message_bytes(), b"can't write to out: disk full");
+
+        let raw = Error::RuntimeBytes(b"can't read input file caf\xff: Is a directory".to_vec());
+        assert_eq!(
+            raw.message(),
+            "can't read input file caf\u{FFFD}: Is a directory"
+        );
+        assert_eq!(
+            raw.message_bytes(),
+            b"can't read input file caf\xff: Is a directory"
         );
     }
 

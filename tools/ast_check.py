@@ -7,9 +7,9 @@ pyawk v1.1's parser (through tools/ast_dump.py) and compare:
 * both reject the program: ``both-reject`` (the message is compared too,
   and a different message is listed but not counted as a failure);
 * a program listed in ``DELIBERATE`` (hawkr differs from pyawk v1.1 on
-  purpose, see DESIGN.md) is ``deliberate`` when either hawkr accepts it
-  and pyawk rejects it, or both parse the same tree and only the warning
-  text differs;
+  purpose, see DESIGN.md) is ``deliberate`` only for the exemption type
+  stored for that program: hawkr accepts it and pyawk rejects it, or both
+  parse the same tree and only the warning text differs;
 * anything else is a mismatch, printed and counted; exit status 1.
 
 pyawk v1.1 is taken from the pyawk repository's ``v1.1`` tag with
@@ -36,14 +36,20 @@ from corpus import CORPUS, DEFAULT_HAWKR, REPO
 PYAWK_TAG = "v1.1"
 
 # Programs where hawkr's parse differs from pyawk v1.1 on purpose.
-# Each entry maps the corpus path to the reason.  Two kinds are covered:
-# hawkr accepts and pyawk rejects, or both parse the same tree and only
-# the warning text differs (hawkr's approved wording).
+# Each entry maps the corpus path to the reason.  The exemption type is
+# stored separately: a warning-text entry still needs matching trees and
+# the same positive warning count.  An accept/reject entry is for a
+# program hawkr accepts and pyawk rejects.
+WARNING_TEXT = "warning-text"
+ACCEPT_REJECT = "accept-reject"
 DELIBERATE: dict[str, str] = {
     "golden/functions/extra_args.awk": (
         "hawkr reads it the same way as pyawk, but words its warning "
         "about the extra argument differently"
     ),
+}
+DELIBERATE_KIND: dict[str, str] = {
+    "golden/functions/extra_args.awk": WARNING_TEXT,
 }
 # (pyawk v1.0 rejected "cmd | getline x + 1" in gawk/getline.awk; v1.1
 # parses it the way hawkr does, so that entry is gone.)
@@ -144,9 +150,12 @@ def warning_count(dump: str) -> int | None:
 def classify(name: str, hawkr: str, pyawk: str) -> str:
     """Return same, both-reject, msg-diff, deliberate, pending, or mismatch."""
     listed = name in DELIBERATE
+    # A newly listed name with no separate type keeps the old accept/reject
+    # meaning, so existing callers that only add a DELIBERATE reason still work.
+    kind = DELIBERATE_KIND.get(name, ACCEPT_REJECT if listed else None)
     hawkr_ok = not hawkr.startswith("ERROR")
     pyawk_ok = not pyawk.startswith("ERROR")
-    if listed and hawkr_ok and not pyawk_ok:
+    if kind == ACCEPT_REJECT and hawkr_ok and not pyawk_ok:
         return "deliberate"
     if hawkr == pyawk:
         return "both-reject" if hawkr.startswith("ERROR") else "same"
@@ -155,7 +164,7 @@ def classify(name: str, hawkr: str, pyawk: str) -> str:
     hawkr_warnings = warning_count(hawkr)
     pyawk_warnings = warning_count(pyawk)
     if (
-        listed
+        kind == WARNING_TEXT
         and hawkr_ok
         and pyawk_ok
         and tree_without_warnings(hawkr) == tree_without_warnings(pyawk)
