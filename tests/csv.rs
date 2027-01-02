@@ -774,6 +774,27 @@ fn rs_warning_plus_equals_field_points_at_the_operator() {
 }
 
 #[test]
+fn fs_warning_simple_getline_after_operand_keeps_its_location() {
+    let work = Work::new("getline-operand");
+    work.write("data.csv", b"a,b\n");
+    let prog = "BEGIN { getline FS }";
+    let (_, e, rc) = both(
+        &["--csv", prog, "x=1", "data.csv"],
+        b"",
+        Some(work.path()),
+        "C",
+    );
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    assert!(
+        err.contains("at line 1, column"),
+        "warning lost its source location:\n{err}"
+    );
+    assert_eq!(warning_caret_column(&err), column_of(prog, "getline"));
+}
+
+#[test]
 fn fs_warning_for_in_points_at_for() {
     let prog = "BEGIN { x=1; a[1]=1; for (FS in a) print FS }";
     let (_, e, rc) = both_c(&["--csv", prog], b"");
