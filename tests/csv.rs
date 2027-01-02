@@ -75,12 +75,8 @@ fn hawkr_once(
         cmd.current_dir(dir);
     }
     let mut child = cmd.spawn().expect("hawkr runs");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input)
-        .expect("write stdin");
+    // A usage error can exit before reading stdin; ignore that broken pipe.
+    let _ = child.stdin.take().unwrap().write_all(input);
     let out = child.wait_with_output().expect("hawkr finishes");
     (out.stdout, out.stderr, out.status.code().unwrap_or(-1))
 }
@@ -298,7 +294,7 @@ fn b17_length_counts_unquoted_field_bytes() {
 #[test]
 fn b18_quoted_field_of_20000_characters() {
     let mut input = b"a,\"".to_vec();
-    input.extend(std::iter::repeat(b'x').take(20000));
+    input.extend(std::iter::repeat_n(b'x', 20000));
     input.extend_from_slice(b"\",c\n");
     stdout_ok(&["--csv", "{ print NF, length($2) }"], &input, "3 20000\n");
 }
@@ -367,7 +363,8 @@ fn c6_doubled_quote_in_an_unquoted_field() {
 
 #[test]
 fn c7_unclosed_quote_then_newline() {
-    csv_show(b"\"\n", "NR=1 NF=1 [\"] <\n>\n");
+    // `$0` is `"\n`, so the SHOW brackets close on the next line.
+    csv_show(b"\"\n", "NR=1 NF=1 [\"\n] <\n>\n");
 }
 
 #[test]
@@ -947,7 +944,7 @@ fn i1_getline_reads_csv_records() {
             "{ print \"first\", NR, \"[\" $0 \"]\"; r = getline; print r, NR, \"[\" $0 \"]\", NF }",
         ],
         b"a,\"b\nc\",d\ne,\"f,g\",h\ni,j\n",
-        "first 1 [a,\"b\nc\",d]\n1 2 [e,\"f,g\",h] 3\nfirst 3 [i,j]\n",
+        "first 1 [a,\"b\nc\",d]\n1 2 [e,\"f,g\",h] 3\nfirst 3 [i,j]\n0 3 [i,j] 2\n",
     );
 }
 
@@ -959,7 +956,7 @@ fn i2_getline_var_leaves_dollar0_alone() {
             "{ r = getline v; print r, NR, \"[\" v \"] [\" $0 \"]\" }",
         ],
         b"a,\"b\nc\",d\ne,\"f,g\",h\ni,j\n",
-        "1 2 [e,\"f,g\",h] [a,\"b\nc\",d]\n",
+        "1 2 [e,\"f,g\",h] [a,\"b\nc\",d]\n0 3 [e,\"f,g\",h] [i,j]\n",
     );
 }
 
