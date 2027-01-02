@@ -452,6 +452,12 @@ class ReleaseArchive(unittest.TestCase):
             ),
             3,
         )
+        self.assertNotIn(f"{name}/PLAN.md", names)
+        self.assertNotIn("](PLAN.md)", changelog)
+        self.assertIn(
+            "](https://github.com/spacefilm900/hawkr/blob/main/PLAN.md)",
+            changelog,
+        )
 
     def test_package_script_rejects_an_empty_name(self):
         repo = Path(__file__).resolve().parent.parent

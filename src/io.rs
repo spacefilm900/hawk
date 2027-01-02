@@ -90,6 +90,10 @@ pub struct Io {
     /// in `outputs` or `inputs`; this set lets `close()` tell "open"
     /// (returns 0) from "never opened" (returns -1), as pyawk does.
     specials_used: HashSet<Vec<u8>>,
+    /// Name of the output whose close failed first in `close_all`, if any.
+    /// The interpreter uses it to point a deferred write error at the print
+    /// that last wrote that output.
+    close_fail_name: Option<Vec<u8>>,
 }
 
 /// An empty file or command name is a fatal error, as in onetrue-awk, gawk
@@ -139,6 +143,7 @@ impl Io {
             outputs: HashMap::new(),
             inputs: HashMap::new(),
             specials_used: HashSet::new(),
+            close_fail_name: None,
         }
     }
 
@@ -425,24 +430,38 @@ impl Io {
     /// a failure.
     pub fn close_all(&mut self) -> Result<(), Error> {
         let mut first_error = None;
+        self.close_fail_name = None;
         // Collect the names first: closing changes the maps being walked.
         let mut names: Vec<Vec<u8>> = self.outputs.keys().cloned().collect();
         names.extend(self.inputs.keys().cloned());
         for name in names {
             if let Err(e) = self.close(&name) {
-                // `get_or_insert` keeps the first error and ignores later ones.
-                first_error.get_or_insert(e);
+                // Keep the first error, and the output it belongs to.
+                if first_error.is_none() {
+                    self.close_fail_name = Some(name);
+                    first_error = Some(e);
+                }
             }
         }
         // Our last output could not be written (a full disk, say):
         // onetrue-awk, gawk and pyawk report it and exit with status 2.
-        self.stdout.flush().map_err(|e| match e.kind() {
-            io::ErrorKind::BrokenPipe => Error::BrokenPipe,
-            _ => Error::Runtime(format!("can't write to standard output: {}", strerror(&e))),
-        })?;
+        // That error replaces any earlier file-close failure, so the saved
+        // file name must not be used for the stdout message.
+        if let Err(e) = self.stdout.flush() {
+            self.close_fail_name = None;
+            return Err(match e.kind() {
+                io::ErrorKind::BrokenPipe => Error::BrokenPipe,
+                _ => Error::Runtime(format!("can't write to standard output: {}", strerror(&e))),
+            });
+        }
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// The output whose close failed first in the last `close_all`, if one did.
+    pub fn close_fail_name(&self) -> Option<&[u8]> {
+        self.close_fail_name.as_deref()
     }
 }

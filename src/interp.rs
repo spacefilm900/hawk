@@ -393,6 +393,10 @@ pub struct Interp<'p> {
     /// Span of the print, printf or getline now running, used when an
     /// I/O error happens after the statement has started.
     pub(crate) io_span: Option<crate::source::Span>,
+    /// Span of the print or printf that opened or last wrote each output.
+    /// A deferred write error names that statement, even if a later print
+    /// to another file has replaced `io_span`.
+    output_spans: std::collections::HashMap<Vec<u8>, crate::source::Span>,
     /// Span of the sprintf call now being evaluated.
     call_span: Option<crate::source::Span>,
     /// Span of the `>`, `>>`, `<` or `|` for the I/O operation now running.
@@ -535,6 +539,7 @@ impl<'p> Interp<'p> {
             error_span: None,
             printf_warned: std::collections::HashSet::new(),
             io_span: None,
+            output_spans: std::collections::HashMap::new(),
             call_span: None,
             op_span: None,
             input_file: None,
@@ -613,7 +618,11 @@ impl<'p> Interp<'p> {
         // Close files and pipes, flush stdout, whatever happened.
         let closed = self.io.close_all();
         if closed.is_err() && self.error_span.is_none() {
-            self.error_span = self.io_span;
+            self.error_span = self
+                .io
+                .close_fail_name()
+                .and_then(|name| self.output_spans.get(name).copied())
+                .or(self.io_span);
         }
         match result {
             Ok(()) | Err(Unwind::Exit) => {
@@ -2199,6 +2208,14 @@ impl<'p> Interp<'p> {
         Ok(Flow::Normal)
     }
 
+    /// Record the print that opened or last wrote `name`, for a later
+    /// deferred write error on that output.
+    fn remember_output_span(&mut self, name: &[u8]) {
+        if let Some(span) = self.io_span {
+            self.output_spans.insert(name.to_vec(), span);
+        }
+    }
+
     /// Send print/printf output to stdout or a redirection.
     fn output(&mut self, redirect: &'p Option<(Redirect, Expr)>, data: &[u8]) -> R<()> {
         match redirect {
@@ -2217,6 +2234,7 @@ impl<'p> Interp<'p> {
                 self.io
                     .write_to(*kind, &name, data)
                     .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?;
+                self.remember_output_span(&name);
                 // The outer write succeeded.  A print inside the destination
                 // may still fail when its file is closed.
                 self.io_span = nested_io;
@@ -3039,7 +3057,9 @@ impl<'p> Interp<'p> {
             Close => {
                 Self::arity(b, args, 1, 1)?;
                 let name = self.str_arg(&args[0])?;
-                num(self.io.close(&name)?)
+                let closed = self.io.close(&name);
+                self.output_spans.remove(name.as_ref());
+                num(closed?)
             }
             Fflush => {
                 // fflush() and fflush(""): everything (POSIX 2024; gawk and
@@ -3719,7 +3739,9 @@ impl<'p> Interp<'p> {
     }
 
     pub(crate) fn vm_close(&mut self, name: &[u8]) -> R<f64> {
-        Ok(self.io.close(name)?)
+        let closed = self.io.close(name);
+        self.output_spans.remove(name);
+        Ok(closed?)
     }
 
     pub(crate) fn vm_fflush(&mut self, name: &[u8]) -> R<f64> {
@@ -3738,10 +3760,12 @@ impl<'p> Interp<'p> {
     ) -> R<()> {
         match kind {
             None => self.io.write_stdout(data)?,
-            Some(kind) => self
-                .io
-                .write_to(kind, dest, data)
-                .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?,
+            Some(kind) => {
+                self.io
+                    .write_to(kind, dest, data)
+                    .map_err(|e| self.locate_redirect_error(Unwind::Err(e)))?;
+                self.remember_output_span(dest);
+            }
         }
         Ok(())
     }
@@ -4388,5 +4412,38 @@ mod tests {
         assert!(Interp::record_holds(addr, 1, addr, 1));
         assert!(!Interp::record_holds(addr, 1, addr + 1, 1));
         assert!(Interp::record_holds(addr, 0, addr + 8, 0));
+    }
+
+    fn closed_outputs_drop_their_saved_spans(force_walk: bool) {
+        let dir = std::env::temp_dir().join(format!(
+            "hawkr-output-spans-{}-{}",
+            std::process::id(),
+            if force_walk { "walk" } else { "vm" }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let src = format!(
+            "BEGIN {{ for (i = 1; i <= 3; i++) {{ f = \"{}/f\" i; print i > f; close(f) }} }}",
+            dir.display()
+        );
+        let prog = crate::parser::parse(src.as_bytes()).unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        if force_walk {
+            interp.vm = None;
+        }
+        interp.run().unwrap();
+        let left = interp.output_spans.len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, 0, "walk={force_walk}");
+    }
+
+    #[test]
+    fn walker_closed_outputs_drop_their_saved_spans() {
+        closed_outputs_drop_their_saved_spans(true);
+    }
+
+    #[test]
+    fn vm_closed_outputs_drop_their_saved_spans() {
+        closed_outputs_drop_their_saved_spans(false);
     }
 }
