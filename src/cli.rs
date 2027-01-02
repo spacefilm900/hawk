@@ -114,9 +114,13 @@ struct Parsed {
 fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     let mut config = Config {
         utf8: crate::charset::utf8_from_env(),
+        csv_sep: b',',
         ..Config::default()
     };
     let mut progfiles: Vec<Vec<u8>> = Vec::new();
+    // Set only when `--csv-sep` named a separator, so `--csv --csv-sep ';'`
+    // is allowed and two different `--csv-sep` values are not.
+    let mut csv_sep_chosen: Option<u8> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i][..];
@@ -134,6 +138,44 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
         }
         if arg == b"--unbuffered" {
             config.unbuffered = true;
+            i += 1;
+            continue;
+        }
+        if arg == b"--csv" {
+            // `--csv` twice is the same as once.  The separator stays a
+            // comma unless `--csv-sep` already chose another byte.
+            config.csv = true;
+            if config.csv_sep == 0 {
+                config.csv_sep = b',';
+            }
+            i += 1;
+            continue;
+        }
+        if arg == b"--csv-sep" || arg.starts_with(b"--csv-sep=") {
+            let raw = if let Some(rest) = arg.strip_prefix(b"--csv-sep=") {
+                rest.to_vec()
+            } else {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => v.clone(),
+                    None => {
+                        // TODO(owner-wording)
+                        return Err(Some("TODO(owner-wording): --csv-sep needs a value".into()));
+                    }
+                }
+            };
+            let sep = parse_csv_sep(&raw)?;
+            if let Some(prev) = csv_sep_chosen
+                && prev != sep
+            {
+                // TODO(owner-wording)
+                return Err(Some(
+                    "TODO(owner-wording): --csv-sep was given two different separators".into(),
+                ));
+            }
+            csv_sep_chosen = Some(sep);
+            config.csv = true;
+            config.csv_sep = sep;
             i += 1;
             continue;
         }
@@ -232,6 +274,49 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     };
     config.operands = args[i..].to_vec();
     Ok(Parsed { units, config })
+}
+
+/// Turn a `--csv-sep` value into one separator byte.
+///
+/// `\t` means a tab, because a literal tab is awkward to type.  A literal
+/// tab is accepted too.  Empty, multi-character, quote, line feed and
+/// carriage return are errors.  The messages are placeholders until the
+/// owner approves the wording.
+fn parse_csv_sep(raw: &[u8]) -> Result<u8, Option<String>> {
+    if raw.is_empty() {
+        // TODO(owner-wording)
+        return Err(Some("TODO(owner-wording): --csv-sep value is empty".into()));
+    }
+    if raw == b"\\t" {
+        return Ok(b'\t');
+    }
+    if raw.len() != 1 {
+        // TODO(owner-wording)
+        return Err(Some(
+            "TODO(owner-wording): --csv-sep needs one character".into(),
+        ));
+    }
+    match raw[0] {
+        b'"' => {
+            // TODO(owner-wording)
+            Err(Some(
+                "TODO(owner-wording): --csv-sep cannot be a double quote".into(),
+            ))
+        }
+        b'\n' => {
+            // TODO(owner-wording)
+            Err(Some(
+                "TODO(owner-wording): --csv-sep cannot be a line break".into(),
+            ))
+        }
+        b'\r' => {
+            // TODO(owner-wording)
+            Err(Some(
+                "TODO(owner-wording): --csv-sep cannot be a carriage return".into(),
+            ))
+        }
+        c => Ok(c),
+    }
 }
 
 /// Write bytes to standard output.  A closed pipe ends quietly; any other

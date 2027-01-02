@@ -288,6 +288,7 @@ impl Vm {
                     self.stack.push(v);
                 }
                 Op::StoreGlobal(i) => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let v = self.stack.pop().expect("store");
                     let ix = *i as usize;
                     self.arrays[ix] = None;
@@ -300,6 +301,7 @@ impl Vm {
                     }
                 }
                 Op::StoreGlobalKeep(i) => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let v = self.stack.last().expect("store keep").clone();
                     self.store_global(interp, *i, v)?;
                 }
@@ -996,6 +998,7 @@ impl Vm {
                     }
                 }
                 Op::SubStoreGlobal(i) => {
+                    interp.csv_warn_span = self.op_span(compiled, spans, *func_ix, *pc);
                     let n = self.stack.pop().expect("sub count");
                     let text = self.stack.pop().expect("sub text");
                     if n.to_num() != 0.0 {
@@ -1244,10 +1247,7 @@ impl Vm {
         self.arrays[ix] = None;
         match self.bound[ix].kind {
             GlobalKind::Nf => interp.vm_set_nf(&v),
-            GlobalKind::Special(s) => {
-                interp.vm_set_special(s, v);
-                Ok(())
-            }
+            GlobalKind::Special(s) => interp.vm_set_special(s, v),
             GlobalKind::Ordinary => match self.bound[ix].slot {
                 Some(slot) => interp.vm_set_slot(slot, &self.bound[ix].name, v),
                 None => interp.vm_set(&self.bound[ix].name, v),

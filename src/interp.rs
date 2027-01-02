@@ -270,6 +270,11 @@ pub struct Config {
     /// `--unbuffered`: flush standard output after each print or printf,
     /// and flush a `|` pipe after each write.  Files stay buffered.
     pub unbuffered: bool,
+    /// `--csv` or `--csv-sep`: read records and fields with CSV rules.
+    pub csv: bool,
+    /// Field separator in CSV mode.  A comma unless `--csv-sep` chose
+    /// another byte.  Ignored when `csv` is false.
+    pub csv_sep: u8,
 }
 
 pub struct Interp<'p> {
@@ -303,6 +308,17 @@ pub struct Interp<'p> {
     /// FS when the record was read: it applies to this record even if the
     /// program changes FS before splitting happens.
     record_fs: Rc<[u8]>,
+    /// CSV mode from `--csv` or `--csv-sep`.  When true, RS and FS do not
+    /// decide records or fields.
+    csv: bool,
+    /// Separator used by CSV field splitting and by `split(s, a)` with no
+    /// third argument.
+    csv_sep: u8,
+    /// CSV mode warns once for FS and once for RS in a run.
+    csv_fs_warned: bool,
+    csv_rs_warned: bool,
+    /// Span of the assignment that may need a CSV FS/RS warning.
+    pub(crate) csv_warn_span: Option<crate::source::Span>,
 
     // ---- the main input
     main: Main,
@@ -492,6 +508,15 @@ impl<'p> Interp<'p> {
                 owned: false,
             },
             record_fs: Rc::from(&b" "[..]),
+            csv: config.csv,
+            csv_sep: if config.csv_sep == 0 {
+                b','
+            } else {
+                config.csv_sep
+            },
+            csv_fs_warned: false,
+            csv_rs_warned: false,
+            csv_warn_span: None,
             main: Main::None,
             argi: 1,
             opened_any: false,
@@ -604,6 +629,9 @@ impl<'p> Interp<'p> {
     fn command_line_assign(&mut self, name: &[u8], value: &[u8]) -> R<()> {
         let v = Value::strnum(&process_escapes(value));
         let name = bytes_to_string(name);
+        // Command-line assignments have no program span, so a CSV warning
+        // is the one-line `hawkr: warning: ...` form.
+        self.csv_warn_span = None;
         self.set_global(&name, v)
     }
 
@@ -813,16 +841,26 @@ impl<'p> Interp<'p> {
             {
                 return Ok(false);
             }
-            let rs = self.var_str("RS");
-            let re = self.rs_regex(&rs)?;
-            let find = |t: &[u8], p: usize, c: &mut Transcoding| {
-                re.as_deref().and_then(|r| Finder::cached(r, t, c).find(p))
-            };
-            let finder: Option<RegexFinder> = re.is_some().then_some(&find);
-            let got = match &mut self.main {
-                Main::Stdin => self.io.stdin_reader().read_record_into(&rs, finder, out),
-                Main::File(r) => r.read_record_into(&rs, finder, out),
-                Main::None => Ok(false),
+            let got = if self.csv {
+                // CSV records ignore RS, including an RS that would be an
+                // invalid regular expression.
+                match &mut self.main {
+                    Main::Stdin => self.io.stdin_reader().read_csv_into(out),
+                    Main::File(r) => r.read_csv_into(out),
+                    Main::None => Ok(false),
+                }
+            } else {
+                let rs = self.var_str("RS");
+                let re = self.rs_regex(&rs)?;
+                let find = |t: &[u8], p: usize, c: &mut Transcoding| {
+                    re.as_deref().and_then(|r| Finder::cached(r, t, c).find(p))
+                };
+                let finder: Option<RegexFinder> = re.is_some().then_some(&find);
+                match &mut self.main {
+                    Main::Stdin => self.io.stdin_reader().read_record_into(&rs, finder, out),
+                    Main::File(r) => r.read_record_into(&rs, finder, out),
+                    Main::None => Ok(false),
+                }
             };
             let got = match got {
                 Ok(got) => got,
@@ -1009,6 +1047,22 @@ impl<'p> Interp<'p> {
     /// allocate a new one per record.
     fn ensure_fields(&mut self) -> R<()> {
         if self.fields.ready {
+            return Ok(());
+        }
+        if self.csv {
+            // CSV fields are not always slices of `$0`: quotes are removed
+            // and `""` becomes `"`.  Store owned values from the start.
+            let pieces = crate::csv::split_csv(&self.record, self.csv_sep);
+            let n = pieces.len();
+            self.fields.spans.clear();
+            self.fields.values = pieces
+                .into_iter()
+                .map(|p| Some(Value::strnum(&p)))
+                .collect();
+            self.fields.nums.clear();
+            self.fields.nums.resize(n, None);
+            self.fields.ready = true;
+            self.fields.owned = true;
             return Ok(());
         }
         let paragraph = self.var_str("RS").is_empty();
@@ -1674,6 +1728,9 @@ impl<'p> Interp<'p> {
         }
         if let Some(slot) = self.special_slot_mut(name) {
             *slot = v;
+            // The value is stored even in CSV mode; splitting still ignores
+            // FS and RS.  Warn once for each, then carry on.
+            self.warn_csv_special(name)?;
             return Ok(());
         }
         let slot = self.slot_of(name);
@@ -2380,6 +2437,53 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// In CSV mode, assigning FS or RS has no effect on reading.  Warn
+    /// once for each variable, using hawkr's usual warning layout, then
+    /// carry on.  The approved sentences name commas; `--csv-sep` with
+    /// another separator uses a placeholder until that wording is approved.
+    fn warn_csv_special(&mut self, name: &str) -> R<()> {
+        if !self.csv {
+            return Ok(());
+        }
+        let message = match name {
+            "FS" => {
+                if self.csv_fs_warned {
+                    return Ok(());
+                }
+                self.csv_fs_warned = true;
+                if self.csv_sep == b',' {
+                    "setting FS has no effect with --csv, because fields are separated by commas"
+                } else {
+                    // TODO(owner-wording)
+                    "TODO(owner-wording): setting FS has no effect with --csv-sep"
+                }
+            }
+            "RS" => {
+                if self.csv_rs_warned {
+                    return Ok(());
+                }
+                self.csv_rs_warned = true;
+                "setting RS has no effect with --csv, because records end at line breaks outside quotes"
+            }
+            _ => return Ok(()),
+        };
+        let span = self.csv_warn_span;
+        let diag = crate::diagnostic::describe(
+            &Error::syntax(message, span.map(|s| s.line).unwrap_or(0)),
+            span,
+            &self.prog.source,
+            None,
+        );
+        let bytes = crate::diagnostic::render(
+            crate::diagnostic::Shape::Warning,
+            message,
+            Some(&diag),
+            None,
+        );
+        self.io.write_stderr(&bytes)?;
+        Ok(())
+    }
+
     // ======================================================= expressions
 
     /// An expression as a truth value.
@@ -2525,6 +2629,9 @@ impl<'p> Interp<'p> {
                 return rt("internal error: parenthesised expression list used as a value");
             }
             Expr::Assign(op, target, value) => {
+                // Remember where this assignment is, in case it sets FS or
+                // RS in CSV mode and needs a warning with a caret.
+                self.csv_warn_span = self.prog.expr_span(e);
                 let place = self.place(target)?;
                 // The target is resolved first, then the right-hand side,
                 // then (for `+=` and friends) the current value.  A
@@ -2745,7 +2852,8 @@ impl<'p> Interp<'p> {
                 if let Some(t) = target {
                     place = Some(self.resolve_target(t)?);
                 }
-                let re = self.rs_regex(&rs)?;
+                let csv = self.csv;
+                let re = if csv { None } else { self.rs_regex(&rs)? };
                 let find = |t: &[u8], p: usize, c: &mut Transcoding| {
                     re.as_deref().and_then(|r| Finder::cached(r, t, c).find(p))
                 };
@@ -2753,10 +2861,23 @@ impl<'p> Interp<'p> {
                 let got = if kind == GetlineKind::File {
                     match self.io.input_file(&name)? {
                         None => return Ok(Value::Num(-1.0)),
-                        Some(reader) => reader
-                            .read_record(&rs, finder)
-                            .map_err(|e| rewrite_read_error(e, Some(&name)))?,
+                        Some(reader) => {
+                            if csv {
+                                reader
+                                    .read_csv()
+                                    .map_err(|e| rewrite_read_error(e, Some(&name)))?
+                            } else {
+                                reader
+                                    .read_record(&rs, finder)
+                                    .map_err(|e| rewrite_read_error(e, Some(&name)))?
+                            }
+                        }
                     }
+                } else if csv {
+                    self.io
+                        .input_cmd(&name)?
+                        .read_csv()
+                        .map_err(|e| rewrite_read_error(e, Some(&name)))?
                 } else {
                     self.io
                         .input_cmd(&name)?
@@ -2926,8 +3047,14 @@ impl<'p> Interp<'p> {
                         self.split_with_fs(&text, &fs, false)?
                     }
                     None => {
-                        let fs = self.var_str("FS");
-                        self.split_with_fs(&text, &fs, false)?
+                        if self.csv {
+                            // No third argument: CSV rules, even if FS was
+                            // assigned (that assignment is ignored).
+                            crate::csv::split_csv(&text, self.csv_sep)
+                        } else {
+                            let fs = self.var_str("FS");
+                            self.split_with_fs(&text, &fs, false)?
+                        }
                     }
                 };
                 // Reuse the `"1"` .. `"n"` keys when this array was last
@@ -3396,7 +3523,7 @@ impl<'p> Interp<'p> {
         }
     }
 
-    pub(crate) fn vm_set_special(&mut self, which: u8, v: Value) {
+    pub(crate) fn vm_set_special(&mut self, which: u8, v: Value) -> R<()> {
         match which {
             0 => self.fs = v,
             1 => self.rs = v,
@@ -3408,6 +3535,12 @@ impl<'p> Interp<'p> {
             7 => self.nr = v,
             _ => self.fnr = v,
         }
+        let name = match which {
+            0 => "FS",
+            1 => "RS",
+            _ => return Ok(()),
+        };
+        self.warn_csv_special(name)
     }
 
     pub(crate) fn vm_local_array(&mut self, slot: usize) -> R<ArrayRef> {
@@ -3647,14 +3780,14 @@ impl<'p> Interp<'p> {
     ) -> R<f64> {
         let text = self.to_str(text);
         let owned;
-        let sep = match fs {
-            Some(s) => s,
+        let pieces = match fs {
+            Some(s) => self.split_with_fs(&text, s, false)?,
+            None if self.csv => crate::csv::split_csv(&text, self.csv_sep),
             None => {
                 owned = self.var_str("FS");
-                owned.as_ref()
+                self.split_with_fs(&text, owned.as_ref(), false)?
             }
         };
-        let pieces = self.split_with_fs(&text, sep, false)?;
         arr.borrow_mut().replace_numbered(&pieces);
         Ok(pieces.len() as f64)
     }
@@ -3815,7 +3948,8 @@ impl<'p> Interp<'p> {
             }
             crate::ast::GetlineKind::File | crate::ast::GetlineKind::Cmd => {
                 let name = source.unwrap_or(b"");
-                let re = self.rs_regex(&rs)?;
+                let csv = self.csv;
+                let re = if csv { None } else { self.rs_regex(&rs)? };
                 let find = |t: &[u8], p: usize, c: &mut Transcoding| {
                     re.as_deref().and_then(|r| Finder::cached(r, t, c).find(p))
                 };
@@ -3823,10 +3957,23 @@ impl<'p> Interp<'p> {
                 let got = if kind == crate::ast::GetlineKind::File {
                     match self.io.input_file(name)? {
                         None => return Ok(-1.0),
-                        Some(reader) => reader
-                            .read_record(&rs, finder)
-                            .map_err(|e| rewrite_read_error(e, Some(name)))?,
+                        Some(reader) => {
+                            if csv {
+                                reader
+                                    .read_csv()
+                                    .map_err(|e| rewrite_read_error(e, Some(name)))?
+                            } else {
+                                reader
+                                    .read_record(&rs, finder)
+                                    .map_err(|e| rewrite_read_error(e, Some(name)))?
+                            }
+                        }
                     }
+                } else if csv {
+                    self.io
+                        .input_cmd(name)?
+                        .read_csv()
+                        .map_err(|e| rewrite_read_error(e, Some(name)))?
                 } else {
                     self.io
                         .input_cmd(name)?
