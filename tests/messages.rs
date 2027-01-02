@@ -868,6 +868,20 @@ fn getline_source_print_keeps_its_location_for_a_deferred_write_error() {
 }
 
 #[test]
+fn getline_source_print_keeps_its_location_on_both_engines() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\nBEGIN { getline x < source() }";
+    check(
+        &[prog],
+        "",
+        "hawkr: error at line 1, column 21: can't write to /dev/full: No space left on device\n    after reading all the input\n    function source() { print \"x\" > \"/dev/full\"; return \"/dev/null\" }\n                        ^\n",
+        2,
+    );
+}
+
+#[test]
 fn deferred_write_error_names_the_outer_print_after_a_stdout_destination() {
     if !std::path::Path::new("/dev/full").exists() {
         return;
