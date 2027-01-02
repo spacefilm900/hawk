@@ -284,7 +284,7 @@ fn syntax_messages() {
     check(
         &["BEGIN { print sqrt 4 }"],
         "",
-        "hawkr: syntax error at line 1, column 20: sqrt needs brackets, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                       ^\n",
+        "hawkr: syntax error at line 1, column 15: sqrt needs brackets, as in sqrt(4)\n    BEGIN { print sqrt 4 }\n                  ^\n",
         2,
     );
     check(
