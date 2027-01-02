@@ -3057,7 +3057,9 @@ impl<'p> Interp<'p> {
             Close => {
                 Self::arity(b, args, 1, 1)?;
                 let name = self.str_arg(&args[0])?;
-                num(self.io.close(&name)?)
+                let closed = self.io.close(&name);
+                self.output_spans.remove(name.as_ref());
+                num(closed?)
             }
             Fflush => {
                 // fflush() and fflush(""): everything (POSIX 2024; gawk and
@@ -3737,7 +3739,9 @@ impl<'p> Interp<'p> {
     }
 
     pub(crate) fn vm_close(&mut self, name: &[u8]) -> R<f64> {
-        Ok(self.io.close(name)?)
+        let closed = self.io.close(name);
+        self.output_spans.remove(name);
+        Ok(closed?)
     }
 
     pub(crate) fn vm_fflush(&mut self, name: &[u8]) -> R<f64> {
@@ -4408,5 +4412,38 @@ mod tests {
         assert!(Interp::record_holds(addr, 1, addr, 1));
         assert!(!Interp::record_holds(addr, 1, addr + 1, 1));
         assert!(Interp::record_holds(addr, 0, addr + 8, 0));
+    }
+
+    fn closed_outputs_drop_their_saved_spans(force_walk: bool) {
+        let dir = std::env::temp_dir().join(format!(
+            "hawkr-output-spans-{}-{}",
+            std::process::id(),
+            if force_walk { "walk" } else { "vm" }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let src = format!(
+            "BEGIN {{ for (i = 1; i <= 3; i++) {{ f = \"{}/f\" i; print i > f; close(f) }} }}",
+            dir.display()
+        );
+        let prog = crate::parser::parse(src.as_bytes()).unwrap();
+        let mut interp = Interp::new(&prog, &Config::default()).unwrap();
+        if force_walk {
+            interp.vm = None;
+        }
+        interp.run().unwrap();
+        let left = interp.output_spans.len();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, 0, "walk={force_walk}");
+    }
+
+    #[test]
+    fn walker_closed_outputs_drop_their_saved_spans() {
+        closed_outputs_drop_their_saved_spans(true);
+    }
+
+    #[test]
+    fn vm_closed_outputs_drop_their_saved_spans() {
+        closed_outputs_drop_their_saved_spans(false);
     }
 }
