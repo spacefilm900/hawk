@@ -742,6 +742,38 @@ fn fs_warning_sub_points_at_sub() {
 }
 
 #[test]
+fn fs_warning_sub_nested_replacement_points_at_sub() {
+    assert_fs_warning_at(r#"BEGIN { sub(/ /, (x=":"), FS) }"#, "sub(");
+}
+
+#[test]
+fn fs_warning_getline_file_points_at_the_getline_operator() {
+    let work = Work::new("getline-span");
+    work.write("data.csv", b"a,b\n");
+    let prog = r#"BEGIN { getline FS < (path="data.csv") }"#;
+    let (_, e, rc) = both(&["--csv", prog], b"", Some(work.path()), "C");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    assert_eq!(warning_caret_column(&err), column_of(prog, "<"));
+}
+
+#[test]
+fn fs_warning_plus_equals_points_at_the_operator() {
+    assert_fs_warning_at("BEGIN { n=1; FS += n }", "+=");
+}
+
+#[test]
+fn rs_warning_plus_equals_field_points_at_the_operator() {
+    let prog = "BEGIN { RS += $1 }";
+    let (_, e, rc) = both_c(&["--csv", prog], b"2\n");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(RS_WARN), "{err}");
+    assert_eq!(warning_caret_column(&err), column_of(prog, "+="));
+}
+
+#[test]
 fn fs_warning_for_in_points_at_for() {
     let prog = "BEGIN { x=1; a[1]=1; for (FS in a) print FS }";
     let (_, e, rc) = both_c(&["--csv", prog], b"");
