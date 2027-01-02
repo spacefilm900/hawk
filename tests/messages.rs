@@ -868,6 +868,34 @@ fn getline_source_print_keeps_its_location_for_a_deferred_write_error() {
 }
 
 #[test]
+fn deferred_write_error_names_the_outer_print_after_a_stdout_destination() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function destination() { print \"inner\"; return \"/dev/full\" } BEGIN { print \"outer\" > destination() }";
+    check(
+        &[prog],
+        "",
+        "hawkr: error at line 1, column 70: can't write to /dev/full: No space left on device\n    after reading all the input\n    function destination() { print \"inner\"; return \"/dev/full\" } BEGIN { print \"outer\" > destination() }\n                                                                         ^\n",
+        2,
+    );
+}
+
+#[test]
+fn deferred_write_error_names_the_inner_print_after_a_later_null_write() {
+    if !std::path::Path::new("/dev/full").exists() {
+        return;
+    }
+    let prog = "function destination() { print \"inner\" > \"/dev/full\"; return \"/dev/null\" } BEGIN { print \"outer\" > destination() }";
+    check(
+        &[prog],
+        "",
+        "hawkr: error at line 1, column 26: can't write to /dev/full: No space left on device\n    after reading all the input\n    function destination() { print \"inner\" > \"/dev/full\"; return \"/dev/null\" } BEGIN { print \"outer\" > destination() }\n                             ^\n",
+        2,
+    );
+}
+
+#[test]
 fn getline_field_target_error_points_at_the_field() {
     check(
         &["BEGIN { getline $(-1) < \"/dev/null\" }"],
