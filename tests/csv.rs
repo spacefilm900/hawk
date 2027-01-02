@@ -682,6 +682,75 @@ fn f13_dash_v_rs_warns() {
     );
 }
 
+/// Column of `needle` in `prog`, 1-based, matching hawkr's caret columns.
+fn column_of(prog: &str, needle: &str) -> u32 {
+    (prog.find(needle).expect(needle) + 1) as u32
+}
+
+fn warning_caret_column(stderr: &str) -> u32 {
+    let caret = stderr
+        .lines()
+        .find(|line| line.contains('^'))
+        .expect("caret line");
+    (caret.find('^').expect("caret") - 4 + 1) as u32
+}
+
+fn assert_fs_warning_at(prog: &str, needle: &str) {
+    let (o, e, rc) = both_c(&["--csv", prog], b"");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    assert_eq!(o, b"");
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    assert_eq!(
+        warning_caret_column(&err),
+        column_of(prog, needle),
+        "caret for {prog:?}:\n{err}"
+    );
+}
+
+#[test]
+fn fs_warning_nested_assignment_points_at_the_outer_equals() {
+    let prog = r#"BEGIN { FS = (x = ":") }"#;
+    let (o, e, rc) = both_c(&["--csv", prog], b"");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    assert_eq!(o, b"");
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    // Ordinary `FS = ...` warnings put the caret on the `=`.
+    assert_eq!(warning_caret_column(&err), column_of(prog, "FS =") + 3);
+}
+
+#[test]
+fn fs_warning_increment_points_at_fs() {
+    assert_fs_warning_at("BEGIN { x = 1; FS++ }", "++");
+}
+
+#[test]
+fn fs_warning_getline_points_at_getline() {
+    let prog = "BEGIN { x = 1; getline FS }";
+    let (o, e, rc) = both_c(&["--csv", prog], b"a,b\n");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    assert_eq!(warning_caret_column(&err), column_of(prog, "getline"));
+    let _ = o;
+}
+
+#[test]
+fn fs_warning_sub_points_at_sub() {
+    assert_fs_warning_at(r#"BEGIN { x=1; sub(/ /,"x",FS) }"#, "sub(");
+}
+
+#[test]
+fn fs_warning_for_in_points_at_for() {
+    let prog = "BEGIN { x=1; a[1]=1; for (FS in a) print FS }";
+    let (_, e, rc) = both_c(&["--csv", prog], b"");
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&e));
+    let err = String::from_utf8_lossy(&e);
+    assert!(err.contains(FS_WARN), "{err}");
+    assert_eq!(warning_caret_column(&err), column_of(prog, "for"));
+}
+
 #[test]
 fn f14_fs_semicolon_does_not_become_the_csv_separator() {
     let prog = format!("BEGIN {{ FS = \";\" }} {SHOW}");
