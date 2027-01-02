@@ -2457,8 +2457,7 @@ impl<'p> Interp<'p> {
                 if self.csv_sep == b',' {
                     "setting FS has no effect with --csv, because fields are separated by commas"
                 } else {
-                    // TODO(owner-wording)
-                    "TODO(owner-wording): setting FS has no effect with --csv-sep"
+                    "setting FS has no effect with --csv-sep, because fields are separated by the character given to --csv-sep"
                 }
             }
             "RS" => {

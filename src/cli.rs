@@ -27,8 +27,8 @@ const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][fi
 const HELP: &str = "\
 hawkr: Haviland Awk, a POSIX AWK interpreter
 
-usage: hawkr [-F fs]... [-v var=value]... [--unbuffered] [--]
-             ('prog' | -f progfile...) [file ...]
+usage: hawkr [-F fs]... [-v var=value]... [--csv | --csv-sep c]
+             [--unbuffered] [--] ('prog' | -f progfile...) [file ...]
        hawkr --dump-bytecode ('prog' | -f progfile...)
        hawkr -h | --help
        hawkr -V | --version
@@ -46,6 +46,12 @@ Options:
   -v var=value    set a variable before the program starts (repeatable)
   -f progfile     read the program from progfile (repeatable; -f - reads
                   standard input)
+  --csv           read the input as CSV (comma-separated values): fields
+                  are split at commas, and a field in double quotes can
+                  hold commas, line breaks and \"\" for a quote; FS and -F
+                  have no effect
+  --csv-sep c     like --csv, but split fields at the character c, for
+                  example --csv-sep ';', or --csv-sep '\\t' for a tab
   --              end of options; the next argument is the program or an
                   input file
   --unbuffered    send output on as soon as it is written, rather than
@@ -159,8 +165,10 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
                 match args.get(i) {
                     Some(v) => v.clone(),
                     None => {
-                        // TODO(owner-wording)
-                        return Err(Some("TODO(owner-wording): --csv-sep needs a value".into()));
+                        return Err(Some(
+                            "--csv-sep needs a separator after it, for example --csv-sep ';'"
+                                .into(),
+                        ));
                     }
                 }
             };
@@ -168,9 +176,8 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
             if let Some(prev) = csv_sep_chosen
                 && prev != sep
             {
-                // TODO(owner-wording)
                 return Err(Some(
-                    "TODO(owner-wording): --csv-sep was given two different separators".into(),
+                    "--csv-sep was given twice, with different separators; give it once".into(),
                 ));
             }
             csv_sep_chosen = Some(sep);
@@ -280,41 +287,32 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
 ///
 /// `\t` means a tab, because a literal tab is awkward to type.  A literal
 /// tab is accepted too.  Empty, multi-character, quote, line feed and
-/// carriage return are errors.  The messages are placeholders until the
-/// owner approves the wording.
+/// carriage return are errors.
 fn parse_csv_sep(raw: &[u8]) -> Result<u8, Option<String>> {
     if raw.is_empty() {
-        // TODO(owner-wording)
-        return Err(Some("TODO(owner-wording): --csv-sep value is empty".into()));
+        return Err(Some(
+            "--csv-sep needs a separator, but the value given is empty".into(),
+        ));
     }
     if raw == b"\\t" {
         return Ok(b'\t');
     }
     if raw.len() != 1 {
-        // TODO(owner-wording)
         return Err(Some(
-            "TODO(owner-wording): --csv-sep needs one character".into(),
+            "--csv-sep takes a single character, such as ';', or '\\t' for a tab".into(),
         ));
     }
     match raw[0] {
-        b'"' => {
-            // TODO(owner-wording)
-            Err(Some(
-                "TODO(owner-wording): --csv-sep cannot be a double quote".into(),
-            ))
-        }
-        b'\n' => {
-            // TODO(owner-wording)
-            Err(Some(
-                "TODO(owner-wording): --csv-sep cannot be a line break".into(),
-            ))
-        }
-        b'\r' => {
-            // TODO(owner-wording)
-            Err(Some(
-                "TODO(owner-wording): --csv-sep cannot be a carriage return".into(),
-            ))
-        }
+        b'"' => Err(Some(
+            "--csv-sep can't be a double quote, because quotes mark quoted fields".into(),
+        )),
+        b'\n' => Err(Some(
+            "--csv-sep can't be a line break, because line breaks end records".into(),
+        )),
+        b'\r' => Err(Some(
+            "--csv-sep can't be a carriage return, because it's part of a Windows line ending"
+                .into(),
+        )),
         c => Ok(c),
     }
 }

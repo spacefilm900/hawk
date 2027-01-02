@@ -9,6 +9,8 @@ hawkr \- Haviland Awk, a POSIX AWK interpreter
 .RB [ \-v
 .IR var = value ]
 \&.\|.\|.
+.RB [ \-\-csv | \-\-csv\-sep
+.IR c ]
 .RB [ \-\-unbuffered ]
 .RB [ \-\- ]
 .RI ( \(aqprog\(aq
@@ -114,6 +116,51 @@ Read the program from
 This option may be repeated; the files are joined with newlines.
 .B \-f \-
 reads the program from standard input.
+.TP
+.B \-\-csv
+Read the input as CSV (comma-separated values), the way gawk and onetrue
+awk do with the same option. Fields are split at commas. A field that
+starts with a double quote runs to the closing quote, and can hold commas,
+line breaks, and "" for a single quote character. The quotes around a field
+are removed from \fB$1\fR, \fB$2\fR and so on, but \fB$0\fR
+keeps them.
+A record ends at a line break outside quotes, and a carriage return just
+before a line break is removed, so files from Windows work too.
+.BR split ( s , " a" )
+with no separator uses the same rules. Setting
+.B FS
+or
+.BR RS ,
+or using
+.BR \-F ,
+has no effect, and
+.B hawkr
+prints a warning the first time a program sets
+.B FS
+or
+.BR RS .
+Output is not quoted:
+.B print
+joins fields with
+.B OFS
+as usual.
+.TP
+.BI \-\-csv\-sep " c"
+Like
+.BR \-\-csv ,
+but split fields at the single character
+.I c
+instead of a comma:
+for example
+.B \-\-csv\-sep \(aq;\(aq
+for files that use semicolons, or
+.B \-\-csv\-sep \(aq\et\(aq
+for tabs.
+.I c
+can't be a double quote, a line break or a carriage return.
+.B \-\-csv\-sep ,
+is the same as
+.BR \-\-csv .
 .TP
 .B \-\-
 End of options.

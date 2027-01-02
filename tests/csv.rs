@@ -1456,44 +1456,65 @@ fn k10_dash_f_does_not_set_the_csv_separator() {
     assert_eq!(rc, 0);
     assert_eq!(String::from_utf8_lossy(&o), "2\n");
     let err = String::from_utf8_lossy(&e);
-    assert!(err.starts_with("hawkr: warning"), "{err}");
+    assert!(
+        err.contains(
+            "setting FS has no effect with --csv-sep, because fields are separated by the character given to --csv-sep"
+        ),
+        "{err}"
+    );
 }
+
+const CSV_SEP_USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][file ...]\n";
 
 #[test]
 fn k11_empty_csv_sep_is_an_error() {
-    csv_sep_error(&["--csv-sep", "", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", "", "{ print NF }"],
+        "hawkr: --csv-sep needs a separator, but the value given is empty\n",
+    );
 }
 
 #[test]
 fn k12_multichar_csv_sep_is_an_error() {
-    csv_sep_error(&["--csv-sep", ";;", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", ";;", "{ print NF }"],
+        "hawkr: --csv-sep takes a single character, such as ';', or '\\t' for a tab\n",
+    );
 }
 
 #[test]
 fn k13_quote_csv_sep_is_an_error() {
-    csv_sep_error(&["--csv-sep", "\"", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", "\"", "{ print NF }"],
+        "hawkr: --csv-sep can't be a double quote, because quotes mark quoted fields\n",
+    );
 }
 
 #[test]
 fn k14_missing_csv_sep_value_is_an_error() {
-    csv_sep_error(&["--csv-sep"]);
+    csv_sep_error(
+        &["--csv-sep"],
+        "hawkr: --csv-sep needs a separator after it, for example --csv-sep ';'\n",
+    );
 }
 
 #[test]
 fn k15_conflicting_csv_sep_values_are_an_error() {
-    csv_sep_error(&["--csv-sep", ";", "--csv-sep", "|", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", ";", "--csv-sep", "|", "{ print NF }"],
+        "hawkr: --csv-sep was given twice, with different separators; give it once\n",
+    );
 }
 
-/// `--csv-sep` errors whose wording is not approved yet: exit 2, a hawkr
-/// message, and not the unknown-option path (the option must be recognised).
-fn csv_sep_error(args: &[&str]) {
+/// `--csv-sep` command-line errors: exit 2 and the approved message plus usage.
+fn csv_sep_error(args: &[&str], message: &str) {
     let (_, e, rc) = both_c(args, b"");
     assert_eq!(rc, 2, "exit for {args:?}");
     let err = String::from_utf8_lossy(&e);
-    assert!(err.starts_with("hawkr:"), "{err}");
-    assert!(
-        !err.contains("unknown option"),
-        "csv-sep should be recognised: {err}"
+    assert_eq!(
+        err,
+        format!("{message}{CSV_SEP_USAGE}"),
+        "stderr for {args:?}"
     );
 }
 
@@ -1523,12 +1544,18 @@ fn csv_sep_literal_tab_is_accepted() {
 
 #[test]
 fn csv_sep_newline_is_an_error() {
-    csv_sep_error(&["--csv-sep", "\n", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", "\n", "{ print NF }"],
+        "hawkr: --csv-sep can't be a line break, because line breaks end records\n",
+    );
 }
 
 #[test]
 fn csv_sep_cr_is_an_error() {
-    csv_sep_error(&["--csv-sep", "\r", "{ print NF }"]);
+    csv_sep_error(
+        &["--csv-sep", "\r", "{ print NF }"],
+        "hawkr: --csv-sep can't be a carriage return, because it's part of a Windows line ending\n",
+    );
 }
 
 #[test]

@@ -35,7 +35,7 @@ fn assert_help(args: &[&str]) {
         "{o}"
     );
     for needle in [
-        "usage: hawkr [-F fs]... [-v var=value]... [--unbuffered] [--]\n             ('prog' | -f progfile...) [file ...]",
+        "usage: hawkr [-F fs]... [-v var=value]... [--csv | --csv-sep c]\n             [--unbuffered] [--] ('prog' | -f progfile...) [file ...]",
         "hawkr -h | --help",
         "hawkr -V | --version",
         "-F fs",
