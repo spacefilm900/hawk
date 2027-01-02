@@ -2854,6 +2854,10 @@ impl<'p> Interp<'p> {
                 self.bump("NR");
                 self.bump("FNR");
                 self.note_input_record();
+                // Opening the next input can apply a `var=value` operand
+                // and clear the saved span.  Put the getline span back
+                // before this early return stores the target.
+                self.csv_warn_span = warn_span;
                 self.set_place(&place.unwrap(), Value::strnum(&buf))?;
                 return Ok(Value::Num(1.0));
             }
