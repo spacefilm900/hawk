@@ -68,6 +68,9 @@ pub struct RecordReader {
     /// regex matching invalid bytes searches, made once for all records.
     /// Cleared whenever `buf` changes.
     trans: Transcoding,
+    /// CSV reading: a CR that was the last byte of the previous chunk.
+    /// The next byte decides whether that CR belonged to a CRLF pair.
+    csv_cr: bool,
 }
 
 impl RecordReader {
@@ -78,6 +81,7 @@ impl RecordReader {
             start: 0,
             eof: false,
             trans: Transcoding::default(),
+            csv_cr: false,
         }
     }
 
@@ -89,6 +93,7 @@ impl RecordReader {
         self.trans.clear();
         self.start = 0;
         self.eof = true;
+        self.csv_cr = false;
     }
 
     /// Read more data into the buffer; `Ok(false)` at the end of input.
@@ -259,6 +264,77 @@ impl RecordReader {
         }
         Ok(self.rest_into(out))
     }
+
+    /// The next CSV record, appended to `out` (which is cleared first).
+    ///
+    /// A record ends at a line feed that is not inside quotes.  "Inside
+    /// quotes" flips at every `"` byte, even a quote in the middle of an
+    /// unquoted field, which is what gawk and onetrue do when they decide
+    /// where a record ends.  A CR immediately followed by LF is dropped,
+    /// both at the end of a record and inside a quoted field.  A CR at
+    /// the very end of the file is dropped as well (owner decision D3).
+    /// The last record is returned even when the file does not end with
+    /// a line break.
+    pub fn read_csv_into(&mut self, out: &mut Vec<u8>) -> Result<bool, Error> {
+        out.clear();
+        let mut in_quotes = false;
+        loop {
+            while self.start < self.buf.len() {
+                let b = self.buf[self.start];
+                self.start += 1;
+                if self.csv_cr {
+                    self.csv_cr = false;
+                    if b == b'\n' {
+                        // CRLF: drop the CR.  The LF still ends the
+                        // record when it is not inside quotes.
+                        if !in_quotes {
+                            return Ok(true);
+                        }
+                        out.push(b'\n');
+                        continue;
+                    }
+                    // Bare CR: keep it, then handle `b` as usual.
+                    out.push(b'\r');
+                }
+                if b == b'\r' {
+                    // Decide after seeing the next byte, which may sit
+                    // in the next chunk.
+                    self.csv_cr = true;
+                    continue;
+                }
+                if b == b'"' {
+                    in_quotes = !in_quotes;
+                    out.push(b);
+                    continue;
+                }
+                if b == b'\n' && !in_quotes {
+                    return Ok(true);
+                }
+                out.push(b);
+            }
+            if !self.fill()? {
+                if self.csv_cr {
+                    // CR at end of file: drop it (D3).  Anything already
+                    // copied is still a record; a file that was only CR
+                    // yields no record.
+                    self.csv_cr = false;
+                }
+                // Empty `out` at EOF means there was no last record.
+                // A blank line already returned when its LF was seen.
+                return Ok(!out.is_empty());
+            }
+        }
+    }
+
+    /// The next CSV record, or `None` at the end of the input.
+    pub fn read_csv(&mut self) -> Result<Option<Rc<[u8]>>, Error> {
+        let mut rec = Vec::new();
+        if self.read_csv_into(&mut rec)? {
+            Ok(Some(Rc::from(rec.as_slice())))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -347,5 +423,65 @@ mod tests {
         assert_eq!(&r.read_record(b"\n", None).unwrap().unwrap()[..], b"b");
         assert_eq!(&r.read_record(b"\n", None).unwrap().unwrap()[..], b"c");
         assert_eq!(r.read_record(b"\n", None).unwrap(), None);
+    }
+
+    fn csv_all(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut r = RecordReader::new(Box::new(std::io::Cursor::new(bytes.to_vec())));
+        let mut recs = Vec::new();
+        let mut out = Vec::new();
+        while r.read_csv_into(&mut out).unwrap() {
+            recs.push(out.clone());
+        }
+        recs
+    }
+
+    #[test]
+    fn csv_records_span_quoted_newlines() {
+        assert_eq!(
+            csv_all(b"a,\"b\nc\",d\ne,f\n"),
+            [b"a,\"b\nc\",d".to_vec(), b"e,f".to_vec()]
+        );
+    }
+
+    #[test]
+    fn csv_stray_quote_joins_lines() {
+        assert_eq!(csv_all(b"a\"b,c\nd,e\n"), [b"a\"b,c\nd,e\n".to_vec()]);
+    }
+
+    #[test]
+    fn csv_crlf_and_final_cr() {
+        assert_eq!(csv_all(b"a,b\r\nc,d\r"), [b"a,b".to_vec(), b"c,d".to_vec()]);
+        assert_eq!(csv_all(b"a,\"b\r\nc\",d\r\n"), [b"a,\"b\nc\",d".to_vec()]);
+        assert_eq!(csv_all(b"a,\"b\rc\",d\n"), [b"a,\"b\rc\",d".to_vec()]);
+    }
+
+    #[test]
+    fn csv_last_record_without_newline() {
+        assert_eq!(csv_all(b"a,b\nc,d"), [b"a,b".to_vec(), b"c,d".to_vec()]);
+    }
+
+    /// A `Read` that yields one byte at a time, so CRLF can sit across
+    /// two fills of the reader's buffer.
+    struct OneByte(std::io::Cursor<Vec<u8>>);
+    impl std::io::Read for OneByte {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.0.read(&mut buf[..1])
+        }
+    }
+
+    #[test]
+    fn csv_crlf_across_one_byte_reads() {
+        let mut r = RecordReader::new(Box::new(OneByte(std::io::Cursor::new(
+            b"a,b\r\nc,d\r\n".to_vec(),
+        ))));
+        let mut out = Vec::new();
+        assert!(r.read_csv_into(&mut out).unwrap());
+        assert_eq!(out, b"a,b");
+        assert!(r.read_csv_into(&mut out).unwrap());
+        assert_eq!(out, b"c,d");
+        assert!(!r.read_csv_into(&mut out).unwrap());
     }
 }

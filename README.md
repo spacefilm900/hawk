@@ -90,6 +90,8 @@ For longer programs, with comments, sample input and the output they print, see 
 
 `hawkr --help` lists every option.
 
+`--csv` reads CSV input, with quoted fields that can hold commas and line breaks. `--csv-sep` does the same with another separator, such as `;` or a tab.
+
 ### When something goes wrong
 
 If your program has a mistake, hawkr says what's wrong, shows the line with a `^` under the spot, and sometimes adds a hint:

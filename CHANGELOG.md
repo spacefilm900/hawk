@@ -9,6 +9,12 @@ project's earlier name, **hawk**. The project was renamed hawkr on
 
 ## [Unreleased]
 
+### Added
+
+- `--csv` reads CSV (comma-separated values) input, with quoted fields that
+  can hold commas and line breaks, as gawk and onetrue awk do. `--csv-sep`
+  does the same with another separator, such as `;` or a tab.
+
 ## [1.5.0] - 2027-01-02
 
 Clearer error messages that show where a problem is, and eleven short AWK

@@ -475,7 +475,7 @@ fn help_lists_the_new_options_and_stays_within_76_columns() {
         );
     }
     assert!(o.contains(
-        "usage: hawkr [-F fs]... [-v var=value]... [--unbuffered] [--]\n             ('prog' | -f progfile...) [file ...]\n       hawkr --dump-bytecode ('prog' | -f progfile...)\n       hawkr -h | --help\n       hawkr -V | --version"
+        "usage: hawkr [-F fs]... [-v var=value]... [--csv | --csv-sep c]\n             [--unbuffered] [--] ('prog' | -f progfile...) [file ...]\n       hawkr --dump-bytecode ('prog' | -f progfile...)\n       hawkr -h | --help\n       hawkr -V | --version"
     ), "{o}");
     assert!(o.contains(
         "  --unbuffered    send output on as soon as it is written, rather than\n                  collecting it first; output to files is unaffected"

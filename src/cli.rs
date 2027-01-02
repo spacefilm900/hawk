@@ -27,8 +27,8 @@ const USAGE: &str = "usage: hawkr [-F fs][-v var=value][-f progfile | 'prog'][fi
 const HELP: &str = "\
 hawkr: Haviland Awk, a POSIX AWK interpreter
 
-usage: hawkr [-F fs]... [-v var=value]... [--unbuffered] [--]
-             ('prog' | -f progfile...) [file ...]
+usage: hawkr [-F fs]... [-v var=value]... [--csv | --csv-sep c]
+             [--unbuffered] [--] ('prog' | -f progfile...) [file ...]
        hawkr --dump-bytecode ('prog' | -f progfile...)
        hawkr -h | --help
        hawkr -V | --version
@@ -46,6 +46,13 @@ Options:
   -v var=value    set a variable before the program starts (repeatable)
   -f progfile     read the program from progfile (repeatable; -f - reads
                   standard input)
+  --csv           read the input as CSV (comma-separated values): fields
+                  are split at commas, and a field in double quotes can
+                  hold commas, line breaks and \"\" for a quote; FS and -F
+                  have no effect
+  --csv-sep c     like --csv, but split fields at the character c, for
+                  example --csv-sep ';', or --csv-sep '\\t' for a tab
+                  (c must be one byte, such as a plain ASCII character)
   --              end of options; the next argument is the program or an
                   input file
   --unbuffered    send output on as soon as it is written, rather than
@@ -114,9 +121,13 @@ struct Parsed {
 fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     let mut config = Config {
         utf8: crate::charset::utf8_from_env(),
+        csv_sep: b',',
         ..Config::default()
     };
     let mut progfiles: Vec<Vec<u8>> = Vec::new();
+    // Set only when `--csv-sep` named a separator, so `--csv --csv-sep ';'`
+    // is allowed and two different `--csv-sep` values are not.
+    let mut csv_sep_chosen: Option<u8> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i][..];
@@ -134,6 +145,45 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
         }
         if arg == b"--unbuffered" {
             config.unbuffered = true;
+            i += 1;
+            continue;
+        }
+        if arg == b"--csv" {
+            // `--csv` twice is the same as once.  The separator stays a
+            // comma unless `--csv-sep` already chose another byte.
+            config.csv = true;
+            if config.csv_sep == 0 {
+                config.csv_sep = b',';
+            }
+            i += 1;
+            continue;
+        }
+        if arg == b"--csv-sep" || arg.starts_with(b"--csv-sep=") {
+            let raw = if let Some(rest) = arg.strip_prefix(b"--csv-sep=") {
+                rest.to_vec()
+            } else {
+                i += 1;
+                match args.get(i) {
+                    Some(v) => v.clone(),
+                    None => {
+                        return Err(Some(
+                            "--csv-sep needs a separator after it, for example --csv-sep ';'"
+                                .into(),
+                        ));
+                    }
+                }
+            };
+            let sep = parse_csv_sep(&raw)?;
+            if let Some(prev) = csv_sep_chosen
+                && prev != sep
+            {
+                return Err(Some(
+                    "--csv-sep was given twice, with different separators; give it once".into(),
+                ));
+            }
+            csv_sep_chosen = Some(sep);
+            config.csv = true;
+            config.csv_sep = sep;
             i += 1;
             continue;
         }
@@ -232,6 +282,40 @@ fn parse_args(args: &[Vec<u8>]) -> Result<Parsed, Option<String>> {
     };
     config.operands = args[i..].to_vec();
     Ok(Parsed { units, config })
+}
+
+/// Turn a `--csv-sep` value into one separator byte.
+///
+/// `\t` means a tab, because a literal tab is awkward to type.  A literal
+/// tab is accepted too.  Empty, multi-character, quote, line feed and
+/// carriage return are errors.
+fn parse_csv_sep(raw: &[u8]) -> Result<u8, Option<String>> {
+    if raw.is_empty() {
+        return Err(Some(
+            "--csv-sep needs a separator, but the value given is empty".into(),
+        ));
+    }
+    if raw == b"\\t" {
+        return Ok(b'\t');
+    }
+    if raw.len() != 1 {
+        return Err(Some(
+            "--csv-sep takes one single-byte character, such as ';', or '\\t' for a tab".into(),
+        ));
+    }
+    match raw[0] {
+        b'"' => Err(Some(
+            "--csv-sep can't be a double quote, because quotes mark quoted fields".into(),
+        )),
+        b'\n' => Err(Some(
+            "--csv-sep can't be a line break, because line breaks end records".into(),
+        )),
+        b'\r' => Err(Some(
+            "--csv-sep can't be a carriage return, because it's part of a Windows line ending"
+                .into(),
+        )),
+        c => Ok(c),
+    }
 }
 
 /// Write bytes to standard output.  A closed pipe ends quietly; any other
